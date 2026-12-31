@@ -485,6 +485,8 @@ export type PanelState = {
       dshReasoningOptionsByModel?: Partial<Record<string, DshReasoningOption[]>>;
       piLoopThinkingOptionsByModel?: Record<string, string[]>;
       kimiThinkingOptions?: string[];
+      kimiThinkingOptionsByModel?: Record<string, string[]>;
+      kimiDefaultThinkingByModel?: Record<string, string>;
     };
   editorContext: EditorContextState;
 };

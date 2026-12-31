@@ -50,6 +50,7 @@ type FakeRunnerOptions = {
 function createKimiRunner(options: FakeRunnerOptions) {
   const starts: Array<{ requireResume?: boolean }> = [];
   const appliedModels: string[] = [];
+  const appliedThinking: string[] = [];
   const snapshot = {
     model: KIMI_CODE_DEFAULT_MODEL,
     thinking: options.thinking === undefined ? "high" : options.thinking,
@@ -80,14 +81,17 @@ function createKimiRunner(options: FakeRunnerOptions) {
     },
     isReusable: () => true,
     getConfigSnapshot: () => snapshot,
-    setThinkingMode: async () => snapshot,
+    setThinkingMode: async (value: string) => {
+      appliedThinking.push(value);
+      return snapshot;
+    },
     setModel: async (model: string) => {
       appliedModels.push(model);
       snapshot.model = model;
       return snapshot;
     },
   };
-  return { runner, starts, snapshot, appliedModels, disposed: () => disposed, lastHandlers: () => lastHandlers };
+  return { runner, starts, snapshot, appliedModels, appliedThinking, disposed: () => disposed, lastHandlers: () => lastHandlers };
 }
 
 function createHostHarness(options: FakeRunnerOptions = {}) {
@@ -273,6 +277,26 @@ test("Kimi host applies the selected model at the start of every turn", async ()
   await harness.host.runPromptInteractive(inputFor("first"), targetFor("local_1"));
   await harness.host.runPromptInteractive(inputFor("second"), targetFor("local_1"));
   assert.deepEqual(harness.fake.appliedModels, [KIMI_CODE_DEFAULT_MODEL, KIMI_CODE_DEFAULT_MODEL]);
+});
+
+test("Kimi ordinary turn skips unadvertised thinkingValue instead of failing the turn", async () => {
+  let promptCalls = 0;
+  const harness = createHostHarness({
+    thinkingOptions: ["off", "low", "high"],
+    thinking: "high",
+    behavior: async (_prompt, handlers) => {
+      promptCalls += 1;
+      handlers.onAssistantDelta?.("done");
+      handlers.onComplete?.({ stopReason: "end_turn" });
+    },
+  });
+  await harness.host.runPromptInteractive(
+    { ...inputFor("hello"), thinkingModeOverride: "max" },
+    targetFor("local_1"),
+  );
+  assert.equal(harness.created[0]?.thinkingValue, "max");
+  assert.deepEqual(harness.fake.appliedThinking, [], "普通对话未广告的档位不下发 setThinkingMode");
+  assert.equal(promptCalls, 1, "跳过未广告思考档位后仍正常发送 prompt");
 });
 
 test("Kimi host accepts assistant text on consecutive turns without hidden retries", async () => {

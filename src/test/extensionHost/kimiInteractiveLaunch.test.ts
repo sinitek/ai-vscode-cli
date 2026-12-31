@@ -68,6 +68,51 @@ test("Kimi launch strips other CLIs' credentials and never injects a key", async
   assert.doesNotThrow(() => assertKimiLaunchHasNoCredential(launch, parentEnv));
 });
 
+test("Kimi launch falls back to model support_efforts and default effort for unadvertised requests", async () => {
+  const fs = await import("node:fs/promises");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "sinitek-kimi-thinking-"));
+  try {
+    await fs.writeFile(path.join(home, "config.toml"), [
+      'default_model = "limited"',
+      '[providers.p]',
+      'type = "kimi"',
+      'base_url = "https://example.invalid/v1"',
+      'api_key = "placeholder"',
+      '[models.limited]',
+      'provider = "p"',
+      'model = "limited-model"',
+      'capabilities = ["thinking"]',
+      'support_efforts = ["low", "high"]',
+      'default_effort = "low"',
+      'max_context_size = 262144',
+      '[models.notoggle]',
+      'provider = "p"',
+      'model = "notoggle-model"',
+      'capabilities = ["tool_use"]',
+      'support_efforts = []',
+      'max_context_size = 262144',
+    ].join("\n"), "utf8");
+    const parentEnv = { ...process.env, KIMI_CODE_HOME: home };
+    const cases: Array<[string, string, string | null]> = [
+      ["high", "limited", "high"],
+      ["max", "limited", "low"],
+      ["off", "limited", "low"],
+      ["max", "notoggle", null],
+      ["high", "notoggle", null],
+    ];
+    for (const [thinkingMode, selectedModel, expected] of cases) {
+      const launch = await prepareKimiInteractiveLaunch({
+        parentEnv, interactiveMode: "coding", selectedModel, thinkingMode,
+      });
+      assert.equal(launch.thinkingValue, expected, `${selectedModel} ${thinkingMode}`);
+    }
+  } finally {
+    await fs.rm(home, { recursive: true, force: true });
+  }
+});
+
 test("Kimi launch reports a credential leak instead of silently continuing", () => {
   const parentEnv: NodeJS.ProcessEnv = { GEMINI_API_KEY: "sk-gemini-abcdefgh" };
   assert.throws(

@@ -1832,3 +1832,22 @@ test("Loop+ shares the native task dispatch limit and authoritative inherited va
     }
   }
 });
+
+test("Loop+ keeps same-attempt business progress through acceptance and drops it on a new attempt", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  const progress = { subtaskId: "A", attemptId: "A-1", updatedAt: 20, text: "回滚验证完成" };
+  const render = (generation: number) => {
+    const state = build(scheduler.snapshot());
+    state.peerCommunication = { workspaceKey: "workspace", taskId: state.task.id, progress: [progress], messages: [] };
+    return buildLoopGroupChatPanelContentPatch(state, generation);
+  };
+  dispatchAndFinish(scheduler, "A", "A-1", "交付等待验收");
+  const waiting = render(1);
+  assert.match(waiting.rosterPanelHtml, /末次业务进度：<span>回滚验证完成/u);
+  assert.doesNotMatch(waiting.timelineHtml, /回滚验证完成/u);
+  const eventId = buildLoopPlusFinishEventId("A", "A-1");
+  assert.ok(submitV2Review(scheduler, eventId, "failed").ok);
+  assert.match(render(2).rosterPanelHtml, /回滚验证完成/u);
+  assert.equal(scheduler.dispatch([spec("A", "A-2")]).started.length, 1);
+  assert.doesNotMatch(render(3).rosterPanelHtml, /回滚验证完成/u);
+});

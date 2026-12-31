@@ -6260,6 +6260,11 @@ test("handles run stream, queue, attachments, history, and settings function bra
 
 test("routes window message handler branches without a real webview", () => {
   const handlerSource = extractWindowMessageHandlerSource();
+  const lifecycleSource = VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH.slice(
+    0,
+    VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH.indexOf("window.addEventListener(\"message\""),
+  );
+  assert.match(lifecycleSource, /function createConversationMessageLifecycle/);
   const calls: string[] = [];
   const messages = [{ id: "m-1", role: "user", content: "hello" }];
   const handler = new Function(
@@ -6313,7 +6318,7 @@ test("routes window message handler branches without a real webview", () => {
     "console",
     "reportWebviewFailure",
     "Date",
-    `${handlerSource}; return handleWindowMessage;`,
+    `${lifecycleSource}; ${handlerSource}; return handleWindowMessage;`,
   )(
     () => calls.push("state"),
     () => calls.push("editor"),
@@ -6577,6 +6582,8 @@ function createKimiPanelState(overrides: Record<string, unknown> = {}): Record<s
       loopOptionsByCli: { "kimi-code": { main: [], subtask: [] } },
       selectedLoopByCli: { "kimi-code": { main: "", subtask: "" } },
       selectedLoopThinkingByCli: { "kimi-code": { main: "", subtask: "" } },
+      kimiThinkingOptionsByModel: { "subcoco/kimi-k3.1-pro": ["low", "medium", "high", "xhigh", "max"] },
+      kimiDefaultThinkingByModel: { "subcoco/kimi-k3.1-pro": "high" },
     },
     thinkingMode: "high",
     ...overrides,
@@ -6998,8 +7005,8 @@ test("ZCode preserves explicit UI reasoning and uses only the current session's 
   assert.equal(api.state.zcodeThinkingOptions, null);
 });
 
-test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLIs", () => {
-  const { api, document, window } = createRuntimeHarness(undefined, undefined, [
+test("Kimi thinking options use configured support_efforts before ACP and ACP ads in session", () => {
+  const { api, document, window, posted } = createRuntimeHarness(undefined, undefined, [
     "codex",
     "claude",
     "opencode",
@@ -7007,7 +7014,7 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   ]);
   window.dispatchMessage({ type: "state", payload: createKimiPanelState() });
   const select = document.getElementById("thinkingMode");
-  // 未收到 ACP 公告时只显示五档候选，保留本地偏好并禁用控件。
+  // 未收到 ACP 公告时直接展示当前模型配置里的 support_efforts，可选且选中有效档位。
   assert.deepEqual(childValueTextPairs(select), [
     ["low", "low"],
     ["medium", "medium"],
@@ -7015,8 +7022,8 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
     ["xhigh", "xhigh"],
     ["max", "max"],
   ]);
-  assert.equal(select.value, "");
-  assert.equal(select.disabled, true);
+  assert.equal(select.value, "high");
+  assert.equal(select.disabled, false);
   assert.equal(api.state.thinkingMode, "high");
 
   window.dispatchMessage({
@@ -7028,6 +7035,7 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   assert.deepEqual(api.state.kimiThinkingOptions, ["low", "high", "max"]);
   assert.deepEqual(childValueTextPairs(select), [["low", "low"], ["high", "high"], ["max", "max"]]);
   assert.equal(select.value, "high");
+  assert.equal(select.disabled, false);
   assert.equal(api.state.thinkingMode, "high");
 
   // 其它标签页的广告不能覆盖当前标签页
@@ -7040,7 +7048,8 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   assert.deepEqual(api.state.kimiThinkingOptions, ["low", "high", "max"]);
   assert.equal(api.state.thinkingMode, "high");
 
-  // 未广告的当前值不得被选中：回落到广告集合内的高档/首档，绝不发 xhigh
+  // 未广告的当前值回落到广告集合内档位，并同步保存到宿主设置保证下一轮一致下发。
+  posted.length = 0;
   window.dispatchMessage({
     type: "kimiThinkingOptions",
     tabId: "tab-1",
@@ -7050,9 +7059,9 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   assert.deepEqual(childValueTextPairs(select), [["low", "low"], ["medium", "medium"]]);
   assert.equal(select.value, "low", "界面回落到广告集合内的档位");
   assert.equal(api.state.thinkingMode, "low", "只会在广告集合内取值");
-  assert.equal(["low", "medium"].includes(api.state.thinkingMode), true);
+  assert.ok(posted.some((message) => message.type === "updateSetting" && message.key === "thinkingMode" && message.value === "low"));
 
-  // env-only 通道只广告 off/on：没有真实努力档时禁用选择框，绝不下发改写值
+  // env-only 通道只广告 off/on：禁用选择框但显示明确占位文案，不留空白框。
   window.dispatchMessage({
     type: "kimiThinkingOptions",
     tabId: "tab-1",
@@ -7061,7 +7070,8 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   });
   assert.deepEqual(api.state.kimiThinkingOptions, []);
   assert.equal(select.disabled, true);
-  assert.deepEqual(childValueTextPairs(select), []);
+  assert.equal(select.value, "");
+  assert.deepEqual(childValueTextPairs(select), [["", "跟随模型配置"]]);
 
   // 切到别的 CLI 后必须丢掉 Kimi 的广告集合
   window.dispatchMessage({
@@ -7073,6 +7083,56 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   });
   assert.deepEqual(api.state.kimiThinkingOptions, []);
   assert.equal(api.state.kimiThinkingOptionsAdvertised, false);
+});
+
+test("Kimi thinking dropdown follows model support_efforts on model/config changes and handles explicit empty list", () => {
+  const { api, document, window } = createRuntimeHarness(undefined, undefined, [
+    "codex",
+    "claude",
+    "opencode",
+    "kimi-code",
+  ]);
+  const modelState = {
+    optionsByCli: { "kimi-code": ["m1", "m2", "m3"] },
+    managedByCli: { "kimi-code": ["m1", "m2", "m3"] },
+    selectedByCli: { "kimi-code": "m1" },
+    loopOptionsByCli: { "kimi-code": { main: ["m1"], subtask: ["m1"] } },
+    selectedLoopByCli: { "kimi-code": { main: "m1", subtask: "m1" } },
+    selectedLoopThinkingByCli: { "kimi-code": { main: "low", subtask: "low" } },
+    kimiThinkingOptionsByModel: { m1: ["low", "medium"], m2: ["high", "max"], m3: [] },
+    kimiDefaultThinkingByModel: { m1: "low", m2: "max" },
+  };
+  window.dispatchMessage({ type: "state", payload: createKimiPanelState({ modelState, thinkingMode: "max" }) });
+  const select = document.getElementById("thinkingMode");
+  // m1 不支持 max，回落到 default_effort（low）并持久化到宿主。
+  assert.deepEqual(childValueTextPairs(select), [["low", "low"], ["medium", "medium"]]);
+  assert.equal(select.value, "low");
+  assert.equal(select.disabled, false);
+  assert.equal(api.state.thinkingMode, "low");
+
+  // 切换模型到 m2：广告集合重置，立即显示 m2 配置的 support_efforts。
+  window.dispatchMessage({
+    type: "state",
+    payload: createKimiPanelState({
+      modelState: { ...modelState, selectedByCli: { "kimi-code": "m2" } },
+      thinkingMode: "low",
+    }),
+  });
+  assert.deepEqual(childValueTextPairs(select), [["high", "high"], ["max", "max"]]);
+  assert.equal(select.value, "max", "m2 的 default_effort=max 被选中");
+  assert.equal(select.disabled, false);
+
+  // 显式 support_efforts = [] 的模型显示禁用占位而不是空下拉。
+  window.dispatchMessage({
+    type: "state",
+    payload: createKimiPanelState({
+      modelState: { ...modelState, selectedByCli: { "kimi-code": "m3" } },
+      thinkingMode: "max",
+    }),
+  });
+  assert.equal(select.disabled, true);
+  assert.deepEqual(childValueTextPairs(select), [["", "跟随模型配置"]]);
+  assert.equal(select.value, "");
 });
 
 test("Kimi ACP mode updates stay on their own tab and add no new UI", () => {

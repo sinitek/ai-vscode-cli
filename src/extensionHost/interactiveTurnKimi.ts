@@ -104,8 +104,12 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
         const requestedThinking = nativeTurn && child ? requestedVibeNativeThinking(nativeTurn) : thinkingValue;
         assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
         if (requestedThinking !== null) {
-          if (child) assertVibeNativeThinkingAvailable(readOptions(), requestedThinking);
-          await runner.setThinkingMode(requestedThinking);
+          if (child) {
+            assertVibeNativeThinkingAvailable(readOptions(), requestedThinking);
+            await runner.setThinkingMode(requestedThinking);
+          } else if (runner.getConfigSnapshot().thinkingOptions.includes(requestedThinking)) {
+            await runner.setThinkingMode(requestedThinking);
+          }
         }
         assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
         port.updateSessionForNewRun(started.acpSessionId);

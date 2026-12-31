@@ -8,6 +8,7 @@ export type LoopGroupChatPanelParticipant = {
   id: string;
   /** Stable Loop+ subtask identity when the participant id differs from its subtask id. */
   subtaskId?: string;
+  executionAttemptId?: string;
   title: string;
   role: string;
   status: string;
@@ -136,6 +137,7 @@ export type LoopPlusPanelProjection = {
 };
 
 export type LoopGroupChatPanelState = {
+  peerCommunication?: import("../loopGroupChat").LoopGroupChatPeerCommunication;
   dispatchLimit?: { effective: number; overridden: boolean };
   messageLimit?: number;
   mainModelBusy?: boolean;
@@ -144,6 +146,7 @@ export type LoopGroupChatPanelState = {
   modelSwitch?: LoopModelSwitchState;
   task: {
     id: string;
+    workspaceKey?: string;
     cli: string;
     status: string;
     rootPrompt: string;

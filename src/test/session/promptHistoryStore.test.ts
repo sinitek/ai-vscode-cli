@@ -356,6 +356,53 @@ test("unfavoriting a shared prompt removes global sharing and keeps ordinary his
   assert.equal(buildPromptHistoryState(source, options)[0].favorite, true);
 });
 
+test("a shared-store write failure still persists the current project store", (context) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-prompt-history-"));
+  context.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const errors: string[] = [];
+  const options = { ...createOptions(rootDir), logError: (event: string) => errors.push(event) };
+  const store: PromptHistoryStore = {
+    items: [{ id: "shared", prompt: "shared prompt", createdAt: 10, cli: "codex", favorite: true }],
+  };
+  const globalPath = getGlobalPromptHistoryFilePath(options);
+  fs.mkdirSync(globalPath);
+
+  const updated = setPromptHistoryGlobalInStore(store, "shared", true, options);
+
+  assert.deepEqual(errors, ["prompt-history-read-error", "prompt-history-write-error"]);
+  assert.deepEqual(loadPromptHistoryStore(options), updated);
+  assert.equal(updated.items[0].favorite, true);
+  assert.equal(updated.items[0].global, undefined);
+});
+
+test("a project-store write failure keeps an earlier successful global-store write", (context) => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-prompt-history-"));
+  context.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));
+  const errors: string[] = [];
+  const options = { ...createOptions(rootDir), logError: (event: string) => errors.push(event) };
+  const store: PromptHistoryStore = {
+    items: [{ id: "shared", prompt: "shared prompt", createdAt: 10, cli: "codex", favorite: true }],
+  };
+  const globalPath = getGlobalPromptHistoryFilePath(options);
+  const blockedPromptHistoryDir = options.promptHistoryDir;
+  fs.writeFileSync(blockedPromptHistoryDir, "blocked", "utf8");
+
+  const updated = setPromptHistoryGlobalInStore(store, "shared", true, options);
+
+  assert.deepEqual(errors, ["prompt-history-write-error"]);
+  assert.equal(fs.existsSync(globalPath), true);
+  const persistedGlobal = JSON.parse(fs.readFileSync(globalPath, "utf8")) as PromptHistoryStore;
+  assert.deepEqual(persistedGlobal.items, [{
+    id: "shared",
+    prompt: "shared prompt",
+    createdAt: 10,
+    cli: "codex",
+    favorite: true,
+    global: true,
+  }]);
+  assert.deepEqual(updated.items, store.items);
+});
+
 test("shared favorites survive cleanup and independent project changes merge the latest shared file", (context) => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-prompt-history-"));
   context.after(() => fs.rmSync(rootDir, { recursive: true, force: true }));

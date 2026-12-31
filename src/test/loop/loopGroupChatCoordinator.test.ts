@@ -107,6 +107,33 @@ function createContinuationRecoveryHarness() {
     get runs() { return runs; }, get refreshes() { return refreshes; } };
 }
 
+test("静默业务进度仅补丁更新同工作区同任务的群聊", () => {
+  const env = createContinuationRecoveryHarness();
+  const scope = { workspaceKey: env.task.workspaceKey, taskId: env.task.id };
+  let state = buildLoopGroupChatPanelState(env.task, env.deps);
+  let updates = 0;
+  Object.assign(env.deps.panelsByTaskId.get(env.task.id)!, {
+    binding: { ...scope, cli: env.task.cli, sessionId: env.task.sessionId },
+    getState: () => state,
+    update: (next: typeof state) => { state = next; updates += 1; },
+  });
+  env.deps.readTaskRecord = () => assert.fail("静默刷新不读取或协调任务运行状态");
+  env.deps.showWarningMessage = () => assert.fail("静默刷新不通知");
+  env.deps.readPeerCommunication = bound => ({
+    ...bound, messages: [], progress: [{ subtaskId: "A", attemptId: "A1", updatedAt: 10, text: "已确认接口" }],
+  });
+  const before = state;
+  env.coordinator.refreshPeerCommunication({ ...scope, workspaceKey: "foreign" });
+  assert.equal(updates, 0);
+  env.coordinator.refreshPeerCommunication(scope);
+  env.coordinator.refreshPeerCommunication(scope);
+  assert.equal(updates, 1);
+  assert.equal(env.runs, 0);
+  assert.equal(state.peerCommunication?.progress[0]?.text, "已确认接口");
+  assert.strictEqual(state.task, before.task);
+  assert.strictEqual(state.rounds, before.rounds);
+});
+
 test("group chat exports only the bound stopped task and settles after stale state or write failure", async () => {
   const env = createContinuationRecoveryHarness();
   const panel = env.deps.panelsByTaskId.get(env.task.id)!;

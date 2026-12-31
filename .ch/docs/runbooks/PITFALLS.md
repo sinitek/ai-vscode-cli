@@ -313,6 +313,13 @@
 - `src/loopTaskStore.ts`
 - `src/shared/userHomePaths.ts`
 
+## Loop 实测仅设置临时 HOME 仍可能写入用户的 Codex 档案
+
+- 适用于经典 Loop 和 Loop+ 使用真实 Codex 进程的隔离验证。首次混合 CLI 夹具虽有临时 HOME 和工作区，宿主仍继承了 `CODEX_HOME_DIR`，导致 Codex 用户档案出现本次工作区的信任条目、测试会话及其索引记录。遇到同类现象时，先核对宿主解析出的 Codex 状态根，再核对 app-server 启动时的有效环境。宿主的工作区信任准备与 CLI 的会话落盘都使用所解析的状态目录。[Codex 运行事实](../references/cli-runtime-reference.md#codex)
+- 在 `~/work/tmp/YYYYMMDD/<专用目录>` 下准备临时工作区、HOME、Codex 状态根和合成配置。在启动宿主、加载可能缓存用户根的模块之前设置临时 `HOME` 和 `USERPROFILE`，并让 `CODEX_HOME` 与 `CODEX_HOME_DIR` 都指向同一个临时绝对路径。使用 VS Code 开发宿主时，同时给 `--user-data-dir` 与 `--extensions-dir` 分配独立目录。
+- 宿主和各 CLI 启动器均按明确的环境变量清单构造启动环境。核对合并执行配置后实际传给子进程的两个 Codex 目录变量仍指向临时根。混合 Pi 时将 `PI_CODING_AGENT_DIR` 指向本次专用的合成档案，模型走本机模拟服务。启动前检查这些状态目录解析后的真实路径均位于本次专用根下，任何路径越界即中止。进程退出后，在隔离根内核对本次信任条目、会话和索引的归属。记录核对结果即可，避免收集完整环境或档案内容。
+- 既有实测在修正环境继承后，用 macOS 上真实 Codex 0.178.0、Pi 0.73.1 和本机模拟模型重跑经典 Loop 与 Loop+，两组均通过。该次实测覆盖宿主运行时夹具及实际 CLI 子进程，VS Code 界面与其他平台不在这次证据范围内。
+
 ## Loop 子任务失败不能从助手回复猜原因
 
 - CLI 有时不抛异常，只结算为 `error`，已有助手文本也可能是半截输出。应检查本次运行的 `failureDetail` 或捕获的错误，并按子任务/attempt 核对汇报；通用暂停状态不能替代真实诊断。

@@ -193,7 +193,7 @@ test("read failures replace every stale cache with its original fallback and fir
   const empty = { models: [], labels: {}, defaultModel: null, error: "synthetic read failure" };
   assert.deepEqual(snapshots(repository, "profile"), [
     null, empty, { ...empty, wireByModelId: {}, reasoningOptionsByModelId: {} },
-    { ...empty, thinkingEffort: null, permissionMode: null }, empty,
+    { ...empty, thinkingEffort: null, permissionMode: null, thinkingOptionsByModel: {}, defaultThinkingByModel: {} }, empty,
   ]);
   assert.deepEqual(errors.map(({ event }) => event).sort(), [
     "codex-config-model-read-failed", "grok-config-models-read-failed", "dsh-config-models-read-failed",

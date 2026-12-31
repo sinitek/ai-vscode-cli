@@ -53,6 +53,8 @@ export type PromptRunInput = {
   loopPlusMainAdmission?: { isParentInactive: () => boolean; onRunOpened: () => void };
   loopPlusNativeFinalObserved?: () => void;
   loopPlusNativeSubtaskFinalObserved?: () => void;
+  /** Host-only delivery port for the exact Loop execution. Never enables UI prompt append. */
+  onLoopPeerAppender?: (append?: (prompt: string, canSend: () => boolean) => Promise<void>) => void;
   loopPlusFinalAssistantHandoff?: (handoff: LoopPlusFinalAssistantHandoff) => void;
   loopPlusReviewScope?: import("./loopPlusReviewScope").LoopPlusReviewScope;
   loopPlusReviewBinding?: true;

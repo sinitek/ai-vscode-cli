@@ -48,6 +48,8 @@ export type InteractiveTurnAttemptPort = {
   readonly vibeGrokChild?: import("./vibeDelegationGrok").GrokVibeChildAttempt;
   readonly vibeNativeTurn?: import("./vibeDelegationNativeOptions").VibeDelegationNativeTurn;
   readonly originalCodexThreadTurn?: import("../interactive/codexRunner").OriginalCodexThreadTurn;
+  readonly loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
+  readonly loopPeerPi?: import("../loopPeerCommunication").LoopPeerPiLaunch;
   readonly loopPlusMain?: CodexStreamHandlers["loopPlusMain"];
   readonly loopPlusReviewBinding?: CodexStreamHandlers["loopPlusReviewBinding"];
   readonly cli: InteractiveTurnCli;
@@ -125,7 +127,9 @@ export type InteractiveTurnAttemptPort = {
   syncInteractiveRunEntry(stop?: () => void): void;
   isCurrentRunActive(): boolean;
   setStopCurrentTurn(stop: () => void): void;
-  setPromptAppender?(append?: (prompt: string, imagePaths: string[], onAccepted: () => void) => Promise<void>): void;
+  setPromptAppender?(append?: (
+    prompt: string, imagePaths: string[], onAccepted: () => void, verifyBeforeSend?: () => void,
+  ) => Promise<void>): void;
   setPromptAppenderReady?(ready: boolean): void;
   updateProcessTitle(cli: CliName, sessionId: string): void;
   updateSubagentProgress(update: SubagentProgressUpdate): void;

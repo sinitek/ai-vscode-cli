@@ -57,7 +57,7 @@ import { findLoopLiveDispatchConflict } from "../loopParallel";
 import { logInfo, logSubtaskTabDiagnostic } from "../logger";
 import type { ClassicSubtaskRunnerEvidence } from "./promptExecutionShared";
 import {
-  buildLoopSubtaskId, captureClassicProgress, classicReportProgressPatch, type ClassicProgressSnapshot,
+  buildLoopSubtaskId, buildLoopSubtaskTerminalUpdate, captureClassicProgress, classicReportProgressPatch, type ClassicProgressSnapshot,
   getActiveLoopSubtaskIds as readActiveLoopSubtaskIds, getLoopDecisionSubtasks,
   nextClassicReportAt, upsertLoopTransitionSubtasks,
 } from "./loopTaskStateMachine";
@@ -983,11 +983,22 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
             logDispatchBeforeAdmission(decision, "blocked_action_stale");
             return { status: "pending-requirements", task: reread ?? latest };
           }
-          const ids = getActiveLoopSubtaskIds(reread).filter(id => id !== current.id);
           const now = Date.now();
+          const settled = buildLoopSubtaskTerminalUpdate(reread, current.id, undefined, "completed", {
+            summary: action.evidence,
+            progressCredited: rereadItem.progressCredited ?? true,
+            executionFailure: rereadItem.executionFailure,
+            progressReportedAt: nextClassicReportAt(reread, now),
+            updatedAt: now,
+          });
+          if (settled.status !== "committed") {
+            logDispatchBeforeAdmission(decision, "blocked_action_commit_rejected");
+            return { status: "pending-requirements", task: readLoopTaskRecord(task.id) ?? reread };
+          }
           const saved = updateLoopTaskRecord(task.id, {
-            activeSubtaskId: ids[0] ?? null, activeSubtaskIds: ids,
-            subTasks: reread.subTasks.map(item => item.id === current.id ? { ...item, status: "completed", summary: action.evidence, progressCredited: item.progressCredited ?? true, executionFailure: item.executionFailure, progressReportedAt: nextClassicReportAt(reread, now), updatedAt: now } : item),
+            activeSubtaskId: settled.activeSubtaskId,
+            activeSubtaskIds: settled.activeSubtaskIds,
+            subTasks: settled.subTasks,
             updatedAt: now,
           });
           if (!saved) {
@@ -1013,10 +1024,20 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
               logDispatchBeforeAdmission(decision, "blocked_action_stale");
               return { status: "pending-requirements", task: reread ?? latest };
             }
-            const ids = getActiveLoopSubtaskIds(reread).filter(id => id !== current.id);
             const now = Date.now();
-            updateLoopTaskRecord(task.id, { activeSubtaskId: ids[0] ?? null, activeSubtaskIds: ids,
-              subTasks: reread.subTasks.map(value => value.id === current.id ? { ...value, status: "skipped", summary: `主任务决定跳过：${action.evidence}`, progressReportedAt: nextClassicReportAt(reread, now), updatedAt: now } : value), updatedAt: now });
+            const settled = buildLoopSubtaskTerminalUpdate(reread, current.id, undefined, "skipped", {
+              summary: `主任务决定跳过：${action.evidence}`,
+              progressReportedAt: nextClassicReportAt(reread, now),
+              updatedAt: now,
+            });
+            if (settled.status === "committed") {
+              updateLoopTaskRecord(task.id, {
+                activeSubtaskId: settled.activeSubtaskId,
+                activeSubtaskIds: settled.activeSubtaskIds,
+                subTasks: settled.subTasks,
+                updatedAt: now,
+              });
+            }
           }
           locallySettledReportIds.add(current.id);
         }
@@ -1876,19 +1897,20 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         if (!latest || latest.status !== "running" || latest.userStopSource || !current
           || current.status === "completed" || current.status === "skipped"
           || (subtask.classicAttemptId !== undefined && current.classicAttemptId !== subtask.classicAttemptId)) return null;
-        const activeIds = getActiveLoopSubtaskIds(latest);
-        const ids = reprompt ? [...new Set([...activeIds, subtaskId])] : activeIds.filter(id => id !== subtaskId);
         const now = Date.now();
-        const updated: LoopSubtaskRecord = {
-          ...current, status: reprompt ? "blocked" : "skipped", updatedAt: now,
+        const settled = buildLoopSubtaskTerminalUpdate(latest, subtaskId, subtask.classicAttemptId,
+          reprompt ? "blocked" : "skipped", {
           classicAttemptId: undefined, classicAttemptPhase: undefined, launchReservation: undefined,
           summary: reprompt ? "主任务已调整提示词，等待沿原 ID 续跑。"
             : control?.action === "close" ? `主任务已取消：${control.reason}` : "用户已取消该子任务，未视为完成。",
+          updatedAt: now,
           ...(reprompt ? { title: reprompt.title, prompt: reprompt.prompt } : { progressReportedAt: nextClassicReportAt(latest, now) }),
-        };
+        }, reprompt ? "reserve" : "release");
+        if (settled.status !== "committed") return null;
         return updateLoopTaskRecord(taskId, {
-          activeSubtaskId: ids[0] ?? null, activeSubtaskIds: ids,
-          subTasks: latest.subTasks.map(item => item.id === subtaskId ? updated : item),
+          activeSubtaskId: settled.activeSubtaskId,
+          activeSubtaskIds: settled.activeSubtaskIds,
+          subTasks: settled.subTasks,
           updatedAt: now,
         }, { expectedOrdinaryRun: latest, throwOnIdentityLock: true });
       });
@@ -2062,21 +2084,28 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     }
 
     const latest = readLoopTaskRecord(task.id) ?? task;
-    const activeSubtaskIds = getActiveLoopSubtaskIds(latest).filter((id: string) => !skippedIds.has(id));
     const now = Date.now();
+    let settledTask = latest;
+    for (const subtaskId of skippedIds) {
+      const current = settledTask.subTasks.find(subtask => subtask.id === subtaskId);
+      if (!current) continue;
+      const settled = buildLoopSubtaskTerminalUpdate(settledTask, subtaskId, undefined, "skipped", {
+        summary: current.summary ?? "该子任务尚未启动；等待主任务在下一轮重新评估。",
+        updatedAt: now,
+      });
+      if (settled.status === "committed") {
+        settledTask = {
+          ...settledTask,
+          subTasks: settled.subTasks,
+          activeSubtaskId: settled.activeSubtaskId,
+          activeSubtaskIds: settled.activeSubtaskIds,
+        };
+      }
+    }
     updateLoopTaskRecord(task.id, {
-      activeSubtaskId: activeSubtaskIds[0] ?? null,
-      activeSubtaskIds,
-      subTasks: latest.subTasks.map((subtask: LoopSubtaskRecord) => (
-        skippedIds.has(subtask.id)
-          ? {
-              ...subtask,
-              status: "skipped" as const,
-              summary: subtask.summary ?? "该子任务尚未启动；等待主任务在下一轮重新评估。",
-              updatedAt: now,
-            }
-          : subtask
-      )),
+      activeSubtaskId: settledTask.activeSubtaskId ?? null,
+      activeSubtaskIds: settledTask.activeSubtaskIds ?? [],
+      subTasks: settledTask.subTasks,
       updatedAt: now,
     });
   }

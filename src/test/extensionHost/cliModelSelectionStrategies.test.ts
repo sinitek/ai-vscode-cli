@@ -283,6 +283,7 @@ test("profile strategies share store behavior while preserving resolver and disp
     kimi: {
       models: [" alpha ", "beta"], labels: {}, defaultModel: " alpha ",
       thinkingEffort: null, permissionMode: null, error: null,
+      thinkingOptionsByModel: {}, defaultThinkingByModel: {},
     } as KimiCodeConfigModels,
     zcode: {
       models: ["alpha", "beta"], labels: { beta: "Beta" }, defaultModel: "beta", error: null,
@@ -370,6 +371,7 @@ test("profile strategies call the current dependency methods with their original
     return {
       models: [model], labels: {}, defaultModel: model, error: null,
       wireByModelId: {}, reasoningOptionsByModelId: {}, thinkingEffort: null, permissionMode: null,
+      thinkingOptionsByModel: {}, defaultThinkingByModel: {},
     };
   }
 

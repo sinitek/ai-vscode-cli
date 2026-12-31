@@ -25,6 +25,7 @@ export function createCodexInteractiveTurnStrategy(
         model: port.selectedModel,
       });
       const child = port.vibeCodexChild;
+      const peerMcp = child || originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding ? undefined : port.loopPeerMcp;
       if (child && (!currentTab || currentTab.cli !== "codex" || !nextSelection.configId || originalThreadTurn
         || port.loopPlusMain || port.loopPlusReviewBinding || mappedThreadId
         || (sessionIdAtStart && !isLocalSessionId(sessionIdAtStart)))) {
@@ -56,7 +57,7 @@ export function createCodexInteractiveTurnStrategy(
       // A recovered ordinary Loop+ main turn is still the owner of the native
       // thread used for review binding. Keep its runner registered after the
       // turn so a reviewer can verify that same connection across main turns.
-      const runnerWasManaged = !child && Boolean(sessionIdAtStart && (!originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding));
+      const runnerWasManaged = !child && !peerMcp && Boolean(sessionIdAtStart && (!originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding));
       let childThreadId: string | null = null;
       const runner: CodexInteractiveRunner = runnerWasManaged && sessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateCodexRunner({
@@ -79,7 +80,8 @@ export function createCodexInteractiveTurnStrategy(
             thinkingMode: port.thinkingMode,
             interactiveMode: port.interactiveMode,
             model: nextSelection.model,
-            threadId: child ? null : originalThreadTurn?.threadId ?? null,
+            threadId: child ? null : peerMcp ? threadDecision.threadId : originalThreadTurn?.threadId ?? null,
+            loopPeerMcp: peerMcp,
             vibeChild: child && {
               beforeSend: async (effective) => {
                 const assertThreadBinding = () => {
@@ -126,7 +128,7 @@ export function createCodexInteractiveTurnStrategy(
           originalSessionId: port.originalSessionId,
           tabId: port.tabId,
         });
-        if (uiSessionId && !child) {
+        if (uiSessionId && !child && !peerMcp) {
           port.interactiveRunnerManager.setRunner("codex", uiSessionId, runner, port.thinkingMode, port.interactiveMode, nextSelection.model, {
             configId: nextSelection.configId,
             command: port.command,
@@ -140,7 +142,8 @@ export function createCodexInteractiveTurnStrategy(
 
       try {
         port.setStopCurrentTurn(() => runner.stopAndRebuild());
-        if (!child) port.setPromptAppender?.((prompt, imagePaths, onAccepted) => runner.steer(prompt, imagePaths, onAccepted));
+        if (!child) port.setPromptAppender?.((prompt, imagePaths, onAccepted, verifyBeforeSend) =>
+          runner.steer(prompt, imagePaths, onAccepted, verifyBeforeSend));
         port.syncInteractiveRunEntry(port.stopFn);
         const handlers: CodexStreamHandlers = {
           loopPlusMain: port.loopPlusMain,
@@ -252,6 +255,8 @@ export function createCodexInteractiveTurnStrategy(
         port.setPromptAppender?.();
         if (port.vibeCodexChild) {
           await runner.disposeVibeChild();
+        } else if (peerMcp) {
+          runner.dispose();
         } else if (!runnerWasManaged) {
           const localRunner = runner as CodexInteractiveRunner;
           const threadId = localRunner.getThreadId();

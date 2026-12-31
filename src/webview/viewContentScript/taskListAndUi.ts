@@ -1348,7 +1348,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         const autoMode = typeof resolveAutoInteractiveModeForTab === "function"
           ? resolveAutoInteractiveModeForTab(targetTab)
           : "";
-        return isBackgroundDispatch ? undefined : state.interactiveMode;
+        return autoMode || state.interactiveMode;
       }
 
       function syncRunConflictOverlay() {

@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="从派发、依赖、文件隔离、验收、恢复到长期协作，对照携宁 CLI 的 Vibe、Loop、Loop+ 与 Orca Bot。包含离线复现和可核对的本地源码。">
+<link rel="icon" href="data:,">
+<title>Orca Bot 与携宁 Vibe、Loop、Loop+｜多智能体协作评测</title>
+<style>
+/* 与 docs/vibe-cli-delegation.html 共用 VS Code 语义色及独立阅读时的回退值。 */
+  :root {
+    color-scheme:light dark;
+    --paper:var(--vscode-editor-background,light-dark(#fafbf9,#121715));
+    --surface:var(--vscode-panel-background,light-dark(#fff,#19201e));
+    --ink:var(--vscode-editor-foreground,light-dark(#162522,#e5eee9));
+    --sub:var(--vscode-descriptionForeground,light-dark(#53655f,#abbbb5));
+    --accent:var(--vscode-textLink-foreground,light-dark(#006d58,#78dfbc));
+    --warn:var(--vscode-editorWarning-foreground,light-dark(#97500c,#ffc588));
+    --line:var(--vscode-widget-border,color-mix(in srgb,var(--ink) 15%,var(--surface)));
+    --tint:color-mix(in srgb,var(--accent) 7%,var(--surface));
+    --soft:color-mix(in srgb,var(--ink) 4%,var(--surface));
+    --rule:color-mix(in srgb,var(--accent) 37%,var(--surface));
+    --action:var(--vscode-button-background,var(--accent));
+    --on-action:var(--vscode-button-foreground,var(--surface));
+    --focus:var(--vscode-focusBorder,var(--accent));
+    --mono:var(--vscode-editor-font-family,"SFMono-Regular",Consolas,"Liberation Mono",monospace);
+    --sans:var(--vscode-font-family,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif);
+    --bar:65px;
+  }
+  *{box-sizing:border-box}
+  html{scroll-padding-top:calc(var(--bar) + 19px)}
+  body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.78 var(--sans);overflow-wrap:anywhere}
+  h1,h2,h3,h4,p,pre,figure,ol,dl,dd{margin:0}
+  h1,h2,h3,h4{line-height:1.35;letter-spacing:-.025em;text-wrap:balance}
+  h1{font-size:clamp(39px,4.8vw,63px);line-height:1.19;letter-spacing:-.048em;margin:23px 0 22px}
+  h2{font-size:clamp(26px,2.8vw,36px)}
+  h3{font-size:21px}
+  h4{font-size:17px}
+  em{font-style:normal;color:var(--accent)}
+  p+p{margin-top:12px}
+  code,pre,time{font-family:var(--mono);font-size:.91em}
+  code{color:var(--accent);padding:1px 4px;border-radius:4px;background:var(--tint)}
+  pre{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;font-size:13px;padding:20px;background:var(--soft);margin:14px 0;line-height:1.7;border-radius:7px}
+  a{color:var(--accent);text-underline-offset:4px;text-decoration-color:var(--rule)}
+  a:hover{text-decoration-color:currentColor}
+  button,select{background:var(--surface);font:inherit;color:var(--ink);cursor:pointer;border:1px solid var(--line);border-radius:6px;padding:7px 12px}
+  button,select,summary,a{touch-action:manipulation}
+  button,select,.primary{transition:background .15s,color .15s,border-color .15s}
+  button:hover,select:hover{color:var(--accent);border-color:var(--accent)}
+  :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+  ::selection{background:var(--rule);color:var(--ink)}
+  .sr,.skip:not(:focus){position:absolute;clip-path:inset(50%);width:1px;height:1px;white-space:nowrap;overflow:hidden}
+  .skip:focus{position:fixed;z-index:20;top:10px;left:10px;padding:8px;background:var(--surface)}
+  .wrap{width:min(1170px,90%);margin-inline:auto}
+  .bar{position:sticky;top:0;z-index:5;background:var(--paper);border-bottom:1px solid var(--line)}
+  .bar-inner,.brand,nav,.jump,.map figcaption,.filters,.topics,.copyrow,footer,.scope,.overline{display:flex;align-items:center}
+  .bar-inner{min-height:calc(var(--bar) - 1px);justify-content:space-between;gap:24px}
+  .brand{color:var(--ink);font-size:18px;font-weight:730;gap:11px;white-space:nowrap}
+  .brand i{width:22px;height:22px;border-radius:50%;border:6px solid var(--accent);border-right-color:var(--rule);transform:rotate(-42deg)}
+  .brand span{font-size:14px;font-weight:500;padding-left:13px;border-left:1px solid var(--line);color:var(--sub)}
+  .brand,nav a,.primary,.case-list button,.refs a,.ref{text-decoration:none}
+  nav{gap:clamp(18px,2.6vw,40px);font-size:14px}
+  nav a{color:var(--sub);font-weight:550;padding-block:8px}
+  nav a:hover,nav a[aria-current]{color:var(--accent);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:8px}
+  .tool{font-size:13px;font-weight:600;padding:6px 14px}
+  .hero,.headline,.chooser,.experiment,.step,.observations,.cautions,.index,.index-heading,.profiles li,.priorities article,.lines>div{display:grid;align-items:start}
+  .hero{grid-template-columns:1.12fr 1fr;gap:6%;align-items:center;padding:clamp(46px,5.2vw,74px) 0 48px}
+  .overline,.kicker{font-size:13px;letter-spacing:.095em;color:var(--accent);font-weight:680}
+  .overline{flex-wrap:wrap;gap:12px}
+  .overline span{width:28px;border-top:1px solid var(--rule)}
+  time{font-size:13px;color:var(--sub);letter-spacing:.04em;font-weight:500}
+  .lead{max-width:32em;font-size:clamp(16px,1.37vw,18px);line-height:1.88;color:var(--sub)}
+  .lead strong{color:var(--ink)}
+  .jump{margin-top:27px;gap:24px;font-size:15px;font-weight:600;flex-wrap:wrap}
+  .primary{background:var(--action);color:var(--on-action);padding:11px 18px;border-radius:6px}
+  .primary span{margin-left:14px}
+  .primary:hover{background:color-mix(in srgb,var(--action) 86%,var(--ink))}
+  .map{background:var(--surface);padding:19px 26px 17px;border:1px solid var(--line);border-radius:12px;position:relative}
+  .map figcaption{justify-content:space-between;gap:8px;padding-bottom:12px;border-bottom:1px solid var(--line);font-weight:680;font-size:15px}
+  .map small{font-size:12px;color:var(--sub);font-weight:450}
+  svg{display:block;width:100%;height:auto}
+  .map svg{margin-top:10px;background:radial-gradient(circle,var(--line) .7px,transparent .9px) center / 14px 14px}
+  .lane{color:var(--accent)}
+  .orca,.step div+div h4{color:var(--warn)}
+  .lane text{fill:var(--sub);font-size:13px}
+  .lane .mode{font-size:18px;font-weight:700;fill:var(--ink);letter-spacing:-.02em}
+  .lane .end{fill:currentColor;font-size:14.5px;font-weight:620}
+  .lane path{fill:none;stroke:currentColor;stroke-width:1.45;stroke-linecap:round;stroke-linejoin:round}
+  .lane .rim{fill:var(--surface);stroke:currentColor;stroke-width:2}
+  .lane .solid{fill:currentColor}
+  .scope{padding-block:16px;border-block:1px solid var(--line);flex-wrap:wrap;justify-content:space-between;gap:10px;font-size:13px;color:var(--sub)}
+  .scope p{margin:0}
+  .scope b{color:var(--ink)}
+  .chapter{padding:64px 0;border-bottom:1px solid var(--line)}
+  .headline{grid-template-columns:1.05fr 1fr;gap:6%;margin-bottom:30px;align-items:end}
+  .kicker{margin-bottom:10px}
+  .headline>p,.hint,.others,.detail-body,.index-heading p,.experiment-text p,.priorities article>p,.profiles p+p{color:var(--sub);font-size:15px}
+  .hint{font-size:13px;margin:16px 0 0}
+  .chooser{grid-template-columns:34% minmax(0,1fr);border-block:1px solid var(--line);background:var(--surface);align-items:stretch}
+  .case-list{display:flex;flex-direction:column;border-right:1px solid var(--line)}
+  .case-list button{flex:1;display:flex;align-items:center;gap:14px;border:0;border-bottom:1px solid var(--line);font-size:15px;min-height:54px;text-align:left;border-radius:0;padding:12px 18px}
+  .case-list button:last-child{border-bottom:0}
+  .case-list span{color:var(--sub);font:12px var(--mono)}
+  .case-list b{visibility:hidden;margin-left:auto;font-size:18px;line-height:1}
+  .case-list button[aria-pressed="true"]{box-shadow:inset 3px 0 var(--accent);font-weight:640}
+  .case-list button[aria-pressed="true"] b{visibility:visible}
+  .case-list button:hover,.case-list button[aria-pressed="true"]{color:var(--accent);background:var(--tint)}
+  .case-list button:focus-visible{outline-offset:-3px}
+  .case-content{padding:30px clamp(22px,3.5vw,52px);align-self:center}
+  .choice{display:flex;gap:12px;align-items:center;font-size:25px;letter-spacing:-.03em;font-weight:720;line-height:1.5}
+  .choice:not(.orca){color:var(--accent)}
+  .choice small{font-size:13px;letter-spacing:.04em;color:var(--sub)}
+  .scenario h3{font-size:clamp(21px,1.88vw,26px);margin:9px 0 14px}
+  .others{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
+  .refs{display:inline-flex;gap:4px;flex-wrap:wrap;vertical-align:middle}
+  .refs a,.ref{display:inline-block;font:550 11px/1.7 var(--mono);background:var(--tint);color:var(--accent);padding:1px 5px;border-radius:3px;letter-spacing:0}
+  .refs a[href*="ref-O"]{background:color-mix(in srgb,var(--warn) 9%,var(--surface));color:var(--warn)}
+  .refs a:hover,.ref:hover{outline:1px solid currentColor}
+  .experiment{grid-template-columns:1.04fr 1fr;gap:6%;padding:28px 4%;background:var(--tint);align-items:center;border-radius:10px 10px 0 0}
+  .experiment-text h3,.observations h3,.cautions h3,.priorities h3,.config-intro h3{margin-bottom:12px}
+  .dag svg{max-width:460px;margin:auto;color:var(--sub)}
+  .node rect,.dag i{fill:var(--surface);stroke:var(--sub);stroke-width:1.2}
+  .node text{fill:var(--ink);font-size:16px;text-anchor:middle;font-weight:600}
+  .node.done rect{fill:var(--action);stroke:var(--action)}
+  .node.done text{fill:var(--on-action)}
+  .node.next rect{fill:var(--surface);stroke:var(--accent);stroke-width:2.5;stroke-dasharray:5 3}
+  .dag figcaption{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:12px;margin-top:6px;font-size:12px;color:var(--sub)}
+  .dag i{display:inline-block;width:11px;height:11px;vertical-align:-1px;background:var(--surface);border:1px solid var(--sub);border-radius:2px;margin-right:6px}
+  .dag span:nth-child(2) i{border:2px dashed var(--accent)}
+  .dag span:last-child i{background:var(--action);border-color:var(--action)}
+  .stepbar{display:flex}
+  .stepbar button{flex:1;border-radius:0;font-size:14px;font-weight:600;padding:12px 4px}
+  .stepbar button+button{border-left:0}
+  .stepbar button:focus-visible{position:relative;z-index:1}
+  button[aria-pressed="true"]:not([data-case]){color:var(--on-action);background:var(--action);border-color:var(--action)}
+  .step,.cautions,.observations,.index{grid-template-columns:repeat(2,minmax(0,1fr));gap:5%}
+  .step{padding:25px 4%;min-height:156px;background:var(--surface);border:1px solid var(--line);border-top:0}
+  .step h3{grid-column:1/-1;margin-bottom:9px}
+  .step h4{color:var(--accent);margin-bottom:6px}
+  .step p,.observations p,.cautions p,.config-intro p,.profiles p,.priorities p,.method dd,.note,.limits p{font-size:15px}
+  .note,.limits{margin-top:23px;background:var(--soft);padding:18px 22px;border-left:3px solid var(--rule)}
+  .observations,.cautions{margin-top:34px}
+  .cautions{margin-bottom:27px}
+  .filters{justify-content:space-between;flex-wrap:wrap;gap:15px}
+  .topics{flex-wrap:wrap;gap:6px}
+  .filters,.topics button{font-size:14px}
+  .filters select{margin-left:6px}
+  #counter{margin:9px 0 12px}
+  table{width:100%;border-collapse:separate;border-spacing:0;table-layout:fixed;font-size:14px;line-height:1.7;background:var(--surface)}
+  th,td{vertical-align:top;text-align:left;border-bottom:1px solid var(--line);padding:16px 15px}
+  thead th{font-size:16px;position:sticky;top:var(--bar);z-index:2;background:var(--tint);border-top:1px solid var(--rule);padding-block:14px}
+  th:first-child{width:15%;background:var(--soft)}
+  thead th:last-child{color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,var(--surface))}
+  tr:hover td{background:var(--soft)}
+  tbody th .refs{display:flex;margin-top:6px}
+  td+td{border-left:1px solid color-mix(in srgb,var(--line) 63%,transparent)}
+  .limits{margin:25px 0}
+  .limits h3{font-size:17px;margin-bottom:6px}
+  .limits b{font-size:17px;color:var(--accent)}
+  details{border-block:1px solid var(--line)}
+  details+details{border-top:0}
+  summary{cursor:pointer;display:flex;gap:18px;justify-content:space-between;align-items:center;font-weight:610;padding:17px 5px;list-style:none}
+  summary::-webkit-details-marker{display:none}
+  summary:hover,details[open]>summary{color:var(--accent)}
+  summary:after{content:"+";font:20px var(--mono);color:var(--accent)}
+  details[open]>summary:after{content:"−"}
+  .detail-body{padding:0 5px 24px}
+  .detail-body b{color:var(--ink)}
+  .lines{margin-top:18px}
+  .lines>div{grid-template-columns:21% 1fr;gap:4%;border-top:1px solid var(--line);padding:15px 0}
+  dt{font-weight:650;color:var(--ink)}
+  .config-intro{background:var(--tint);padding:24px 30px}
+  .profiles{list-style:none;counter-reset:profile;padding:0}
+  .profiles li{counter-increment:profile;grid-template-columns:42px 21% 1fr;gap:2.5%;padding:28px 0;border-bottom:1px solid var(--line)}
+  .profiles li:before{content:counter(profile,decimal-leading-zero);font:22px/1.3 var(--mono);color:var(--accent)}
+  .profiles span{font-size:13px;color:var(--sub)}
+  .copyrow{gap:14px;font-size:13px}
+  .priorities article{grid-template-columns:52px 1.45fr 1fr;gap:3%;border-top:1px solid var(--line);padding:24px 0}
+  .priorities article>b{font:24px/1.3 var(--mono);color:var(--accent)}
+  .priorities strong{display:block;font-size:14px;color:var(--accent);margin-bottom:10px}
+  .method{margin-bottom:18px}
+  .index-heading{grid-template-columns:25% 1fr;margin:45px 0 27px}
+  .index-heading h3{font-size:24px}
+  .index h3{padding-bottom:12px;border-bottom:2px solid var(--ink)}
+  .index h3 small{font-size:12px;color:var(--sub);font-weight:500}
+  .index article{border-bottom:1px solid var(--line);padding:15px 5px}
+  .index article:target{background:var(--tint);outline:2px solid var(--rule);outline-offset:3px}
+  .index h4{font-size:15px;margin-bottom:6px}
+  .index h4 b{display:inline-block;min-width:38px;font:600 13px var(--mono);color:var(--accent)}
+  .index>div:nth-child(2) h4 b,.source span{color:var(--warn)}
+  .source{display:block;font:12.5px/1.6 var(--mono);padding:4px 0;overflow-wrap:anywhere}
+  .source span{white-space:normal}
+  footer{padding:20px 0 45px;justify-content:space-between;gap:20px;color:var(--sub);font-size:13px}
+  footer a{white-space:nowrap}
+  @media(max-width:1050px){
+    .wrap{width:92%}
+    .hero{gap:4%}
+    .map{padding:15px 16px}
+    .case-list button{gap:9px;font-size:14px;padding-inline:12px}
+    th,td{padding:13px 11px}
+    .chooser{grid-template-columns:36% minmax(0,1fr)}
+  }
+  @media(max-width:850px){
+    :root{--bar:99px}
+    .bar-inner{display:grid;gap:0;grid-template-columns:1fr auto;grid-template-rows:53px 45px}
+    nav{grid-column:1/-1;grid-row:2;justify-content:space-between;gap:10px}
+    nav a{font-size:14px}
+    .hero,.headline,.experiment,.observations,.cautions,.index-heading,.index,.chooser{grid-template-columns:minmax(0,1fr);gap:20px}
+    .hero{padding:36px 0 28px;gap:28px}
+    .hero h1{font-size:clamp(32px,8.1vw,54px);margin-block:16px}
+    .lead{max-width:none}
+    .map{max-width:560px;width:100%;margin:auto}
+    .chapter{padding-block:42px}
+    .headline{margin-bottom:20px;gap:12px}
+    .kicker{margin-bottom:6px}
+    .chooser{gap:0}
+    .case-list{display:grid;grid-template-columns:1fr 1fr;border:0;border-bottom:1px solid var(--line)}
+    .case-list button{line-height:1.55}
+    .case-list button:nth-child(odd){border-right:1px solid var(--line)}
+    .case-list button:nth-last-child(2){border-bottom:0}
+    .case-list b{display:none}
+    .step{gap:16px}
+    .case-content{padding:22px}
+    .profiles li{grid-template-columns:35px 1fr;gap:10px}
+    .profiles li>div:last-child{grid-column:1/-1}
+    .profiles h3{display:inline-block;margin-right:12px}
+    .priorities article{grid-template-columns:36px 1fr;gap:14px}
+    .priorities article>p{grid-column:2}
+    .priorities strong{display:inline;margin-right:8px}
+    .filters{flex-direction:column;align-items:stretch}
+    .filters label{display:flex;align-items:center;justify-content:space-between}
+    .topics button{flex:1 1 26%;padding:8px 3px}
+    .index-heading{gap:8px}
+  }
+  @media screen and (max-width:850px){
+    table,tbody,tr,th,td{display:block}
+    thead{position:absolute;clip-path:inset(50%);height:1px;width:90%;overflow:hidden}
+    thead th{position:static;width:auto!important}
+    tbody th:first-child{display:flex;justify-content:space-between;align-items:center;gap:6px;width:100%;position:sticky;top:var(--bar);z-index:1;padding:11px 14px;background:var(--tint);font-size:15px}
+    tbody th .refs{margin:0}
+    tbody th .refs a{background:var(--surface)}
+    td{display:grid;grid-template-columns:5.25em minmax(0,1fr);gap:10px;padding:11px 14px}
+    td+td{border-left:0}
+    td:before{content:attr(data-label);font-weight:650;color:var(--accent)}
+    td:last-child:before{color:var(--warn)}
+    tr:hover td{background:var(--surface)}
+  }
+  @media(max-width:580px){
+    .wrap{width:90%}
+    .brand{font-size:16px;gap:8px}
+    .brand i{width:19px;height:19px;border-width:5px}
+    .brand span{font-size:12px;padding-left:8px}
+    .bar .tool{font-size:12px;padding-inline:10px}
+    .jump{gap:18px;font-size:14px;margin-top:19px}
+    .primary{padding:10px 14px}
+    .primary span{margin-left:6px}
+    .scope{font-size:12px}
+    .map{padding:12px 13px}
+    .map figcaption{font-size:14px;padding-bottom:9px}
+    .map small{font-size:11px}
+    .case-list button{display:block;padding:10px 12px;font-size:13px}
+    .case-list span{display:block;font-size:11px;margin-bottom:6px}
+    .case-content,.config-intro{padding:20px 16px}
+    .step{grid-template-columns:1fr;gap:20px;padding:18px}
+    .stepbar button{font-size:12px;padding:12px 1px}
+    .step p,.observations p,.cautions p,.profiles p,.priorities p,.note,.limits p,.case-content p:not(.choice){font-size:14px}
+    .experiment{padding:20px 16px}
+    .experiment-text h3{font-size:19px}
+    .note,.limits{padding:14px}
+    .lines>div{grid-template-columns:1fr;gap:6px}
+    .topics button{font-size:13px}
+    .priorities article{grid-template-columns:30px 1fr;gap:9px}
+    .priorities article>b{font-size:19px}
+    .priorities h3,.profiles h3{font-size:19px}
+    .profiles span{display:block}
+    .priorities article>p{grid-column:1/-1}
+    .source{font-size:12px}
+    footer{font-size:12px}
+    pre{font-size:12px;padding:13px}
+  }
+  @media(max-width:359px){
+    .hero h1{font-size:8.5vw}
+    .brand span,.map small{display:none}
+    .topics button{font-size:12px}
+    nav a{font-size:13px}
+    .jump{gap:14px;font-size:13px}
+    .stepbar button{font-size:11px}
+  }
+  @media screen{
+    html:not(.js) .only-js,.js .if-static,.js .step h3,.js .scenario:not(.active),.js .step:not(.active),.filtered,
+    [data-pair="vibe"] :is(th,td):is(:nth-child(3),:nth-child(4)),
+    [data-pair="loop"] :is(th,td):is(:nth-child(2),:nth-child(4)),
+    [data-pair="plus"] :is(th,td):is(:nth-child(2),:nth-child(3)){display:none}
+    html:not(.js) .chooser{display:block}
+    html:not(.js) .scenario+.scenario{margin-top:30px}
+  }
+  @media(prefers-reduced-motion:reduce){*{transition:none!important}}
+  @page{size:A4;margin:14mm 13mm}
+  @media print{
+    :root{color-scheme:light;--bar:0px}
+    *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+    body{font-size:10pt;background:var(--surface)}
+    .bar,nav,.only-js,.jump,footer a,summary:after,.skip{display:none!important}
+    .wrap{width:100%}
+    .chapter{padding-block:16px}
+    .hero{grid-template-columns:1.12fr 1fr;gap:4%;padding-block:8px 20px}
+    .hero h1{font-size:28pt}
+    .hero .map{padding:12px}
+    .lead,.scope,.map figcaption,body p:not(.choice),.method dd,.detail-body,.headline>p{font-size:10pt!important;line-height:1.6}
+    h2{font-size:20pt}
+    h3,.scenario h3,.choice{font-size:14pt}
+    .headline{display:block;margin-bottom:15px}
+    .headline>p{margin-top:7px}
+    .chooser,.index,.observations,.cautions{display:block}
+    .case-content{padding:0}
+    .scenario,.observations article,.cautions>div{padding:13px 0;border-top:1px solid var(--line)}
+    .if-static{font-weight:700}
+    .others{padding-top:6px;margin-top:8px}
+    .step{min-height:0;padding:8px 12px;gap:3px 20px}
+    .step h3,.step h4{margin:0}
+    .experiment{padding:12px 3%}
+    .dag .node rect{fill:var(--surface);stroke:var(--sub);stroke-width:1.2;stroke-dasharray:none}
+    .dag .node text{fill:var(--ink)}
+    .step h3{font-size:12pt}
+    table{font-size:8pt;line-height:1.5}
+    thead th{position:static;font-size:10pt}
+    th,td{padding:8px}
+    .refs a{font-size:7pt}
+    .profiles li,.priorities article{padding-block:12px}
+    .index article{padding:8px 0}
+    .source{font-size:8pt;padding-block:1px}
+    pre{font-size:8pt;padding:12px}
+    .index>div+div{margin-top:20px}
+    .chapter,.index>div,.lines{break-inside:auto}
+    .headline,h2,h3,h4,summary,.index-heading{break-after:avoid}
+    .headline,.config-intro,.limits,.index-heading{break-inside:avoid}
+    #matrix,#setup,#ideas{break-before:page}
+    #matrix table{font-size:8pt;line-height:1.42}
+    #matrix th,#matrix td{padding:6px 8px}
+    .observations{margin-top:0}
+    .observations article:first-child{margin-top:10px}
+    article,.profiles li,.cautions>div,.note,.lines>div,.experiment,tr,pre,figure{break-inside:avoid}
+    a{color:var(--ink);text-decoration:none}
+  }
+</style>
+</head>
+<body id="top">
+<a href="#scenes" class="skip">跳到场景选择</a>
+<header class="bar">
+  <div class="wrap bar-inner">
+    <a class="brand" href="#top"><i aria-hidden="true"></i>携宁 CLI <span>技术评测</span></a>
+    <nav aria-label="报告章节">
+      <a href="#scenes">选型</a><a href="#replay">复现</a><a href="#matrix">对照表</a><a href="#setup">配置</a><a href="#ideas">建议</a><a href="#evidence">依据</a>
+    </nav>
+    <button class="tool only-js" id="print">打印 / PDF</button>
+  </div>
+</header>
+<main class="wrap">
+  <section class="hero" aria-labelledby="title">
+    <div>
+      <p class="overline">多智能体协作评测 <span></span> <time datetime="2026-12-31">2026.12.31</time></p>
+      <h1 id="title"><em>Orca Bot</em> 能替代<br>携宁的三种模式吗？</h1>
+      <p class="lead"><strong>最接近经典 Loop。</strong>Orca 默认把代码工作交给执行者（Worker），Bot 根据报告继续派工。跨仓开发和长期跟进 PR，Orca 更合适。临时征求多份意见选 Vibe，交付要逐项验收和返修选 Loop+。</p>
+      <div class="jump"><a class="primary" href="#scenes">按任务选模式 <span aria-hidden="true">↓</span></a><a href="#matrix">查看 24 项对照 <span aria-hidden="true">↘</span></a></div>
+    </div>
+    <figure class="map">
+      <figcaption>四种协作路径 <small>结构示意 · 节点数不代表上限</small></figcaption>
+      <svg viewBox="0 0 426 302" role="img" aria-labelledby="map-title map-desc">
+        <title id="map-title">从发起任务到交付</title><desc id="map-desc">Vibe 在父轮内分发再汇总，Loop 读报告并补派，Loop+ 经过逐项验收和返修，Orca Bot 可以长期协调多层执行者。</desc>
+        <g transform="translate(1 7)" class="lane"><text class="mode" x="0" y="29">Vibe</text><text x="0" y="48">按需委派</text><text class="end" x="422" y="36" text-anchor="end">本轮汇总</text><path d="M110 31C145 31 145 17 180 17"/><path d="M110 31C145 31 145 45 180 45"/><path d="M180 17C215 17 215 31 250 31"/><path d="M180 45C215 45 215 31 250 31"/><path d="M250 31C285 31 285 31 320 31"/><circle cx="110" cy="31" r="9" class="rim"/><circle class="solid" cx="110" cy="31" r="4"/><circle cx="180" cy="17" r="5" class="rim"/><circle cx="180" cy="45" r="5" class="rim"/><circle cx="250" cy="31" r="5" class="rim"/><circle class="solid" cx="320" cy="31" r="6"/></g>
+        <g transform="translate(1 85)" class="lane"><text class="mode" x="0" y="29">Loop</text><text x="0" y="48">报告驱动</text><text class="end" x="422" y="36" text-anchor="end">协调补派</text><path d="M110 31C143.5 31 143.5 17 177 17"/><path d="M110 31C143.5 31 143.5 45 177 45"/><path d="M177 17C213 17 213 31 249 31"/><path d="M177 45C213 45 213 31 249 31"/><path d="M249 31C284.5 31 284.5 31 320 31"/><path d="M249 31V49Q249 62 235 62H124Q110 62 110 48V32" stroke-dasharray="4 3"/><path d="M105 43l5-6 5 6"/><circle cx="110" cy="31" r="9" class="rim"/><circle class="solid" cx="110" cy="31" r="4"/><circle cx="177" cy="17" r="5" class="rim"/><circle cx="177" cy="45" r="5" class="rim"/><circle cx="249" cy="31" r="5" class="rim"/><circle class="solid" cx="320" cy="31" r="6"/></g>
+        <g transform="translate(1 163)" class="lane"><text class="mode" x="0" y="29">Loop+</text><text x="0" y="48">逐项验收</text><text class="end" x="422" y="36" text-anchor="end">复验交付</text><path d="M110 31C139 31 139 17 168 17"/><path d="M110 31C139 31 139 45 168 45"/><path d="M168 17C197.5 17 197.5 17 227 17"/><path d="M168 45C197.5 45 197.5 45 227 45"/><path d="M227 17C252.5 17 252.5 31 278 31"/><path d="M227 45C252.5 45 252.5 31 278 31"/><path d="M278 31C299 31 299 31 320 31"/><path d="M227 45Q217 72 184 60L169 48" stroke-dasharray="4 3"/><path d="M170 54l-2-7 8 1"/><circle cx="110" cy="31" r="9" class="rim"/><circle class="solid" cx="110" cy="31" r="4"/><circle cx="168" cy="17" r="5" class="rim"/><circle cx="168" cy="45" r="5" class="rim"/><rect transform="rotate(45 227 17)" x="222" y="12" width="10" height="10" class="rim"/><rect transform="rotate(45 227 45)" x="222" y="40" width="10" height="10" class="rim"/><circle cx="278" cy="31" r="5" class="rim"/><circle class="solid" cx="320" cy="31" r="6"/></g>
+        <g transform="translate(1 241)" class="lane orca"><text class="mode" x="0" y="29">Orca Bot</text><text x="0" y="48">长期角色</text><text class="end" x="422" y="36" text-anchor="end">持续跟进</text><path d="M110 31C136.5 31 136.5 31 163 31"/><path d="M163 31C190 31 190 17 217 17"/><path d="M163 31C190 31 190 45 217 45"/><path d="M217 17C242.5 17 242.5 7 268 7"/><path d="M217 17C242.5 17 242.5 27 268 27"/><path d="M268 7C294 7 294 31 320 31"/><path d="M268 27C294 27 294 31 320 31"/><path d="M217 45C268.5 45 268.5 31 320 31"/><circle cx="110" cy="31" r="9" class="rim"/><circle class="solid" cx="110" cy="31" r="4"/><circle cx="163" cy="31" r="9" class="rim"/><circle class="solid" cx="163" cy="31" r="4"/><circle cx="217" cy="17" r="5" class="rim"/><circle cx="217" cy="45" r="5" class="rim"/><circle cx="268" cy="7" r="5" class="rim"/><circle cx="268" cy="27" r="5" class="rim"/><circle class="solid" cx="320" cy="31" r="6"/></g>
+      </svg>
+    </figure>
+  </section>
+  <aside class="scope">
+    <p><b>携宁 CLI</b> 1.13.1 <code>a70672fc</code>　<b>Orca</b> 1.4.214 本地快照</p>
+    <p>依据源码、规格和离线复现。未比较真实模型的速度、费用或代码质量。<a href="#evidence">评测方法</a></p>
+  </aside>
+  <section id="scenes" class="chapter">
+    <div class="headline"><div><p class="kicker">01 / 选型</p><h2>你的任务更适合哪一种？</h2></div><p>先看要交付什么、谁来判定完成，再选协作方式。以下建议假设所需 CLI 和项目权限已就绪。</p></div>
+    <div class="chooser">
+      <div class="case-list only-js" role="group" aria-label="选择任务场景">
+        <button aria-pressed="true" aria-controls="case-0" data-case="0"><span>01</span>前后端并行，退回后要复验<b aria-hidden="true">→</b></button>
+        <button aria-pressed="false" aria-controls="case-1" data-case="1"><span>02</span>临时找两位助手独立判断<b aria-hidden="true">→</b></button>
+        <button aria-pressed="false" aria-controls="case-2" data-case="2"><span>03</span>同仓多模块，按汇报推进<b aria-hidden="true">→</b></button>
+        <button aria-pressed="false" aria-controls="case-3" data-case="3"><span>04</span>多仓开发，分支各自交付<b aria-hidden="true">→</b></button>
+        <button aria-pressed="false" aria-controls="case-4" data-case="4"><span>05</span>CI 失败后跟进到 PR 关闭<b aria-hidden="true">→</b></button>
+        <button aria-pressed="false" aria-controls="case-5" data-case="5"><span>06</span>多人轮值，跨设备接手<b aria-hidden="true">→</b></button>
+      </div>
+      <div class="case-content" aria-live="polite" aria-atomic="true">
+      <article id="case-0" class="scenario">
+        <p class="if-static">前后端并行，退回后要复验</p>
+        <p class="choice "><small>首选</small> Loop+</p>
+        <h3>让验收结果决定能否交付</h3>
+        <p>先把接口契约、集成验证和失败处理写进任务。为前后端指定子路由，明确要求复核的项保留完整验收。宿主保存待审事件和返工状态，缺结果时阻止父任务完成。</p>
+        <p class="others">Loop 可补派审查，但靠主模型跟踪。Vibe 适合补一轮意见。Orca 可安排复核 Worker 和决策门，仍需定义谁读证据、何时放行。 <span class="refs"><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a></span></p>
+      </article>
+      <article id="case-1" class="scenario">
+        <p class="if-static">临时找两位助手独立判断</p>
+        <p class="choice "><small>首选</small> Vibe</p>
+        <h3>一次对话里拿到两份独立意见</h3>
+        <p>把同一段方案发给两个已核验的目标，要求各列风险和依据，由父轮汇总分歧。若要读源码，先确认目标有受控读取能力。只接收文本的目标必须拿到完整材料。</p>
+        <p class="others">Loop 适合把结论继续拆成工作。Loop+ 在还要追踪整改时更合适。Orca 可给两个新 Worker 分别提供材料，也适合反复使用同一个审查角色。 <span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a></span></p>
+      </article>
+      <article id="case-2" class="scenario">
+        <p class="if-static">同仓多模块，按汇报推进</p>
+        <p class="choice "><small>首选</small> Loop</p>
+        <h3>让执行者带着验证结果回报</h3>
+        <p>把相互独立的改动分开，声明写入文件与冲突组。让各执行者按项目规则完成验证，主模型收到报告就决定补派还是收尾。明确要求交叉复核时另派成员。</p>
+        <p class="others">Vibe 需要父轮安排后续步骤。Loop+ 适合给交付增加统一检查。Orca 默认分工相近，适合需要长期保留角色或分支的团队。 <span class="refs"><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-L2" title="经典 Loop 的唤醒与完成" aria-label="查阅依据 L2，经典 Loop 的唤醒与完成">L2</a><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a></span></p>
+      </article>
+      <article id="case-3" class="scenario">
+        <p class="if-static">多仓开发，分支各自交付</p>
+        <p class="choice orca"><small>首选</small> Orca Bot</p>
+        <h3>明确每个仓库和分支由谁负责</h3>
+        <p>在专用聊天中写清各仓的契约、归属和合并次序。让协调 Bot 按仓开独立工作树，关联每个 PR，指定专人验证跨仓集成。跨机时须确认目标服务器已配对且项目就绪。</p>
+        <p class="others">三种携宁模式都围绕当前工作区。Vibe 可以先比对契约，Loop 可以协调分工，Loop+ 可以验收集成结果。多仓建分支和跨机执行仍需另行安排。 <span class="refs"><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a><a href="#ref-L6" title="执行根、Git 写入与定时入口" aria-label="查阅依据 L6，执行根、Git 写入与定时入口">L6</a></span></p>
+      </article>
+      <article id="case-4" class="scenario">
+        <p class="if-static">CI 失败后跟进到 PR 关闭</p>
+        <p class="choice orca"><small>首选</small> Orca Bot</p>
+        <h3>让外部事件唤醒长期负责人</h3>
+        <p>限定项目与触发范围，配置失败事件和 PR 等待，让 Bot 在原事项下续接 Worker。事项关联 PR、执行者及等待记录。先确认运行机器在线，再检查谁能发起和批准。</p>
+        <p class="others">携宁三种模式均有一次性定时入口，适合约定时间启动任务。Loop+ 能验收修复内容。本次未见同等的连接器事件、持续等待和原渠道回传组合。 <span class="refs"><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a><a href="#ref-O11" title="自动化、等待与 PR 跟进" aria-label="查阅依据 O11，自动化、等待与 PR 跟进">O11</a><a href="#ref-L6" title="执行根、Git 写入与定时入口" aria-label="查阅依据 L6，执行根、Git 写入与定时入口">L6</a></span></p>
+      </article>
+      <article id="case-5" class="scenario">
+        <p class="if-static">多人轮值，跨设备接手</p>
+        <p class="choice orca"><small>首选</small> Orca Bot</p>
+        <h3>让任务跟着事项移交</h3>
+        <p>把需要本人决定的问题放在 Needs you。用群组交接专业问题，跨设备查看。只能把事项转给同机 Bot。群组包含远程成员时，只能从创建群组的主机窗口发帖。</p>
+        <p class="others">Vibe 卡片适合查看本轮执行，Loop 和 Loop+ 群聊适合从原项目继续。若接手者需要看每次验收和返修记录，Loop+ 的任务视图更直接。 <span class="refs"><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a></span></p>
+      </article>
+      </div>
+    </div>
+    <p class="hint">文中的 <a class="ref" href="#ref-P1">P1</a> 等编号可跳到对应源码、规格或测试。建议和场景判断不计作实测结果。</p>
+  </section>
+  <section id="replay" class="chapter">
+    <div class="headline"><div><p class="kicker">02 / 离线复现</p><h2>执行结束，能交付了吗？</h2></div><p>以优惠券功能为例。A 先定接口，B 和 C 分别实现后端、前端，D 等两边完成再做联调。四项写入不同文件。</p></div>
+    <div class="experiment">
+      <div class="experiment-text">
+        <h3>同一张依赖图，两种推进方式</h3>
+        <p>Loop+ 设两个执行名额，四项都需验收。Orca 在同一个 Run 中登记四个 Task，就绪后模拟派发和结算。两边的 C 都提交成功状态，结果里却写着 <code>2 tests failed</code>。</p>
+        <p class="only-js">选择任一步，观察下一项何时可执行。图里只显示执行进度，验收另计。</p>
+      </div>
+      <figure class="dag">
+        <svg viewBox="0 0 450 172" role="img" aria-labelledby="dag-title">
+          <title id="dag-title">接口定义分成后端和前端两项，两者完成后汇入联调</title>
+          <g fill="none" stroke="currentColor" stroke-width="1.8">
+            <path d="M109 86C148 86 142 36 174 36M109 86C148 86 142 136 174 136M276 36C308 36 302 86 341 86M276 136C308 136 302 86 341 86"/>
+            <path d="M166 31l8 5-8 5M166 131l8 5-8 5M333 81l8 5-8 5"/>
+          </g>
+          <g class="node" transform="translate(9 62)"><rect width="100" height="48" rx="8"/><text x="50" y="30">A　契约</text></g>
+          <g class="node" transform="translate(175 12)"><rect width="100" height="48" rx="8"/><text x="50" y="30">B　后端</text></g>
+          <g class="node" transform="translate(175 112)"><rect width="100" height="48" rx="8"/><text x="50" y="30">C　前端</text></g>
+          <g class="node" transform="translate(342 62)"><rect width="100" height="48" rx="8"/><text x="50" y="30">D　联调</text></g>
+        </svg>
+        <figcaption class="only-js"><span><i></i>尚未就绪</span><span><i></i>当前可执行</span><span><i></i>已执行</span></figcaption>
+      </figure>
+    </div>
+    <div class="stepbar only-js" role="group" aria-label="查看复现步骤">
+      <button aria-pressed="false" data-step="0">登记任务</button>
+      <button aria-pressed="false" data-step="1">A 完成</button>
+      <button aria-pressed="false" data-step="2">B 完成</button>
+      <button aria-pressed="false" data-step="3">C 完成</button>
+      <button aria-pressed="true" data-step="4">D 完成</button>
+    </div>
+    <div id="states" aria-live="polite" aria-atomic="true">
+      <article class="step">
+        <h3>登记任务</h3>
+        <div><h4>Loop+</h4><p><b>选出 A。</b>三个后继都留在待启动队列。即使有第二个空位，也要先满足依赖。</p></div>
+        <div><h4>Orca Bot</h4><p><b>A 为 ready。</b>B、C、D 都是 pending。协调者可以启动 A，任务记录本身不会创建进程。</p></div>
+      </article>
+      <article class="step">
+        <h3>A 完成</h3>
+        <div><h4>Loop+</h4><p><b>选出 B 和 C。</b>A 进入待审状态。普通依赖以本次执行成功为准，B、C 可以先做。</p></div>
+        <div><h4>Orca Bot</h4><p><b>B 和 C 都变为 ready。</b>协调者可以为两项各开一个 Worker。D 继续等待。</p></div>
+      </article>
+      <article class="step">
+        <h3>B 完成</h3>
+        <div><h4>Loop+</h4><p><b>没有新增执行项。</b>C 仍在执行，D 的前置条件没有满足。B 的验收事件排在 A 之后。</p></div>
+        <div><h4>Orca Bot</h4><p><b>D 仍为 pending。</b>本次按顺序模拟派发，C 已就绪，尚未提交结果。B 完成只能满足一半条件。</p></div>
+      </article>
+      <article class="step">
+        <h3>C 完成</h3>
+        <div><h4>Loop+</h4><p><b>选出 D。</b>C 的 <code>completed</code> 满足普通依赖。失败文字保留在待审材料中，A、B、C 均未验收。</p></div>
+        <div><h4>Orca Bot</h4><p><b>D 变为 ready。</b>C 报告 <code>succeeded</code>。即使正文写了测试失败，结算层仍按成功状态放行，协调者可以启动 D。</p></div>
+      </article>
+      <article class="step">
+        <h3>D 完成</h3>
+        <div><h4>Loop+</h4><p><b>父任务仍不能完成。</b><code>complete().ok</code> 为 <code>false</code>，待审顺序为 A、B、C、D。主任务必须处理这批结果。</p></div>
+        <div><h4>Orca Bot</h4><p><b>四个 Task 都已完成。</b>此次只结算任务层。Bot 的事项是否能关闭，还取决于关联工作。PR 是否能合并另由仓库规则决定。</p></div>
+      </article>
+    </div>
+    <p class="note"><strong>两边都允许 D 继续。</strong>在 Orca 的约定中，检查做完并发现缺陷也可以报 <code>succeeded</code>。Loop+ 的普通依赖同样看执行状态。两边都没有在这个环节用失败文字阻止后继，模型能否发现问题需要另测。 <span class="refs"><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O5" title="依赖登记与就绪条件" aria-label="查阅依据 O5，依赖登记与就绪条件">O5</a><a href="#ref-O6" title="执行结果与任务结算" aria-label="查阅依据 O6，执行结果与任务结算">O6</a></span></p>
+    <div class="observations">
+      <article><h3>Vibe 和 Loop 如何处理同题</h3>
+        <p><b>Vibe</b> 由父轮先等 A，再发 B、C，最后发 D。直接调用冲突判断可见，两项只读能并行，读写、同目录写和父子目录写都会互斥。 <span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a></span></p>
+        <p><b>Loop</b> 由主模型读报告后安排下一步。给分组函数输入 API、界面、同一 API 三项写入，结果为前两项一组，第三项另起一组。两处实测都只覆盖冲突逻辑。 <span class="refs"><a href="#ref-L2" title="经典 Loop 的唤醒与完成" aria-label="查阅依据 L2，经典 Loop 的唤醒与完成">L2</a><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a></span></p>
+      </article>
+      <article><h3>如果退回一项，能否收尾？</h3>
+        <p><b>Loop+ 恢复后仍要交齐回执。</b>固定 A、B、C、D 四项后，从快照重建调度器。顺序和 C 的失败文字都保留。主任务仅提交前三项，返回 <code>mismatch</code>。 <span class="refs"><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a></span></p>
+        <p><b>判定直接改变结果。</b>用同一快照分别模拟两组验收。四项全判通过，可以完成。只退回 C，出现 <code>repair_required</code>，父任务无法完成。宿主能强制履行验收流程，仍需审查者读懂失败信息。 <span class="refs"><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a></span></p>
+      </article>
+    </div>
+    <div class="observations">
+      <article><h3>再改变三个条件</h3>
+        <p><b>验收豁免</b>　Loop+ 明确免审的成功项留下 <code>report_queue</code>。确认报告后，同一调度器才允许完成。 <span class="refs"><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a></span></p>
+        <p><b>先答复决策门</b>　Orca 后继从阻塞变为等待，前置完成才就绪。两边另测前置执行失败，后继均继续等待。 <span class="refs"><a href="#ref-O5" title="依赖登记与就绪条件" aria-label="查阅依据 O5，依赖登记与就绪条件">O5</a><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a></span></p>
+        <p><b>检查关联工作</b>　Orca 在合成事项中识别出 1 个开放 PR、2 个运行中或状态未知的 Worker、1 项活跃等待。换成已合并、已结束、无等待，阻断清空。 <span class="refs"><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a></span></p>
+      </article>
+      <article><h3>Orca 收到否决后会怎样？</h3>
+        <p>给一个没有其他依赖的任务设决策门。提交 <code>no</code> 后，任务从阻塞变为 <code>ready</code>。重复提交 <code>no</code> 成功，再改成 <code>yes</code> 则报 <code>answer_conflict</code>。 <span class="refs"><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a></span></p>
+        <p>编排层保存了首次答复，任务也已具备派发条件。协调者要读取答复，按否决结果停止或调整后续工作。这里没有启动真实 Worker 或执行合并。</p>
+      </article>
+    </div>
+  </section>
+  <section id="matrix" class="chapter">
+    <div class="headline"><div><p class="kicker">03 / 能力对照</p><h2>四种模式的 24 项差异</h2></div><p>每一行比较同一个问题。Orca 一栏区分默认 Bot 行为、需主动使用的编排功能，以及依赖外部服务的能力。</p></div>
+    <div class="filters only-js">
+      <div class="topics" role="group" aria-label="按能力筛选">
+        <button data-topic="-1" aria-pressed="true">全部</button>
+        <button data-topic="0" aria-pressed="false">分工与角色</button>
+        <button data-topic="1" aria-pressed="false">调度与隔离</button>
+        <button data-topic="2" aria-pressed="false">验收与修复</button>
+        <button data-topic="3" aria-pressed="false">协作与恢复</button>
+        <button data-topic="4" aria-pressed="false">持续运营</button>
+      </div>
+      <label>对照范围 <select id="pair"><option value="all">全部四种模式</option><option value="vibe">Vibe 与 Orca</option><option value="loop">Loop 与 Orca</option><option value="plus">Loop+ 与 Orca</option></select></label>
+    </div>
+    <p id="counter" class="hint only-js" aria-live="polite"></p>
+    <table class="comparison" data-pair="all">
+      <caption class="sr">携宁三种模式与 Orca Bot 的协作能力对照</caption>
+      <thead><tr><th scope="col">比较维度</th><th scope="col">Vibe</th><th scope="col">Loop</th><th scope="col">Loop+</th><th scope="col">Orca Bot</th></tr></thead>
+      <tbody>
+      <tr data-topic="0">
+        <th scope="row">发起方式<span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a></span></th>
+        <td data-label="Vibe">默认单聊。本轮明确要求委派，才创建子任务。</td>
+        <td data-label="Loop">给出目标，主模型拆分、派发和汇总。</td>
+        <td data-label="Loop+">启动前确认验收方案，主模型按交付拆分。</td>
+        <td data-label="Orca Bot">创建长期 Bot。默认指导它将仓库工作交给执行者（Worker）。</td>
+      </tr>
+      <tr data-topic="0">
+        <th scope="row">简单任务<span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a></span></th>
+        <td data-label="Vibe">主模型直接答复，可只查目标选项。</td>
+        <td data-label="Loop">明确、低风险且无需额外验证时可直办。</td>
+        <td data-label="Loop+">同样可直办，已有未结工作仍要处理。</td>
+        <td data-label="Orca Bot">可关掉 Use worker agents 让 Bot 自做。角色文件可覆盖这项偏好。</td>
+      </tr>
+      <tr data-topic="0">
+        <th scope="row">模型分工<span class="refs"><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></th>
+        <td data-label="Vibe">逐目标查模型和思考力度。本轮可同时点名多个 CLI。</td>
+        <td data-label="Loop">主、子两类路由。子任务可绑定另一 CLI 的激活档案。</td>
+        <td data-label="Loop+">默认用全栈角色，也可分设前端和后端。一个角色可承担多个子任务。</td>
+        <td data-label="Orca Bot">每次 Worker 启动可选支持的 Agent。模型与推理力度受 Agent 和宿主能力限制。</td>
+      </tr>
+      <tr data-topic="0">
+        <th scope="row">团队层级<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></th>
+        <td data-label="Vibe">受管子任务不能再委派。</td>
+        <td data-label="Loop">围绕一个主任务协调子任务，未见可配置递归层级。</td>
+        <td data-label="Loop+">主任务、执行子任务和验收者各有职责，审查分叉有专门用途。</td>
+        <td data-label="Orca Bot">编排层允许 Worker 再开助手。根为第 0 层，默认最大深度 4，可设为 1。</td>
+      </tr>
+      <tr data-topic="0">
+        <th scope="row">上下文交接<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a></span></th>
+        <td data-label="Vibe">子任务拿独立提示，原父轮收取结果。</td>
+        <td data-label="Loop">子任务读项目规则，可按来源续接兼容会话。</td>
+        <td data-label="Loop+">派发说明须自包含。修补可续原子会话，同一会话串行。</td>
+        <td data-label="Orca Bot">不同聊天共享 Bot 的身份、记忆与技能。Worker 需要明确的任务说明和仓库上下文。</td>
+      </tr>
+      <tr data-topic="1">
+        <th scope="row">并发口径<span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></th>
+        <td data-label="Vibe">每帧最多 8 个工具调用，另受本轮授权次数限制。</td>
+        <td data-label="Loop">默认派发上限 6。活动及已预留的成员占用名额。</td>
+        <td data-label="Loop+">普通派发上限同 Loop。符合条件的返工可超出普通上限。</td>
+        <td data-label="Orca Bot">深度 4 描述嵌套层数。未查到与携宁相同口径的统一并发数。</td>
+      </tr>
+      <tr data-topic="1">
+        <th scope="row">前后依赖<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L2" title="经典 Loop 的唤醒与完成" aria-label="查阅依据 L2，经典 Loop 的唤醒与完成">L2</a><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-O5" title="依赖登记与就绪条件" aria-label="查阅依据 O5，依赖登记与就绪条件">O5</a></span></th>
+        <td data-label="Vibe">父轮等待、取回结果，再决定是否续派。</td>
+        <td data-label="Loop">主模型按报告分阶段派发，没有同款依赖字段调度。</td>
+        <td data-label="Loop+">同一父任务内声明 dependsOn，批内可前向引用，拒绝未知依赖和环。</td>
+        <td data-label="Orca Bot">编排层用 --deps 引用同一 Run 内已建任务，全部完成后后继就绪。</td>
+      </tr>
+      <tr data-topic="1">
+        <th scope="row">补位时机<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L2" title="经典 Loop 的唤醒与完成" aria-label="查阅依据 L2，经典 Loop 的唤醒与完成">L2</a><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a><a href="#ref-O5" title="依赖登记与就绪条件" aria-label="查阅依据 O5，依赖登记与就绪条件">O5</a></span></th>
+        <td data-label="Vibe">队首先做读写冲突检查，冲突时等待释放。</td>
+        <td data-label="Loop">单项回报就能唤醒主循环。已到的多份报告可一起处理。</td>
+        <td data-label="Loop+">独立任务可越过阻塞项补位。释放时检查容量、依赖和冲突。</td>
+        <td data-label="Orca Bot">汇报、提问或停止会唤醒协调者。任务就绪后，仍由协调者启动 Worker。</td>
+      </tr>
+      <tr data-topic="1">
+        <th scope="row">并行写冲突<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></th>
+        <td data-label="Vibe">只读之间可并行。读写互斥，写目录重叠或无法证明分离时串行。</td>
+        <td data-label="Loop">按声明的文件交集、冲突组分批，也检查活动成员。</td>
+        <td data-label="Loop+">按运行中任务的写路径和冲突组拦截，待启动项不先占路径。</td>
+        <td data-label="Orca Bot">默认指导代码 Worker 使用新工作树。独立分支仍可能在合并时冲突。</td>
+      </tr>
+      <tr data-topic="1">
+        <th scope="row">实际写入位置<span class="refs"><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a><a href="#ref-L6" title="执行根、Git 写入与定时入口" aria-label="查阅依据 L6，执行根、Git 写入与定时入口">L6</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></th>
+        <td data-label="Vibe">目录授权取可信工作区、父轮、当轮授权及目标上限的交集。</td>
+        <td data-label="Loop">默认在当前工作区执行。开启 worktree 后按任务与风险生成隔离指令。</td>
+        <td data-label="Loop+">临时执行根隐藏部分项目规则，文件链接仍写回原处。Git 隔离另算。</td>
+        <td data-label="Orca Bot">新 worktree 物理分离工作目录。也可选已有工作区，隔离随选择变化。</td>
+      </tr>
+      <tr data-topic="1">
+        <th scope="row">跨仓与跨机<span class="refs"><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></th>
+        <td data-label="Vibe">写委派范围受当前工作区限制。</td>
+        <td data-label="Loop">任务、Tab、会话按工作区绑定。</td>
+        <td data-label="Loop+">同一工作区内多模块可分派，未见配对主机调度入口。</td>
+        <td data-label="Orca Bot">可在多仓分别派工，也可指定已配对且项目就绪的服务器。</td>
+      </tr>
+      <tr data-topic="2">
+        <th scope="row">执行成功<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O6" title="执行结果与任务结算" aria-label="查阅依据 O6，执行结果与任务结算">O6</a></span></th>
+        <td data-label="Vibe">收取子结果或失败原因，父模型决定如何使用。</td>
+        <td data-label="Loop">主任务信任汇报。待处理报告消化后，完成决策需非空总结。</td>
+        <td data-label="Loop+">正常结束且有本次最终回复，才有成功交付。仍要走验收或报告确认。</td>
+        <td data-label="Orca Bot">Worker 完成调查但发现缺陷也能报 succeeded。对应 Task 可完成。</td>
+      </tr>
+      <tr data-topic="2">
+        <th scope="row">质量判断<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a></span></th>
+        <td data-label="Vibe">可要求另一目标复核，父轮负责采信。</td>
+        <td data-label="Loop">要求独立复核时另派，主任务不亲自复测。</td>
+        <td data-label="Loop+">默认 V6 检查实现完整性。可加可维护性、性能、界面、安全或自定义要求。</td>
+        <td data-label="Orca Bot">可写完成标准、另派复核任务、加决策门。需协调者制定判定规则。</td>
+      </tr>
+      <tr data-topic="2">
+        <th scope="row">批量评审<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></th>
+        <td data-label="Vibe">可并列多份意见，未提供冻结评审批次。</td>
+        <td data-label="Loop">实现者可一并自测，独立审查按需安排。</td>
+        <td data-label="Loop+">Codex、Grok、Pi 默认开启并行验收。每批最多 3 位审查者，每位至多 3 项。未获有效结论的项交回主任务，每轮至多 4 项。</td>
+        <td data-label="Orca Bot">可另启多个评审 Worker。未见与 Loop+ 相同的固定批次、逐项回执和失败后转交主任务的机制。</td>
+      </tr>
+      <tr data-topic="2">
+        <th scope="row">返工路径<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O9" title="重试、回收与失联" aria-label="查阅依据 O9，重试、回收与失联">O9</a><a href="#ref-O11" title="自动化、等待与 PR 跟进" aria-label="查阅依据 O11，自动化、等待与 PR 跟进">O11</a></span></th>
+        <td data-label="Vibe">同轮可补充提示、停止或关闭。续派重新核权。</td>
+        <td data-label="Loop">先续接原成员补说明或返工，需要时另派。</td>
+        <td data-label="Loop+">退回可保留修复义务，续接原会话或拆分返工，交付后再审。</td>
+        <td data-label="Orca Bot">可向原 Dispatch 追问，或用 --retry-of 重试。跟进 PR 需登记等待。</td>
+      </tr>
+      <tr data-topic="2">
+        <th scope="row">最终关闭<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L2" title="经典 Loop 的唤醒与完成" aria-label="查阅依据 L2，经典 Loop 的唤醒与完成">L2</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O6" title="执行结果与任务结算" aria-label="查阅依据 O6，执行结果与任务结算">O6</a><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a></span></th>
+        <td data-label="Vibe">以本轮结果交回为中心，历史卡片不恢复授权。</td>
+        <td data-label="Loop">主模型结合汇报、在途工作与未读报告收尾。</td>
+        <td data-label="Loop+">运行项、排队项、待审、未确认报告、修复义务或用户消息均可阻止完成。</td>
+        <td data-label="Orca Bot">Task 与事项分层。已关联的开放 PR、活跃 Worker 和等待会挡住常规事项关闭。</td>
+      </tr>
+      <tr data-topic="3">
+        <th scope="row">沟通与转交<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></th>
+        <td data-label="Vibe">父消息下的任务卡可看进度、摘要和失败原因。</td>
+        <td data-label="Loop">围绕父任务群聊，查看成员、独立提问或补需求。</td>
+        <td data-label="Loop+">同样有群聊，并可追踪验收结果、返修和执行尝试。</td>
+        <td data-label="Orca Bot">群组中用 @ 提及其他 Bot。事项可转给同机 Bot 或本人，编排层另有消息收件箱。</td>
+      </tr>
+      <tr data-topic="3">
+        <th scope="row">人工介入<span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a></span></th>
+        <td data-label="Vibe">明确委派后通过检查即执行。要求先看方案时等待确认。</td>
+        <td data-label="Loop">主任务可提出澄清或阻塞，群聊支持切模型。</td>
+        <td data-label="Loop+">可确认验收方案、补要求或处理阻塞，新增消息纳入完成检查。</td>
+        <td data-label="Orca Bot">Needs you 汇总待决事项。决策门可单独阻断任务，工具审批另受 Agent 设置影响。</td>
+      </tr>
+      <tr data-topic="3">
+        <th scope="row">停止与取消<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O9" title="重试、回收与失联" aria-label="查阅依据 O9，重试、回收与失联">O9</a></span></th>
+        <td data-label="Vibe">控制绑定父轮和任务 ID，停止执行与关闭子任务分开。</td>
+        <td data-label="Loop">可停止父任务，恢复前核对原任务和执行所有权。</td>
+        <td data-label="Loop+">停止保留必要快照与未交付状态，迟到回执须重新匹配。</td>
+        <td data-label="Orca Bot">停止 Worker 会连带助手。停止群组回合不会终止已派 Worker 或远端工作。</td>
+      </tr>
+      <tr data-topic="3">
+        <th scope="row">崩溃与重试<span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L5" title="中断恢复与失败上限" aria-label="查阅依据 L5，中断恢复与失败上限">L5</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O9" title="重试、回收与失联" aria-label="查阅依据 O9，重试、回收与失联">O9</a></span></th>
+        <td data-label="Vibe">同轮重放去重。冷重启只能查看历史，旧授权失效。</td>
+        <td data-label="Loop">按持久化任务与回执核对。主任务 AI 调用连续失败 5 次暂停自动派发，不可重试的错误会提前停止。</td>
+        <td data-label="Loop+">每 10 分钟巡检。普通任务重启后自动恢复要求主标签仍打开、任务与会话身份匹配、中断时间可靠且不超过 1 小时。超时需手动继续。</td>
+        <td data-label="Orca Bot">部分本地对话可跨重启。Worker 失联须查存活状态，释放资源另有确认。</td>
+      </tr>
+      <tr data-topic="4">
+        <th scope="row">身份与权限<span class="refs"><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-L6" title="执行根、Git 写入与定时入口" aria-label="查阅依据 L6，执行根、Git 写入与定时入口">L6</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a></span></th>
+        <td data-label="Vibe">目标不能落实读写限制时，正文发送前可拒绝。</td>
+        <td data-label="Loop">使用实际 CLI 和项目规则，需核对执行配置的权限。</td>
+        <td data-label="Loop+">规则隔离影响可见上下文，不能据此推定只读。</td>
+        <td data-label="Orca Bot">默认仅本人能发起。新对话需检查是否使用 Full access。外部人员、事件触发与工具权限分开管理。</td>
+      </tr>
+      <tr data-topic="4">
+        <th scope="row">触发与跟进<span class="refs"><a href="#ref-L6" title="执行根、Git 写入与定时入口" aria-label="查阅依据 L6，执行根、Git 写入与定时入口">L6</a><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O11" title="自动化、等待与 PR 跟进" aria-label="查阅依据 O11，自动化、等待与 PR 跟进">O11</a></span></th>
+        <td data-label="Vibe">支持一次性定时发送和普通提示词队列，委派仍看授权。</td>
+        <td data-label="Loop">可定时启动，运行中通过群聊补需求。</td>
+        <td data-label="Loop+">可定时启动，内部队列管理交付与验收。</td>
+        <td data-label="Orca Bot">本机聊天、周期计划、连接器事件与 Webhook。机器须保持在线，外部入口需先配置。</td>
+      </tr>
+      <tr data-topic="4">
+        <th scope="row">记忆与留痕<span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L4" title="模型路由、群聊与会话续接" aria-label="查阅依据 L4，模型路由、群聊与会话续接">L4</a><a href="#ref-L5" title="中断恢复与失败上限" aria-label="查阅依据 L5，中断恢复与失败上限">L5</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a></span></th>
+        <td data-label="Vibe">父消息、独立子会话与卡片记录本轮协作。</td>
+        <td data-label="Loop">保存任务、会话及沟通，适合按原项目续办。</td>
+        <td data-label="Loop+">另保留尝试、验收证据及待处理顺序。</td>
+        <td data-label="Orca Bot">SOUL.md 与 MEMORY.md 跨会话使用，事项、自动化运行和 Webhook 留有记录。</td>
+      </tr>
+      <tr data-topic="4">
+        <th scope="row">主要代价<span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L1" title="直办条件与主任务职责" aria-label="查阅依据 L1，直办条件与主任务职责">L1</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a><a href="#ref-O11" title="自动化、等待与 PR 跟进" aria-label="查阅依据 O11，自动化、等待与 PR 跟进">O11</a></span></th>
+        <td data-label="Vibe">每个目标要验证授权和能力，结果汇总仍占父上下文。</td>
+        <td data-label="Loop">主任务多轮调度，结论依赖报告是否完整。</td>
+        <td data-label="Loop+">验收、回退和返修可能增加模型调用，需预留审查时间。</td>
+        <td data-label="Orca Bot">多副本占磁盘，分支需集成。长期运行还要维护主机、权限与连接器。</td>
+      </tr>
+      </tbody>
+    </table>
+    <div class="limits">
+      <h3>三个容易误读的数字</h3>
+      <p><b>8</b> 是 Vibe 每帧的工具调用上限，查询与等待也算。<b>6</b> 是 Loop 和 Loop+ 的默认派发上限，全局可设 1–20，任务覆盖可设 1–30。<b>4</b> 是 Orca Worker 默认最大嵌套深度。三者衡量的对象不同，不能据此给吞吐量排名。 <span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></p>
+    </div>
+    <details>
+      <summary>Vibe 的 8 个 CLI 和 Orca 的 28 个 Agent，实际能做什么？</summary>
+      <div class="detail-body">
+        <p><b>Orca</b> 的 Bot 可选 28 种内置 Agent，还接受有效的自定义 ACP Agent ID。这个数字描述谁能担任 Bot。实际启动 Worker 时，还要检查执行机启用了哪些 Agent、有没有相应的模型和权限。部分 Agent 只能沿用自身模型设置。 <span class="refs"><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></p>
+        <p><b>Vibe</b> 的目录列出 8 种 CLI。下面仅看普通 Vibe 能委派给哪些受管子任务目标。普通聊天、父模型、Loop 系列的子任务各有执行条件。本次没有读取个人配置或逐个试跑模型。 <span class="refs"><a href="#ref-V1" title="本轮授权与委派协议" aria-label="查阅依据 V1，本轮授权与委派协议">V1</a><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a></span></p>
+        <dl class="lines">
+          <div><dt>Claude</dt><dd>有受控的只读和限定子目录写入路径。写入需核验可信工作区、父轮、目标与具体目录，不能从目录可见性推定已有权限。</dd></div>
+          <div><dt>DSH、Pi</dt><dd>受支持的版本与入口可做受控只读。模型、档案、命令和会话边界都要匹配。</dd></div>
+          <div><dt>Grok</dt><dd>可做纯文本独立判断。隔离委派没有工作区、浏览器和终端工具。</dd></div>
+          <div><dt>Codex、ZCode</dt><dd>能进入候选或校验路径。当前受测路径在发送正文前会因缺乏完整的工具范围保证而拒绝。</dd></div>
+          <div><dt>OpenCode、Kimi Code</dt><dd>这份快照未提供可落实本轮读写边界的完整目标路径。更换版本后应重查能力。</dd></div>
+        </dl>
+      </div>
+    </details>
+  </section>
+  <section id="setup" class="chapter">
+    <div class="headline"><div><p class="kicker">04 / 配置建议</p><h2>把 Orca 配到哪一步？</h2></div><p>Bot 是长期的协调角色。Worker 承担具体工作，编排层管理任务与执行尝试，事项面板记录待办和人工决定。三层可以组合使用。</p></div>
+    <div class="config-intro">
+      <h3>先配好最小环境</h3>
+      <p>在运行机器上安装并登录可用的 Agent，在 Orca 登记项目。新建 Bot，选择机器、Agent、模型与推理选项。在设置中核对 <code>Use worker agents</code> 和 <code>Track tasks and questions</code>。两项默认开启，单个 Bot 的选择优先于所在机器的默认值。先用本机聊天和样例仓库验证权限及结果回传。 <span class="refs"><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a></span></p>
+      <p>需要编排命令时，先用 <code>orca status --json</code> 确认运行时可达，再用 <code>orca skills get orchestration --full</code> 核对当前版本的用法。随附手册将编排标为实验性，并注明面板和开关暂不可用。本报告验证了底层逻辑，未验证桌面版入口。 <span class="refs"><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></p>
+    </div>
+    <ol class="profiles">
+      <li>
+        <div><h3>接近 Vibe</h3><span>临时会诊</span></div>
+        <div><p><b>需要普通对话时</b>，可关闭 <code>Use worker agents</code> 和 <code>Track tasks and questions</code>，由 Bot 直接处理。需要并行意见时，要求 Bot 新开两个互不共享结论的只读评审，分别指定支持的 Agent。关闭开关后，明确要求派工或项目在另一台机器上仍可触发 Worker。 <span class="refs"><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></p>
+        <p><b>差距</b>　Bot 设置改变分工指引。只读范围仍要靠 Agent 权限落实，不能照搬 Vibe 对本轮目标和目录的授权交集。</p></div>
+      </li>
+      <li>
+        <div><h3>接近 Loop</h3><span>默认行为最相似</span></div>
+        <div><p><b>保留两个默认开关</b>，为功能新建独立对话。在 <code>SOUL.md</code> 写清各仓归属、拆分条件与报告格式。每个交付建一个事项，写明 <code>--done-means</code>，关联 Worker、PR 与等待。需要固定一层分工时把嵌套深度设为 1。 <span class="refs"><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O4" title="Run、消息与嵌套深度" aria-label="查阅依据 O4，Run、消息与嵌套深度">O4</a></span></p>
+        <p><b>差距</b>　Bot 可跨需求持续跟进，工作树与 PR 是自然交付物。需要直接把修改留在当前检出目录时，先给出明确的工作区和回写约定。</p></div>
+      </li>
+      <li>
+        <div><h3>接近 Loop+</h3><span>需要额外编排</span></div>
+        <div><p><b>在任务图中单列复核与修复。</b>用 <code>run-create</code> 建立 Run，按前置顺序 <code>task-create --deps</code>，由协调者 <code>worker-start</code>。给最终交付任务预设 <code>gate-create</code>，要求审查者核对准确分支、提交版本、测试和未覆盖项。失败就修补并复验，必要时用 <code>watch-pr</code> 等待后续检查。 <span class="refs"><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a><a href="#ref-O5" title="依赖登记与就绪条件" aria-label="查阅依据 O5，依赖登记与就绪条件">O5</a><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a><a href="#ref-O11" title="自动化、等待与 PR 跟进" aria-label="查阅依据 O11，自动化、等待与 PR 跟进">O11</a></span></p>
+        <p><b>差距</b>　排好审查步骤后仍需协调者解释结论。要强制“测试必须通过才可合并”，在仓库启用必需检查、审查或分支保护。Loop+ 也应在验收项中写明测试要求。 <span class="refs"><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a></span></p></div>
+      </li>
+    </ol>
+    <div class="cautions">
+      <div>
+        <h3>Orca 的三种“完成”</h3>
+        <p><b>任务结算</b>看执行结果。<b>事项关闭</b>会检查已关联的开放或草稿 PR、活动或未知状态的 Worker 和有效等待。带理由的强制关闭有单独路径。<b>代码可合并</b>还要看审查结论和仓库策略。 <span class="refs"><a href="#ref-O6" title="执行结果与任务结算" aria-label="查阅依据 O6，执行结果与任务结算">O6</a><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a></span></p>
+        <p>如果需要人来决定，先设决策门，再根据回答决定是否启动 Worker。<a href="#replay">离线复现</a>中，否决也能解除等待。 <span class="refs"><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a></span></p>
+      </div>
+      <div>
+        <h3>Loop+ 能保证到哪一步</h3>
+        <p>宿主先固定本次要审的交付清单，后到的结果另行排队。提交时核对每条回执对应的执行记录和未结事项。V6 默认核对实现完整性，缺少测试记录本身不会自动判失败。收尾回归是对主模型的要求，模型判断仍可能出错。 <span class="refs"><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a><a href="#ref-P3" title="V6 验收、并行审查与回退" aria-label="查阅依据 P3，V6 验收、并行审查与回退">P3</a></span></p>
+        <p>普通依赖可以在验收前并行推进。对必须先审的接口，先完成复核再派后继。分拆返工等特殊前置会检查验收结果。 <span class="refs"><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a></span></p>
+      </div>
+    </div>
+    <details>
+      <summary>可复制的 Orca 协调指令示例</summary>
+      <div class="detail-body">
+        <p>适合一次跨仓需求，可按项目修改后用于专用聊天。示例里的两轮修补上限是建议值。权限和仓库保护需要单独设置。</p>
+        <pre id="recipe">负责协调本次需求。先列出目标仓库、基线版本、文件归属、依赖、交付物和验收标准。仓库或权限不明确时先提问。
+为每项交付登记事项并关联执行者。把接口、前端、后端、联调和独立复核列成任务。无冲突的工作可同时开始，每个写入任务使用独立工作树。
+执行者回报分支和版本、变更范围、实际验证命令、结果和未验证项。复核者在同一交付版本上独立检查，并给出通过或退回的证据。
+执行结束时分别报告“任务是否执行完”和“交付是否合格”。检查不通过时暂停交付，交由原执行者修补后复核。证据不足、收到否决或两轮修补后仍未通过时，停止派工并向我说明。
+未经我明确许可，不推送、不建或合并 PR、不发送外部消息。不强制关闭仍有关联工作的事项。</pre>
+        <div class="copyrow only-js"><button class="tool" id="copy">复制指令</button><span id="feedback" role="status"></span></div>
+      </div>
+    </details>
+    <details>
+      <summary>启用外部事件、工具审批和跨机执行前</summary>
+      <div class="detail-body">
+        <p><b>先限制谁能发起。</b>Orca 默认仅本人可以提问，允许的外部成员可能使用主机持有者的访问权。事件自动化与 Webhook 有各自的触发边界，需要另行限制来源并启用签名。模板计划初始关闭。 <span class="refs"><a href="#ref-O1" title="Bot 创建、工作方式与模板" aria-label="查阅依据 O1，Bot 创建、工作方式与模板">O1</a><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a></span></p>
+        <p><b>再限制执行。</b>检查新会话是否沿用 Full access。对外部输入优先选支持 Ask for approval 的 Agent。已有对话保留原权限。允许协调者代批 Worker 请求属于额外开关，由执行端设置决定。 <span class="refs"><a href="#ref-O10" title="权限、外部来源与审计" aria-label="查阅依据 O10，权限、外部来源与审计">O10</a></span></p>
+        <p><b>验证离线与停止。</b>macOS 和 Linux 的部分本地聊天可由后台服务跨重启保留，Windows 与远程主机的聊天仍可能随应用结束。Worker 的“已结算”“已停止”“资源已释放”须分别核对，遇到存活未知先查原执行。 <span class="refs"><a href="#ref-O2" title="Bot 交接、群组与远程限制" aria-label="查阅依据 O2，Bot 交接、群组与远程限制">O2</a><a href="#ref-O9" title="重试、回收与失联" aria-label="查阅依据 O9，重试、回收与失联">O9</a></span></p>
+      </div>
+    </details>
+  </section>
+  <section id="ideas" class="chapter">
+    <div class="headline"><div><p class="kicker">05 / 产品建议</p><h2>携宁最值得借鉴什么？</h2></div><p>优先解决交付后无人跟进、权限不透明和并行改写冲突。以下按预计用户价值排列，尚未估算研发工时。</p></div>
+    <div class="priorities">
+      <article><b>01</b><div><h3>把可执行的目标提前说清楚</h3><p>Vibe 查询时展示“纯文本、可读项目、可写指定目录、发送前待核验、当前不可用”和具体原因。让用户分清子任务能力与普通聊天能力。 <span class="refs"><a href="#ref-V3" title="八种目标的实际权限" aria-label="查阅依据 V3，八种目标的实际权限">V3</a></span></p></div><p><strong>怎样验收</strong> 列出八个 CLI 时，用户在发送前能找出哪些能读文件。无法落实边界的任务不会发送正文。</p></article>
+      <article><b>02</b><div><h3>把外部等待接到 Loop+ 的验收记录</h3><p>借鉴 Bot 事项，让 PR、CI 和人工决定绑定具体交付版本。验收结论与“等待外部检查”分开展示，外部事件只负责唤醒原任务。 <span class="refs"><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a><a href="#ref-O11" title="自动化、等待与 PR 跟进" aria-label="查阅依据 O11，自动化、等待与 PR 跟进">O11</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a></span></p></div><p><strong>怎样验收</strong> CI 失败能定位待修项。新提交使旧检查失效，重复事件不重复派工，重启保留待决状态。</p></article>
+      <article><b>03</b><div><h3>为高冲突任务提供宿主管理的独立工作树</h3><p>在现有文件冲突判断之外，允许用户为高风险写入选择独立工作树。明确显示基线、工作位置、差异、回写和清理状态。 <span class="refs"><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a><a href="#ref-L6" title="执行根、Git 写入与定时入口" aria-label="查阅依据 L6，执行根、Git 写入与定时入口">L6</a><a href="#ref-O3" title="跨仓编排、执行位置与模型" aria-label="查阅依据 O3，跨仓编排、执行位置与模型">O3</a></span></p></div><p><strong>怎样验收</strong> 两项并改同一文件时，原目录保留用户修改。冲突需明确处置，中止后可以找回未合入的差异。</p></article>
+    </div>
+    <p class="note"><strong>保留三种入口。</strong>Vibe 保留本轮授权，Loop 保留按报告快速协调，Loop+ 保留可追溯的验收与返工。若团队主要做跨仓协作，可优先评估常驻负责人和外部事项。只增加递归深度，无法解决跨仓合并和验收归属。</p>
+  </section>
+  <section id="evidence" class="chapter">
+    <div class="headline"><div><p class="kicker">06 / 方法与依据</p><h2>哪些结论经过了验证？</h2></div><p>2026 年 12 月 31 日，本机 macOS，Node.js 24.22.2。版本号来自两边的 package.json。Orca 目录不含 Git 元数据，无法标注提交号。</p></div>
+    <dl class="lines method">
+      <div><dt>实测范围</dt><dd>携宁 1.13.1 在隔离副本构建成功，20 个定向测试文件共 <b>557 项通过，0 失败，0 跳过</b>。另用合成数据直接调用两边的调度、分组或状态函数。测试数只描述覆盖范围，不用来给两个产品评分。</dd></div>
+      <div><dt>源码与规则</dt><dd>用 CodeGraph 定位携宁的委派、主循环和调度器，逐一对照当前源码、规格和夹具。Orca 1.4.214 直接核对 Bot 指令、运行时、编排存储和随附文档。区分宿主强制、模型指令、需启用的能力和建议配置。</dd></div>
+      <div><dt>未测范围</dt><dd>没有启动真实多智能体任务、连接外部服务、操作个人会话或创建工作树。未跑 Orca 全应用、端到端重启、跨机和真实 PR 流程。性能、成本、模型遵循率、最终缺陷率及跨平台稳定性均未排名。</dd></div>
+    </dl>
+    <details>
+      <summary>查看离线复现的输入与输出</summary>
+      <div class="detail-body">
+        <p><b>Orca</b>　用 TypeScript 转译本地模块。Node 内存 SQLite 使用任务及决策门表，空 Dispatch 表按当前列清单构造。用合成 Run、空活动执行和通知替身，调用 <code>TaskStore.createTask</code>、<code>settleTaskForAttemptResult</code> 和 <code>DecisionGateStore</code>。手动把就绪任务置为已派发，依次结算 A、B、C、D。此处跳过真实进程、邮箱、鉴权和 RPC。关联检查只调用 <code>botItemOpenWork</code>。 <span class="refs"><a href="#ref-O5" title="依赖登记与就绪条件" aria-label="查阅依据 O5，依赖登记与就绪条件">O5</a><a href="#ref-O6" title="执行结果与任务结算" aria-label="查阅依据 O6，执行结果与任务结算">O6</a><a href="#ref-O7" title="显式决策门" aria-label="查阅依据 O7，显式决策门">O7</a><a href="#ref-O8" title="事项关闭与未结工作" aria-label="查阅依据 O8，事项关闭与未结工作">O8</a></span></p>
+        <p><b>携宁</b>　调用 <code>createLoopPlusScheduler({maxConcurrency:2})</code>，四项各有独立文件。一次登记 A、B←A、C←A、D←B+C，再按字母顺序提交完成，C 的 <code>detail</code> 设为 <code>2 tests failed</code>。调用 <code>complete()</code> 后，用 <code>prepareReviewBatch(4, true)</code> 固定批次。经 JSON 序列化恢复，用 <code>loopPlusReviewVerdictFixture</code> 模拟 V6 回执。另测前置执行失败、免审报告、同文件冲突及 Vibe 目录互斥。 <span class="refs"><a href="#ref-V2" title="准入、重放与写目录互斥" aria-label="查阅依据 V2，准入、重放与写目录互斥">V2</a><a href="#ref-L3" title="派发容量与写入冲突" aria-label="查阅依据 L3，派发容量与写入冲突">L3</a><a href="#ref-P1" title="普通依赖、特殊准入与回填" aria-label="查阅依据 P1，普通依赖、特殊准入与回填">P1</a><a href="#ref-P2" title="报告、返工与完成阻断" aria-label="查阅依据 P2，报告、返工与完成阻断">P2</a></span></p>
+        <pre class="result">Orca choices { codeWork: &#x27;workers&#x27;, questions: &#x27;needs-you&#x27; } { codeWork: &#x27;self&#x27;, questions: &#x27;chat&#x27; } depth 4 1
+Orca create A=ready B=pending C=pending D=pending
+Orca after A A=completed B=ready C=ready D=pending
+Orca after B A=completed B=completed C=ready D=pending
+Orca after C: succeeded + 2 tests failed A=completed B=completed C=completed D=ready
+Orca after D A=completed B=completed C=completed D=completed
+Orca negative failed pending
+Orca cross-run dependency rejected
+Orca gate open blocked
+Orca gate answered pending
+Orca gate after H ready
+Orca decision recorded no (no other dependencies) ready
+Orca repeated no accepted, changing to yes rejected: answer_conflict
+Loop+ create started [ &#x27;A&#x27; ] blockers [ &#x27;running&#x27;, &#x27;pending&#x27; ]
+Loop+ after A started [ &#x27;B&#x27;, &#x27;C&#x27; ] blockers [ &#x27;running&#x27;, &#x27;pending&#x27;, &#x27;current_review&#x27; ]
+Loop+ after B started [] blockers [ &#x27;running&#x27;, &#x27;pending&#x27;, &#x27;review_queue&#x27;, &#x27;current_review&#x27; ]
+Loop+ after C started [ &#x27;D&#x27; ] blockers [ &#x27;running&#x27;, &#x27;review_queue&#x27;, &#x27;current_review&#x27; ]
+Loop+ after D started [] blockers [ &#x27;review_queue&#x27;, &#x27;current_review&#x27; ]
+Loop+ complete? false [ &#x27;review_queue&#x27;, &#x27;current_review&#x27; ] review order [ &#x27;A&#x27;, &#x27;B&#x27;, &#x27;C&#x27;, &#x27;D&#x27; ]
+Loop+ restored review A,B,C,D C detail 2 tests failed 3/4 submitted false mismatch
+Loop+ all passed: complete true. C rejected: repairRequired true, complete false [ &#x27;repair_required&#x27; ]
+Loop+ negative E failed, F pending
+Loop overlap [ [ &#x27;A&#x27;, &#x27;B&#x27; ], [ &#x27;C&#x27; ] ]
+Vibe conflicts read/read read/write same ancestor siblings false true true true false
+Orca openWork 1 2 1 blockers active true then false
+Loop+ report before [ &#x27;report_queue&#x27; ] ack true complete after true
+Loop+ write test A,B none C</pre>
+        <p>输出中的 <code>started</code> 是调度器选出的执行项。<code>ready</code> 只表示可派发。写入冲突试验的第二项先结束，第三项直到第一项释放同一文件才获得执行权。</p>
+      </div>
+    </details>
+    <details>
+      <summary>查看携宁的构建、测试命令与文件清单</summary>
+      <div class="detail-body">
+        <p>隔离副本使用当前源码、原依赖、独立 HOME 和临时目录。下列命令在已有依赖的副本根目录运行。第二条命令列出了实际参与本次去重汇总的文件。</p>
+        <pre>npm run build
+node --test --test-concurrency=2 --test-reporter=tap dist/test/core/loopDispatchLimit.test.js \
+  dist/test/extensionHost/loopMainDecisionParsing.test.js \
+  dist/test/extensionHost/loopOrchestrationClassicRecovery.test.js \
+  dist/test/extensionHost/loopPlusAcceptanceCompletionGate.test.js \
+  dist/test/extensionHost/loopPlusDependenciesIntegration.test.js \
+  dist/test/extensionHost/loopPlusOrchestrationCloneReview.test.js \
+  dist/test/extensionHost/vibeDelegationChild.test.js \
+  dist/test/extensionHost/vibeDelegationClaude.test.js \
+  dist/test/extensionHost/vibeDelegationHost.test.js \
+  dist/test/extensionHost/vibeDelegationNativeOptions.test.js \
+  dist/test/extensionHost/vibeDelegationPermissions.test.js \
+  dist/test/extensionHost/vibeDelegationWriteScope.test.js \
+  dist/test/extensionHost/zcodeDelegationTrustLaunch.test.js \
+  dist/test/interactive/codexRunnerVibeChild.test.js \
+  dist/test/loop/loopParallel.test.js \
+  dist/test/loop/loopPlusScheduler.test.js \
+  dist/test/loop/loopPlusSchedulerDependencies.test.js \
+  dist/test/loop/subtaskCliRoute.test.js \
+  dist/test/vibeDelegationProtocol.test.js \
+  dist/test/vibeDelegationRuntime.test.js</pre>
+        <p>结果来自 Node 测试报告汇总，包含嵌套用例。没有运行发布、全量回归或付费模型调用。</p>
+      </div>
+    </details>
+    <details>
+      <summary>怎样继续验证真实交付效果？</summary>
+      <div class="detail-body">
+        <p>为四种模式提供相同代码基线、模型档位、验收要求和执行上限。分别安排只读会诊、同文件并改、前后端依赖、测试失败、执行中断和跨仓 PR 六类任务。在共同支持的场景各重复三次，不能在相同权限下执行的组合单列。</p>
+        <p>由独立检查者在同一提交上复测，分别记录任务完成、验收通过、缺陷漏报、手动介入、重启恢复、最终用时和模型费用。保留初始化与工作树准备时间。小样本只报告每次结果，不外推普遍胜率。</p>
+      </div>
+    </details>
+    <div class="index-heading"><h3>本地来源索引</h3><p>链接按本次相对目录打开新标签。携宁路径从仓库根目录算起，Orca 路径从 <code>~/work/orca</code> 算起。移动单页后可按文件名和行号查找，浏览器打开源码时可能需要手动定位行号。</p></div>
+    <div class="index">
+  <div><h3>携宁 <small>12 组</small></h3>
+    <article id="ref-V1" tabindex="-1"><h4><b>V1</b> 本轮授权与委派协议</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/vibeDelegationProtocol.ts#L51">src/vibeDelegationProtocol.ts <span>L51,134,181–229 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L120">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L120–131 ↗</span></a>
+    </article>
+    <article id="ref-V2" tabindex="-1"><h4><b>V2</b> 准入、重放与写目录互斥</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/vibeDelegationRuntime.ts#L694">src/vibeDelegationRuntime.ts <span>L694–757 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/vibeDelegationRuntime.test.ts#L614">src/test/vibeDelegationRuntime.test.ts <span>L614–721,827,1040–1068,1171 ↗</span></a>
+    </article>
+    <article id="ref-V3" tabindex="-1"><h4><b>V3</b> 八种目标的实际权限</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/extension.ts#L1977">src/extension.ts <span>L1977–2041 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L132">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L132–143 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/interactive/codexRunnerVibeChild.test.ts#L122">src/test/interactive/codexRunnerVibeChild.test.ts <span>L122–199 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/extensionHost/zcodeDelegationTrustLaunch.test.ts#L129">src/test/extensionHost/zcodeDelegationTrustLaunch.test.ts <span>L129,266 ↗</span></a>
+    </article>
+    <article id="ref-L1" tabindex="-1"><h4><b>L1</b> 直办条件与主任务职责</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopDirectExecutionPolicy.ts#L1">src/loopDirectExecutionPolicy.ts <span>L1–7 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../ARCHITECTURE.md#L179">ARCHITECTURE.md <span>L179–188 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L565">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L565 ↗</span></a>
+    </article>
+    <article id="ref-L2" tabindex="-1"><h4><b>L2</b> 经典 Loop 的唤醒与完成</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/extensionHost/loopOrchestration.ts#L454">src/extensionHost/loopOrchestration.ts <span>L454–473,763–791 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L216">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L216–220 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/extensionHost/loopMainDecisionParsing.test.ts#L303">src/test/extensionHost/loopMainDecisionParsing.test.ts <span>L303,778,1497,1595 ↗</span></a>
+    </article>
+    <article id="ref-L3" tabindex="-1"><h4><b>L3</b> 派发容量与写入冲突</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopDispatchLimit.ts#L1">src/loopDispatchLimit.ts <span>L1–28 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopParallel.ts#L34">src/loopParallel.ts <span>L34–76,105–129 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/design-docs/loop-plus-scheduling.md#L349">.ch/docs/design-docs/loop-plus-scheduling.md <span>L349–355 ↗</span></a>
+    </article>
+    <article id="ref-L4" tabindex="-1"><h4><b>L4</b> 模型路由、群聊与会话续接</h4>
+      <a class="source" target="_blank" rel="noopener" href="../ARCHITECTURE.md#L144">ARCHITECTURE.md <span>L144,181–188 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L605">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L605–609 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/design-docs/loop-group-chat-state-boundaries.md#L25">.ch/docs/design-docs/loop-group-chat-state-boundaries.md <span>L25–34 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/design-docs/loop-subtask-session-reuse.md#L1">.ch/docs/design-docs/loop-subtask-session-reuse.md <span>L1–14 ↗</span></a>
+    </article>
+    <article id="ref-L5" tabindex="-1"><h4><b>L5</b> 中断恢复与失败上限</h4>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/design-docs/loop-crash-recovery.md#L1">.ch/docs/design-docs/loop-crash-recovery.md <span>L1–25,108–130 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopMainFailure.ts#L4">src/loopMainFailure.ts <span>L4,51–85 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L209">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L209–216,264 ↗</span></a>
+    </article>
+    <article id="ref-L6" tabindex="-1"><h4><b>L6</b> 执行根、Git 写入与定时入口</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopSubtaskExecutionRoot.ts#L92">src/loopSubtaskExecutionRoot.ts <span>L92–109 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L842">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L842–851,937 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/extensionHost/scheduledTaskExecution.ts#L100">src/extensionHost/scheduledTaskExecution.ts <span>L100–143 ↗</span></a>
+    </article>
+    <article id="ref-P1" tabindex="-1"><h4><b>P1</b> 普通依赖、特殊准入与回填</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopPlusScheduler.ts#L1227">src/loopPlusScheduler.ts <span>L1227–1268,1314–1333 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/loop/loopPlusSchedulerDependencies.test.ts#L66">src/test/loop/loopPlusSchedulerDependencies.test.ts <span>L66–89,124–161,218–230 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L55">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L55–61 ↗</span></a>
+    </article>
+    <article id="ref-P2" tabindex="-1"><h4><b>P2</b> 报告、返工与完成阻断</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopPlusScheduler.ts#L300">src/loopPlusScheduler.ts <span>L300–315,724–776,856–935,986–1010,1065–1085,1384–1413 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/loopPlusAcceptFixture.ts#L11">src/test/loopPlusAcceptFixture.ts <span>L11–55 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/loop/loopPlusScheduler.test.ts#L219">src/test/loop/loopPlusScheduler.test.ts <span>L219–238 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L187">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L187–192 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/extensionHost/loopPlusAcceptanceCompletionGate.test.ts#L98">src/test/extensionHost/loopPlusAcceptanceCompletionGate.test.ts <span>L98 ↗</span></a>
+    </article>
+    <article id="ref-P3" tabindex="-1"><h4><b>P3</b> V6 验收、并行审查与回退</h4>
+      <a class="source" target="_blank" rel="noopener" href="../src/loopPlusAcceptancePlan.ts#L32">src/loopPlusAcceptancePlan.ts <span>L32–38,57–76 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../.ch/docs/product-specs/FEATURE_INVENTORY.md#L67">.ch/docs/product-specs/FEATURE_INVENTORY.md <span>L67,85 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/extensionHost/loopPlusReviewRoutes.ts#L45">src/extensionHost/loopPlusReviewRoutes.ts <span>L45–108 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../src/test/extensionHost/loopPlusOrchestrationCloneReview.test.ts#L80">src/test/extensionHost/loopPlusOrchestrationCloneReview.test.ts <span>L80–131,428,667 ↗</span></a>
+    </article>
+  </div>
+  <div><h3>Orca <small>11 组</small></h3>
+    <article id="ref-O1" tabindex="-1"><h4><b>O1</b> Bot 创建、工作方式与模板</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/bots/index.mdx#L9">docs/site/content/docs/bots/index.mdx <span>L9–27,37–60 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/bots/core/bot-agents.ts#L7">src/shared/bots/core/bot-agents.ts <span>L7–56 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/bots/settings/bot-work-choice-values.ts#L3">src/shared/bots/settings/bot-work-choice-values.ts <span>L3–46 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/bots/settings/bot-work-choice-texts.ts#L106">src/shared/bots/settings/bot-work-choice-texts.ts <span>L106–131,151–161 ↗</span></a>
+    </article>
+    <article id="ref-O2" tabindex="-1"><h4><b>O2</b> Bot 交接、群组与远程限制</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/bots/index.mdx#L62">docs/site/content/docs/bots/index.mdx <span>L62–94 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/bots/groups/bot-group-mention-handoffs.ts#L22">src/main/bots/groups/bot-group-mention-handoffs.ts <span>L22–54 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/bots/groups/bot-group-mail-root.ts#L95">src/main/bots/groups/bot-group-mail-root.ts <span>L95–99 ↗</span></a>
+    </article>
+    <article id="ref-O3" tabindex="-1"><h4><b>O3</b> 跨仓编排、执行位置与模型</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/bots/use-cases.mdx#L137">docs/site/content/docs/bots/use-cases.mdx <span>L137–146 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/cli/orchestration.mdx#L45">docs/site/content/docs/cli/orchestration.mdx <span>L45–70,116–134 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/bots/work/bot-work-start.ts#L7">src/main/bots/work/bot-work-start.ts <span>L7–44 ↗</span></a>
+    </article>
+    <article id="ref-O4" tabindex="-1"><h4><b>O4</b> Run、消息与嵌套深度</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/cli/orchestration.mdx#L8">docs/site/content/docs/cli/orchestration.mdx <span>L8–38,148–174,225–229 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/orchestration/workers/nested-worker-depth.ts#L8">src/shared/orchestration/workers/nested-worker-depth.ts <span>L8–40 ↗</span></a>
+    </article>
+    <article id="ref-O5" tabindex="-1"><h4><b>O5</b> 依赖登记与就绪条件</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/orchestration/db/tasks/task-store.ts#L43">src/main/runtime/orchestration/db/tasks/task-store.ts <span>L43–83,191–219 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/cli/orchestration/tasks/task-handlers.ts#L41">src/cli/orchestration/tasks/task-handlers.ts <span>L41–62 ↗</span></a>
+    </article>
+    <article id="ref-O6" tabindex="-1"><h4><b>O6</b> 执行结果与任务结算</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/cli/orchestration.mdx#L69">docs/site/content/docs/cli/orchestration.mdx <span>L69–85 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/orchestration/db/dispatch-context/attempt-task-settlement.ts#L12">src/main/runtime/orchestration/db/dispatch-context/attempt-task-settlement.ts <span>L12–48 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/orchestration/db/dispatch-context/worker-report-settlement.ts#L109">src/main/runtime/orchestration/db/dispatch-context/worker-report-settlement.ts <span>L109,235–265 ↗</span></a>
+    </article>
+    <article id="ref-O7" tabindex="-1"><h4><b>O7</b> 显式决策门</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts#L23">src/main/runtime/orchestration/db/decision-gates/decision-gate-store.ts <span>L23–109,124–155 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/cli/orchestration.mdx#L181">docs/site/content/docs/cli/orchestration.mdx <span>L181–194 ↗</span></a>
+    </article>
+    <article id="ref-O8" tabindex="-1"><h4><b>O8</b> 事项关闭与未结工作</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/rpc/methods/bots/items/close-guard.ts#L12">src/main/runtime/rpc/methods/bots/items/close-guard.ts <span>L12–44 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/bots/items/bot-item-close-guard.ts#L136">src/main/bots/items/bot-item-close-guard.ts <span>L136–218 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/bots/items/bot-item-open-work.ts#L24">src/shared/bots/items/bot-item-open-work.ts <span>L24–60 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/bots/items/bot-items.ts#L86">src/shared/bots/items/bot-items.ts <span>L86–96,191–204 ↗</span></a>
+    </article>
+    <article id="ref-O9" tabindex="-1"><h4><b>O9</b> 重试、回收与失联</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/cli/orchestration.mdx#L87">docs/site/content/docs/cli/orchestration.mdx <span>L87–114,215–221 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/orchestration/db/dispatch-context/dispatch-completion.ts#L153">src/main/runtime/orchestration/db/dispatch-context/dispatch-completion.ts <span>L153–166 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/main/runtime/orchestration/db/dispatch-context/dispatch-circuit-breaker.ts#L1">src/main/runtime/orchestration/db/dispatch-context/dispatch-circuit-breaker.ts <span>L1 ↗</span></a>
+    </article>
+    <article id="ref-O10" tabindex="-1"><h4><b>O10</b> 权限、外部来源与审计</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/bots/security.mdx#L34">docs/site/content/docs/bots/security.mdx <span>L34–80,89–108 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/cli/orchestration.mdx#L102">docs/site/content/docs/cli/orchestration.mdx <span>L102–112 ↗</span></a>
+    </article>
+    <article id="ref-O11" tabindex="-1"><h4><b>O11</b> 自动化、等待与 PR 跟进</h4>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/bots/index.mdx#L96">docs/site/content/docs/bots/index.mdx <span>L96–116 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/src/shared/bots/settings/bot-work-choice-texts.ts#L68">src/shared/bots/settings/bot-work-choice-texts.ts <span>L68–100,109–110 ↗</span></a>
+      <a class="source" target="_blank" rel="noopener" href="../../../work/orca/docs/site/content/docs/bots/use-cases.mdx#L81">docs/site/content/docs/bots/use-cases.mdx <span>L81–88 ↗</span></a>
+    </article>
+  </div>
+    </div>
+  </section>
+</main>
+<footer class="wrap"><span>携宁 CLI　 /　多智能体协作评测　 /　2026.12.31</span><a href="#top">返回顶部 ↑</a></footer>
+<script>
+const all = selector => Array.from(document.querySelectorAll(selector));
+  function choose(buttons, selected) {
+    for (const item of buttons) item.setAttribute('aria-pressed', String(item === selected));
+  }
+  const scenes = all('[data-case]');
+  const panels = all('.scenario');
+  function showCase(button) {
+    choose(scenes, button);
+    panels.forEach((panel, i) => panel.classList.toggle('active', i === Number(button.dataset.case)));
+  }
+  scenes.forEach(button => button.addEventListener('click', () => showCase(button)));
+  showCase(scenes[0]);
+
+  const steps = all('[data-step]');
+  const notes = all('.step');
+  const nodes = all('.dag .node');
+  // 以 A、B、C、D 为执行结束顺序。B、C 同时就绪，D 必须等两者。
+  const available = [[0], [1, 2], [2], [3], []];
+  function showStep(button) {
+    const step = Number(button.dataset.step);
+    choose(steps, button);
+    nodes.forEach((node, i) => {
+      node.classList.toggle('done', i < step);
+      node.classList.toggle('next', available[step].includes(i));
+    });
+    notes.forEach((note, i) => note.classList.toggle('active', i === step));
+  }
+  steps.forEach(button => button.addEventListener('click', () => showStep(button)));
+  showStep(steps[4]);
+
+  const topics = all('button[data-topic]');
+  const rows = all('tr[data-topic]');
+  const pair = document.querySelector('#pair');
+  const table = document.querySelector('.comparison');
+  function filter(button) {
+    choose(topics, button);
+    let count = 0;
+    for (const row of rows) {
+      const match = button.dataset.topic === '-1' || row.dataset.topic === button.dataset.topic;
+      row.classList.toggle('filtered', !match);
+      if (match) count++;
+    }
+    table.dataset.pair = pair.value;
+    document.querySelector('#counter').textContent =
+      '显示 ' + count + ' / ' + rows.length + ' 项　·　' + pair.selectedOptions[0].textContent;
+  }
+  topics.forEach(button => button.addEventListener('click', () => filter(button)));
+  pair.addEventListener('change', () => filter(topics.find(item => item.getAttribute('aria-pressed') === 'true')));
+  filter(topics[0]);
+  document.documentElement.classList.add('js');
+
+  const nav = all('nav a');
+  const chapters = all('.chapter');
+  function markChapter() {
+    const top = document.querySelector('.bar').offsetHeight + 55;
+    const index = chapters.filter(section => section.getBoundingClientRect().top <= top).length - 1;
+    nav.forEach((link, i) => {
+      if (i === index) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    });
+  }
+  window.addEventListener('scroll', markChapter, {passive:true});
+  window.addEventListener('resize', markChapter);
+  markChapter();
+
+  document.querySelector('#copy').addEventListener('click', async () => {
+    const text = document.querySelector('#recipe');
+    const feedback = document.querySelector('#feedback');
+    try {
+      await navigator.clipboard.writeText(text.textContent);
+      feedback.textContent = '已复制';
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      feedback.textContent = '已选中指令，请按 Ctrl+C 或 ⌘C 复制';
+    }
+  });
+  let closed = [];
+  window.addEventListener('beforeprint', () => {
+    closed = all('details:not([open])');
+    closed.forEach(item => { item.open = true; });
+  });
+  window.addEventListener('afterprint', () => {
+    closed.forEach(item => { item.open = false; });
+    closed = [];
+  });
+  document.querySelector('#print').addEventListener('click', () => window.print());
+</script>
+</body>
+</html>

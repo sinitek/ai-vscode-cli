@@ -111,6 +111,7 @@ export type PiRunnerCreateOptions = {
   configFingerprint?: string; sessionId: string; command: string; args: string[]; cwd: string;
   thinkingMode: ThinkingMode; interactiveMode: InteractiveMode; model: string | null;
   sessionPath?: string | null; vibeReadOnlyWorkspaceRoot?: string; env?: NodeJS.ProcessEnv;
+  loopPeerPi?: import("../loopPeerCommunication").LoopPeerPiLaunch;
 };
 export type PreparedPiCreate = { sessionId: string; options: PiRunnerCreateOptions };
 

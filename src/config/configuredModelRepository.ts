@@ -192,7 +192,16 @@ export class ConfiguredModelRepository {
     } catch (error) {
       const message = errorToMessage(error);
       void this.logError("kimi-code-config-models-read-failed", { error: message });
-      return { models: [], labels: {}, defaultModel: null, thinkingEffort: null, permissionMode: null, error: message };
+      return {
+        models: [],
+        labels: {},
+        defaultModel: null,
+        thinkingEffort: null,
+        permissionMode: null,
+        error: message,
+        thinkingOptionsByModel: {},
+        defaultThinkingByModel: {},
+      };
     }
   }
 

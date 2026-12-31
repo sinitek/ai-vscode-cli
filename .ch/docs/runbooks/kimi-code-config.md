@@ -87,11 +87,13 @@ Provider "subcoco" declares api_key_env = "KIMI_CODE_API_KEY"
 
 处置：把密钥放进 `api_key_env` 指向的环境变量，或改用 `api_key`，或写 `[providers.<名称>.env]` 子表。注意 CLI 不会回退读 shell 里随意的 `KIMI_API_KEY` / `OPENAI_API_KEY`。
 
+如果配置里明明写了 `api_key` 仍报 `-32000 Authentication required`（对 `@moonshot-ai/kimi-code` 2.8.1 实测确认）：ACP 服务端 `ensureAuthed()` 先调用 `auth.ensureReady()`，失败后再查 OAuth 登录态，未登录就统一抛 `-32000 Authentication required`。模型 `resolveModelForReady` 在模型缺少 `max_context_size` 或其值 ≤ 0 时返回不可解析（stderr 日志 `acp: auth readiness probe failed` 伴随 `model <别名> does not resolve to a configured provider`），同样会被包装成 `Authentication required`。现在保存/提交配置时已自动为空 `max_context_size` 补默认 `262144`；排查时优先看子进程 stderr 中 `acp: auth readiness probe failed` 的 `error` 字段，不要只看 `Authentication required` 去重复 `login`。
+
 验证时不要用真实密钥：临时设 `KIMI_CODE_API_KEY=placeholder` 只做 `initialize` / `session/new` 即可。
 
 ### 4.2 `provider <名称> has no credential configured`
 
-`api_key` 和 `api_key_env` 都没写。补一个，再 `kimi doctor config`。
+当前模型引用的 provider 没有可用 `api_key` 和 `api_key_env`。补一个，再 `kimi doctor config`。若 stderr 是 `provider default has no credential configured` 而你有凭证的供应商是别的名字（例如 `subcoco`），说明模型表里 `provider = "default"` 指错了供应商（常见于新增模型时误用空 `default` provider），把 `models.<别名>.provider` 改成已配好 `base_url` 和凭据的 provider 名称，并用 `kimi provider list` 核对模型归属。
 
 ### 4.3 启动报 `thinking "medium" is not advertised; available: (none)`
 
@@ -99,34 +101,43 @@ Provider "subcoco" declares api_key_env = "KIMI_CODE_API_KEY"
 
 处置：缺少 `capabilities` 或 `support_efforts` 键时，在配置中心重新保存会仅补齐对应默认字段；显式声明（包括空数组）不会被覆盖。若显式能力列表不含 `thinking` 或显式档位列表限制了当前选择，请按服务契约在 TOML 源码中明确修改。
 
-当前 `src/config/kimiCodeConfig.ts` 的默认配置和 `media/config/assets/config-app-ui.js` 的范例都带这些声明；`commitKimiCodeText()` 只为缺少字段的模型补默认值。可视化编辑器不展示高级字段；显式 `capabilities` / `support_efforts`（包括空数组）均保留。
+当前 `src/config/kimiCodeConfig.ts` 的默认配置和 `media/config/assets/config-app-ui.js` 的范例都带这些声明；`commitKimiCodeText()` 为缺少字段的模型补默认声明，并在 `max_context_size` 为空（缺失、`null` 或空白字符串）时补默认窗口 `262144`。可视化编辑器不展示高级字段；显式 `capabilities` / `support_efforts`（包括空数组）和显式 `max_context_size` 均保留。
 
 ### 4.4 思考下拉没有档位 / 显示了但选不动
 
-数据链是 ACP `config_option_update` → `src/extensionHost/interactiveTurnKimi.ts` 的 `kimiThinkingOptions` / `kimiModeUpdate` → `src/webview/viewContentScript/windowMessageDispatch.ts`（按 `tabId` 隔离）→ `syncThinkingOptions()`。排查顺序：
+数据链分两段：会话前来自档案 `support_efforts`（`parseKimiCodeConfigModels` → `buildModelState()` 的 `modelState.kimiThinkingOptionsByModel` / `kimiDefaultThinkingByModel` → Webview `syncGenericThinkingOptions()`）；会话内来自 ACP `config_option_update` / `configOptions` → `src/extensionHost/interactiveTurnKimi.ts` 的 `kimiThinkingOptions` / `kimiModeUpdate` → `src/webview/viewContentScript/windowMessageDispatch.ts`（按 `tabId` 隔离）→ `syncThinkingOptions()`。排查顺序：
 
-1. `kimi doctor config` 确认配置合法。
+1. `kimi doctor config` 确认配置合法；确认所选模型表写了非空 `support_efforts`。
 2. 用第 3 节的隔离探针确认 `session/new` 的 `configOptions` 里真的有 `thinking`。
-3. 若广告里只有 `off` / `on`（env-only 通道，没有真实努力档），面板会禁用下拉框而不是下发改写值——这是预期行为，需要按第 1 节补 `capabilities` / `support_efforts`。
-4. 收到广告前面板显示官方五档占位；切换标签页或切到别的 CLI 会清空广告集合，属正常隔离。
+3. 若会话广告里只有 `off` / `on`（env-only 通道或显式 `support_efforts = []`），面板会显示「跟随模型配置」占位并禁用下拉框而不是留空白框或下发改写值；要可选思考力度需在模型表配置非空 `support_efforts` 与 `capabilities = ["thinking"]`。
+4. 收到当前会话广告前面板显示所选模型配置的 `support_efforts`（可选且选中有效档位）；切换标签页、模型、档案或 `sessionId` 变化会清空旧广告集合并回落到新模型的配置档位，属正常隔离。若下拉正常但某档运行未生效，检查宿主设置 `thinkingMode` 是否已保存（普通对话跳过未广告档位，不会强改会话当前值）。
 
-### 4.5 `-p` 任务没有被免审批
+### 4.5 下拉选了 `low`（或其它档），上游实际按 `high` 执行
+
+根因通常是 `providers.<名称>.type` 设成了 `kimi`：Kimi CLI 2.8.1 的 `kimiOpenAIProtocol` 在这种类型下只发送 `thinking: { type: "enabled", effort: ... }` 对象，不发送 `reasoning_effort`；而 `kimi-k3.2-flash` 等 K3 模型按官方文档只识别顶层 `reasoning_effort`（OpenAI 兼容网关常忽略 `thinking` 并回落默认 `high`）。模型表里写 `type = "openai"` 不会改变这个适配器，该键会被 CLI 静默忽略且插件保存时会拒绝。
+
+处置与核对：
+1. 打开所选模型引用的 `providers.<名称>`，若 `base_url` 是 OpenAI 兼容地址（如第三方 `/v1` 网关或 `api.moonshot.ai/v1`），把 `type` 改为 `openai`；只有 Kimi Coding 专用协议端点（如 `https://api.kimi.com/coding/v1` 或明确兼容它的本地代理）才用 `type = "kimi"`。
+2. 删除模型表里的 `type` 键，保存档案（可视化与 `commitKimiCodeText` 会同步校验）。
+3. 用插件 `KimiInteractiveRunner` 或 `kimi acp` 跑两轮（如 `low` → `high` → `low`），查看 `$KIMI_CODE_HOME/sessions/wd_*/<sessionId>/logs/kimi-code.log` 中的 `llm config ... thinkingEffort=` 行：每轮请求的 `thinkingEffort` 应与面板选择一致；ACP 的 `thinking` 广告含 `low` 时 `runner.setThinkingMode` 会确认 `currentValue`。
+
+### 4.6 `-p` 任务没有被免审批
 
 `--auto` / `--yolo` 与 `-p/--prompt` 互斥，官方直接报 `Cannot combine --prompt with --auto.`。免审批只能写 `default_permission_mode = "auto"`。插件启动命令只发 `kimi acp`，不会拼 `--auto`。
 
-### 4.6 点「压缩上下文」报不支持
+### 4.7 点「压缩上下文」报不支持
 
 先确认插件版本及 CLI 命令广告。Kimi 2.5.2 没有独立 `session/compact` RPC，但 `available_commands_update` 已广告 `compact`；后台 `compactSession()` 先监听再经原会话 `session/prompt` 发送纯文本 `/compact`，等待同操作开始、真实 `Compaction completed.` 与正常 RPC 返回。只有没有广告时才报 `compaction-unsupported`。普通回答、开始确认、异会话、取消、停止、退出和超时不算成功，恢复失败不创建空会话。全局执行后自动压缩设置沿用成功且超过 5 分钟、已有会话、3 分钟超时规则；手动 Webview 入口由独立边界验收。不要用可能附加 harness 提示的普通输入框替代专用调用路径。`[loop_control].reserved_context_size` 仍只控制 CLI 自身循环。
 
-### 4.7 上下文窗口显示不准 / 文案说适配器兜底
+### 4.8 上下文窗口显示不准 / 文案说适配器兜底
 
 `usage_update.size` 来自模型目录的 `max_context_size`，是配置声明的真值。该事件可能在 `session/prompt` 返回 `stopReason` 之后才到达，runner 与 host 必须保留同会话收尾通知。`src/extensionHost/interactiveTurnKimi.ts` 把 `contextWindowSource` 标为 `"kimi-config-window"`，悬停文案是「当前上下文已用 {used} / {window} tokens；窗口取自 Kimi Code 配置的 max_context_size」。未收到有效用量时整颗标签隐藏，不显示「—」。若看到「适配器 fallback」字样，说明当前不是 Kimi 会话（那是 DSH 的来源枚举）。切换标签页会按各标签页自己的来源重算文案。
 
-### 4.8 模型下拉为空
+### 4.9 模型下拉为空
 
 当前激活档案的 `config.toml` 没有可解析的 `[models."<别名>"]`，或不是合法 TOML。先 `kimi doctor config`，再在配置中心保存。插件不会回落到别的 CLI 的模型。
 
-### 4.9 找不到 `kimi` 命令
+### 4.10 找不到 `kimi` 命令
 
 装 CLI，或把 `sinitek-cli-tools.commands.kimi-code` 设为绝对路径。插件提示文案给的安装命令是 `npm install -g @moonshot-ai/kimi-code`。
 

@@ -22,6 +22,57 @@ export type PromptHistoryStoreOptions = {
   logError?: PromptHistoryStoreLogger;
 };
 
+type PromptHistoryItemValues = Pick<PromptHistoryItem, "id" | "prompt" | "createdAt" | "cli" | "favorite">;
+
+type PromptHistoryMutationTarget = {
+  sharedItem?: PromptHistoryItem;
+  item?: PromptHistoryItem;
+};
+
+function createPromptHistoryItem(values: PromptHistoryItemValues): PromptHistoryItem {
+  return {
+    id: values.id,
+    prompt: values.prompt,
+    createdAt: values.createdAt,
+    cli: values.cli,
+    favorite: values.favorite,
+  };
+}
+
+function createGlobalPromptHistoryItem(item: PromptHistoryItem): PromptHistoryItem {
+  return { ...createPromptHistoryItem(item), global: true };
+}
+
+function resolvePromptHistoryMutationTarget(
+  localStore: PromptHistoryStore,
+  sharedStore: PromptHistoryStore,
+  id: string
+): PromptHistoryMutationTarget {
+  const localItem = localStore.items.find((entry) => entry.id === id);
+  const sharedItem = sharedStore.items.find((entry) => entry.id === id || entry.prompt === localItem?.prompt);
+  return { sharedItem, item: sharedItem ?? localItem };
+}
+
+function replacePromptHistoryItem(
+  store: PromptHistoryStore,
+  item: PromptHistoryItem,
+  position: "front" | "back"
+): void {
+  const retained = store.items.filter((entry) => entry.prompt !== item.prompt);
+  store.items = position === "front" ? [item, ...retained] : [...retained, item];
+}
+
+function persistPromptHistoryMutation(
+  store: PromptHistoryStore,
+  options: PromptHistoryStoreOptions,
+  sharedStore?: PromptHistoryStore
+): void {
+  if (sharedStore) {
+    writeGlobalPromptHistoryStore(sharedStore, options);
+  }
+  writePromptHistoryFile(store, options);
+}
+
 export function loadPromptHistoryStore(options: PromptHistoryStoreOptions): PromptHistoryStore {
   const stored = readPromptHistoryFile(options);
   const normalized = ensurePromptHistoryStore(stored, options);
@@ -145,22 +196,19 @@ export function recordPromptHistoryInStore(
   const globalStore = readGlobalPromptHistoryStore(options);
   const sharedItem = globalStore.items.find((item) => item.prompt === normalized);
   const matchingItems = nextStore.items.filter((item) => item.prompt === normalized);
-  nextStore.items = nextStore.items.filter((item) => item.prompt !== normalized);
-  const nextItem: PromptHistoryItem = {
+  const nextItem = createPromptHistoryItem({
     id: sharedItem?.id ?? matchingItems[0]?.id ?? createPromptHistoryId(),
     prompt: normalized,
     createdAt: Date.now(),
     cli,
     favorite: Boolean(sharedItem) || matchingItems.some((item) => item.favorite === true),
-  };
-  nextStore.items.unshift(nextItem);
+  });
+  replacePromptHistoryItem(nextStore, nextItem, "front");
   if (sharedItem) {
-    globalStore.items = globalStore.items.filter((item) => item.prompt !== normalized);
-    globalStore.items.unshift({ ...nextItem, global: true });
-    writeGlobalPromptHistoryStore(globalStore, options);
+    replacePromptHistoryItem(globalStore, createGlobalPromptHistoryItem(nextItem), "front");
   }
   nextStore.items = limitPromptHistoryItems(nextStore.items, options.promptHistoryLimit);
-  writePromptHistoryFile(nextStore, options);
+  persistPromptHistoryMutation(nextStore, options, sharedItem ? globalStore : undefined);
   return nextStore;
 }
 
@@ -178,9 +226,8 @@ export function setPromptHistoryFavoriteInStore(
     return nextStore;
   }
   const globalStore = readGlobalPromptHistoryStore(options);
-  const localItem = nextStore.items.find((entry) => entry.id === normalizedId);
-  const sharedItem = globalStore.items.find((entry) => entry.id === normalizedId || entry.prompt === localItem?.prompt);
-  const item = sharedItem ?? localItem;
+  const target = resolvePromptHistoryMutationTarget(nextStore, globalStore, normalizedId);
+  const { sharedItem, item } = target;
   if (!item) {
     return nextStore;
   }
@@ -188,20 +235,12 @@ export function setPromptHistoryFavoriteInStore(
   if (Boolean(item.favorite) === nextFavorite) {
     return nextStore;
   }
-  nextStore.items = nextStore.items.filter((entry) => entry.prompt !== item.prompt);
-  nextStore.items.push({
-    id: item.id,
-    prompt: item.prompt,
-    createdAt: item.createdAt,
-    cli: item.cli,
-    favorite: nextFavorite,
-  });
+  replacePromptHistoryItem(nextStore, createPromptHistoryItem({ ...item, favorite: nextFavorite }), "back");
   if (sharedItem && !nextFavorite) {
     globalStore.items = globalStore.items.filter((entry) => entry.prompt !== item.prompt);
-    writeGlobalPromptHistoryStore(globalStore, options);
   }
   nextStore.items = ensurePromptHistoryStore(nextStore, options).items;
-  writePromptHistoryFile(nextStore, options);
+  persistPromptHistoryMutation(nextStore, options, sharedItem && !nextFavorite ? globalStore : undefined);
   options.logInfo?.("prompt-history-favorite-updated", {
     workspace: options.workspaceKey,
     id: normalizedId,
@@ -224,9 +263,8 @@ export function setPromptHistoryGlobalInStore(
     return nextStore;
   }
   const globalStore = readGlobalPromptHistoryStore(options);
-  const localItem = nextStore.items.find((entry) => entry.id === normalizedId);
-  const sharedItem = globalStore.items.find((entry) => entry.id === normalizedId || entry.prompt === localItem?.prompt);
-  const item = sharedItem ?? localItem;
+  const target = resolvePromptHistoryMutationTarget(nextStore, globalStore, normalizedId);
+  const { item, sharedItem } = target;
   if (!item || item.favorite !== true) {
     return nextStore;
   }
@@ -234,21 +272,14 @@ export function setPromptHistoryGlobalInStore(
   if (nextGlobal === Boolean(sharedItem)) {
     return nextStore;
   }
-  globalStore.items = globalStore.items.filter((entry) => entry.prompt !== item.prompt);
   if (nextGlobal) {
-    globalStore.items.unshift({ ...item, global: true });
+    replacePromptHistoryItem(globalStore, createGlobalPromptHistoryItem(item), "front");
+  } else {
+    globalStore.items = globalStore.items.filter((entry) => entry.prompt !== item.prompt);
   }
-  writeGlobalPromptHistoryStore(globalStore, options);
-  nextStore.items = nextStore.items.filter((entry) => entry.prompt !== item.prompt);
-  nextStore.items.push({
-    id: item.id,
-    prompt: item.prompt,
-    createdAt: item.createdAt,
-    cli: item.cli,
-    favorite: true,
-  });
+  replacePromptHistoryItem(nextStore, createPromptHistoryItem({ ...item, favorite: true }), "back");
   nextStore.items.sort((first, second) => second.createdAt - first.createdAt);
-  writePromptHistoryFile(nextStore, options);
+  persistPromptHistoryMutation(nextStore, options, globalStore);
   options.logInfo?.("prompt-history-global-updated", {
     workspace: options.workspaceKey,
     id: normalizedId,
@@ -267,7 +298,7 @@ export function clearPromptHistoryStore(
   const nextStore: PromptHistoryStore = {
     items: currentStore.items.filter((item) => item.favorite === true),
   };
-  writePromptHistoryFile(nextStore, options);
+  persistPromptHistoryMutation(nextStore, options);
   options.logInfo?.("prompt-history-cleared", {
     workspace: options.workspaceKey,
     preservedFavoriteCount: nextStore.items.length,

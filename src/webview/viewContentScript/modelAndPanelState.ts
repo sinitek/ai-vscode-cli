@@ -67,6 +67,20 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         };
       }
 
+      function getKimiConfigThinkingChoice() {
+        const selectedModel = (state.selectedModelsByCli && state.selectedModelsByCli["kimi-code"])
+          || (state.configuredDefaultModelsByCli && state.configuredDefaultModelsByCli["kimi-code"])
+          || "";
+        const map = state.kimiThinkingOptionsByModel || {};
+        const rawOptions = selectedModel && Array.isArray(map[selectedModel]) ? map[selectedModel] : [];
+        const options = rawOptions.filter((value) =>
+          typeof value === "string" && ["low", "medium", "high", "xhigh", "max"].includes(value)
+        );
+        const defaultThinking = selectedModel && state.kimiDefaultThinkingByModel
+          ? state.kimiDefaultThinkingByModel[selectedModel] || "" : "";
+        return { options, defaultThinking };
+      }
+
       function getDshReasoningOptionsForModel(model) {
         const optionsByModel = state.dshReasoningOptionsByModel;
         const options = optionsByModel && typeof optionsByModel === "object" && model
@@ -352,6 +366,19 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
               : [],
           ]))
           : state.dshReasoningOptionsByModel || {};
+        state.kimiThinkingOptionsByModel = modelState.kimiThinkingOptionsByModel
+          && typeof modelState.kimiThinkingOptionsByModel === "object"
+          ? Object.fromEntries(Object.entries(modelState.kimiThinkingOptionsByModel).map(([model, options]) => [
+            model,
+            Array.isArray(options)
+              ? options.filter((option) => typeof option === "string" && ["low", "medium", "high", "xhigh", "max"].includes(option))
+              : [],
+          ]))
+          : {};
+        state.kimiDefaultThinkingByModel = modelState.kimiDefaultThinkingByModel
+          && typeof modelState.kimiDefaultThinkingByModel === "object"
+          ? { ...modelState.kimiDefaultThinkingByModel }
+          : {};
         const incomingSubtaskCli = modelState.selectedLoopSubtaskCliByConfigId && typeof modelState.selectedLoopSubtaskCliByConfigId === "object"
           ? { ...modelState.selectedLoopSubtaskCliByConfigId }
           : {};
@@ -909,6 +936,43 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         const select = elements.thinkingMode;
         if (!select) return;
         const cli = state.currentCli;
+        if (cli === "kimi-code") {
+          const configChoice = getKimiConfigThinkingChoice();
+          const options = state.kimiThinkingOptionsAdvertised
+            ? (Array.isArray(state.kimiThinkingOptions) ? state.kimiThinkingOptions : [])
+            : configChoice.options;
+          select.innerHTML = "";
+          if (!options.length) {
+            const option = document.createElement("option");
+            option.value = "";
+            option.textContent = "跟随模型配置";
+            select.appendChild(option);
+            select.value = "";
+            select.disabled = true;
+            select.title = state.kimiThinkingOptionsAdvertised
+              ? "当前会话未公布可选思考档位，按模型默认配置执行"
+              : "当前模型未配置 support_efforts 思考档位，思考力度跟随模型默认配置";
+            return;
+          }
+          const current = state.thinkingMode;
+          const selected = options.includes(current) ? current
+            : (!state.kimiThinkingOptionsAdvertised && options.includes(configChoice.defaultThinking)
+              ? configChoice.defaultThinking
+              : options.includes("high") ? "high" : options[0]);
+          options.forEach((value) => {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = value;
+            select.appendChild(option);
+          });
+          select.disabled = false;
+          select.title = t("thinkingModeAria");
+          select.value = selected;
+          if (persistFallback && selected !== current) {
+            updateThinkingMode(selected);
+          }
+          return;
+        }
         const piOptions = cli === "pi" ? getCurrentPiSessionOptions() : null;
         const advertised = cli === "pi" ? piOptions?.thinkingLevels
           : cli === "dsh" ? state.dshReasoningOptions

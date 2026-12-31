@@ -2752,3 +2752,60 @@ test("Loop+ review switch defaults on and retains its off state in content patch
   assert.doesNotMatch(off.taskPanelHtml, /checked/u);
   assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(createState(), 3).taskPanelHtml, /data-parallel-review-toggle/u);
 });
+
+test("classic Loop renders peer messages as timeline bubbles and updates only the latest attempt's roster progress", () => {
+  const state = createState() as import("../../webview/loopGroupChatPanelTypes").LoopGroupChatPanelState;
+  state.task.workspaceKey = "workspace";
+  const member = state.rounds[0].participants[1];
+  member.executionAttemptId = "attempt-1";
+  state.rounds[0].participants.push({ id: "test", title: "验证", role: "subtask", status: "running" });
+  state.rounds[0].participants.push({ id: "doc", title: "文档", role: "subtask", status: "running" });
+  const progress = { subtaskId: member.id, attemptId: "attempt-1", updatedAt: 1, text: "接口已实现" };
+  state.peerCommunication = {
+    workspaceKey: "workspace",
+    taskId: state.task.id,
+    progress: [progress],
+    messages: [
+      { id: 'q"1', kind: "question", fromSubtaskId: member.id, toSubtaskIds: ["test"], createdAt: 1, text: "<img onerror=alert(1)>怎么回滚？" },
+      { id: "r1", kind: "reply", fromSubtaskId: "test", toSubtaskIds: [member.id], createdAt: 2, questionId: 'q"1', text: "已有回滚验证。" },
+      { id: "r2", kind: "reply", fromSubtaskId: "test", toSubtaskIds: [member.id], createdAt: 3, questionId: "missing", text: "另一条回复。" },
+      { id: "n1", kind: "notify", fromSubtaskId: member.id, toSubtaskIds: ["test", "doc"], createdAt: 4, text: "回滚验证已更新。" },
+      { id: "n1", kind: "notify", fromSubtaskId: member.id, toSubtaskIds: ["test", "doc"], createdAt: 4, text: "重复通知。" },
+      { id: "invalid", kind: "question", fromSubtaskId: "unknown", toSubtaskIds: ["test"], createdAt: 5, text: "无效提问。" },
+    ],
+  };
+  const html = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  const initial = buildLoopGroupChatPanelContentPatch(state, 1);
+  assert.doesNotMatch(html, /peerCommunication(Open|Dialog|Messages)|同伴沟通\(\d+\)/u);
+  assert.equal("peerCommunicationHtml" in initial, false);
+  assert.match(initial.rosterPanelHtml, /业务进度：<span>接口已实现<\/span>/u);
+  assert.match(initial.timelineHtml, /class="message subtask-turn with-avatar peer-message" data-peer-message-id="q&quot;1"/u);
+  assert.match(initial.timelineHtml, /<span class="speaker">子任务 1<\/span>[\s\S]*?<div class="peer-message-recipients">@验证<\/div>&lt;img onerror=alert\(1\)&gt;怎么回滚？/u);
+  assert.match(initial.timelineHtml, /data-peer-message-id="r1"[\s\S]*?<div class="peer-message-recipients">@子任务 1<\/div>已有回滚验证。/u);
+  assert.match(initial.timelineHtml, /data-peer-message-id="n1"[\s\S]*?<div class="peer-message-recipients">@验证、@文档<\/div>回滚验证已更新。/u);
+  assert.ok(initial.timelineHtml.indexOf('data-peer-message-id="q&quot;1"') < initial.timelineHtml.indexOf('data-peer-message-id="r1"'));
+  assert.ok(initial.timelineHtml.indexOf('data-peer-message-id="r1"') < initial.timelineHtml.indexOf('data-peer-message-id="r2"'));
+  assert.ok(initial.timelineHtml.indexOf('data-peer-message-id="r2"') < initial.timelineHtml.indexOf('data-peer-message-id="n1"'));
+  assert.doesNotMatch(initial.timelineHtml, /<img onerror=alert|data-peer-target/u);
+  assert.doesNotMatch(initial.timelineHtml, /接口已实现/u);
+  state.peerCommunication.progress = [progress, { ...progress, updatedAt: 2, text: "正在验证回滚" }];
+  const update = buildLoopGroupChatPanelContentPatch(state, 2);
+  assert.doesNotMatch(update.rosterPanelHtml, /peerCommunication|同伴沟通/u);
+  assert.match(update.rosterPanelHtml, /正在验证回滚/u);
+  assert.doesNotMatch(update.rosterPanelHtml, /接口已实现/u);
+  assert.equal(update.timelineHtml, initial.timelineHtml);
+  member.status = "completed";
+  assert.match(buildLoopGroupChatPanelContentPatch(state, 3).rosterPanelHtml, /末次业务进度：<span>正在验证回滚/u);
+  member.executionAttemptId = "attempt-2";
+  assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 4).rosterPanelHtml, /正在验证回滚/u);
+  member.executionAttemptId = "attempt-1";
+  state.peerCommunication.messages = [];
+  const empty = buildLoopGroupChatPanelContentPatch(state, 5);
+  assert.doesNotMatch(empty.rosterPanelHtml, /peerCommunication|同伴沟通/u);
+  assert.match(empty.rosterPanelHtml, /正在验证回滚/u);
+  assert.doesNotMatch(empty.timelineHtml, /peer-message|怎么回滚|已有回滚验证/u);
+  state.peerCommunication = undefined;
+  const unavailable = buildLoopGroupChatPanelContentPatch(state, 6);
+  assert.doesNotMatch(unavailable.rosterPanelHtml, /peerCommunication|同伴沟通/u);
+  assert.doesNotMatch(unavailable.timelineHtml, /peer-message|怎么回滚|已有回滚验证/u);
+});

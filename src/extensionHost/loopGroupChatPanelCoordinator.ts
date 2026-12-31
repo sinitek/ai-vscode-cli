@@ -23,7 +23,10 @@ import {
   rejectOrchestratorClarification,
   submitOrchestratorClarification,
 } from "../orchestratorClarification";
-import { buildLoopMainSubChatTranscriptFile, isLoopTaskRunOrphaned, resolveLoopTaskRunControlState } from "../loopGroupChat";
+import {
+  buildLoopMainSubChatTranscriptFile, isLoopTaskRunOrphaned, resolveLoopTaskRunControlState,
+  type LoopGroupChatPeerCommunication,
+} from "../loopGroupChat";
 import { isLoopMainAiFailureLimitReached, isLoopMainStartupConfigLockTimeout } from "../loopMainFailure";
 import { createLoopPlusScheduler } from "../loopPlusScheduler";
 import { projectLiveLoopSubtasks, type LiveLoopSubtaskRun } from "../loopSubtaskActivity";
@@ -131,6 +134,8 @@ type LoopPromptTarget = {
   cli: CliName;
 };
 
+type PeerScope = Pick<LoopGroupChatPeerCommunication, "workspaceKey" | "taskId">;
+
 type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   prepareModelSwitchOptions?: (task: LoopTaskRecord) => Promise<void>;
   getExtensionUri: () => vscode.Uri;
@@ -146,6 +151,7 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   // A bound read confirms either the exact source or a committed move from it.
   readTaskRecord: (taskId: string, binding?: LoopGroupChatBinding) => LoopTaskRecord | null;
   readDisplaySnapshot?: (taskId: string, binding?: LoopGroupChatBinding) => LoopTaskRecord | null;
+  readPeerCommunication?: (scope: PeerScope) => LoopGroupChatPeerCommunication;
   reconcileInterruptedTask?: (task: LoopTaskRecord) => LoopTaskRecord | null;
   recoverLoopOwner?: (task: LoopTaskRecord, isCurrent: () => boolean) => Promise<void>;
   hasForeignLoopPlusClaim?: (taskId: string) => boolean;
@@ -265,6 +271,18 @@ type LoopGroupChatPanelDeps = LoopModelSwitchDeps & {
   t: typeof import("../i18n").t;
 };
 
+function readBoundPeerCommunication(
+  read: LoopGroupChatPanelDeps["readPeerCommunication"], scope: PeerScope,
+): LoopGroupChatPeerCommunication | undefined {
+  try {
+    const peers = read?.(scope);
+    if (peers?.workspaceKey === scope.workspaceKey && peers.taskId === scope.taskId) return peers;
+    return undefined;
+  } catch {
+    return { ...scope, status: "unavailable", progress: [], messages: [] };
+  }
+}
+
 export function buildLoopGroupChatPanelState(
   task: LoopTaskRecord,
   deps: LoopGroupChatPanelDeps,
@@ -302,6 +320,9 @@ export function buildLoopGroupChatPanelState(
     mainModelRunning: mainModelBusy,
     mainActivity: target?.tabId && displayTask.status === "running" ? deps.getActiveMainActivity?.(displayTask, target.tabId) : undefined,
     readOnlyTranscript: source === "snapshot" || hasRetiredDepartmentIdentity(task),
+    peerCommunication: retiredIdentity ? undefined : readBoundPeerCommunication(deps.readPeerCommunication, {
+      workspaceKey: task.workspaceKey, taskId: task.id,
+    }),
     taskStatusLabel: taskStatusLabel(displayTask.status),
     buildLoopCompletedConclusionAndSummaryMarkdown: deps.buildCompletedConclusionAndSummaryMarkdown,
     t: deps.t,
@@ -2581,6 +2602,30 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     void refresh(taskId).catch(warnRefreshFailure);
   };
 
+  const waitingPeerRefresh = new WeakSet<LoopGroupChatPanel>();
+  // The normal refresh may reconcile and resume a task. Business progress
+  // only patches the already bound panel's peer data.
+  const refreshPeerCommunication = (scope: PeerScope): void => {
+    const panel = deps.panelsByTaskId.get(scope.taskId);
+    if (!panel || !scopeValid() || panel.binding?.workspaceKey !== scope.workspaceKey
+      || panel.binding.taskId !== scope.taskId) return;
+    const outstanding = openingPanels.get(panel) ?? pendingRefreshes.get(panel)?.done;
+    if (outstanding) {
+      if (waitingPeerRefresh.has(panel)) return;
+      waitingPeerRefresh.add(panel);
+      const settled = () => {
+        waitingPeerRefresh.delete(panel);
+        if (deps.panelsByTaskId.get(scope.taskId) === panel) refreshPeerCommunication(scope);
+      };
+      void outstanding.then(settled, settled).catch(() => undefined);
+      return;
+    }
+    const state = panel.getState();
+    if (!state || state.task.id !== scope.taskId) return;
+    const peerCommunication = readBoundPeerCommunication(deps.readPeerCommunication, scope);
+    if (!isDeepStrictEqual(state.peerCommunication, peerCommunication)) panel.update({ ...state, peerCommunication });
+  };
+
   const refreshOpenPanels = (): void => {
     for (const taskId of deps.panelsByTaskId.keys()) void refresh(taskId).catch(warnRefreshFailure);
   };
@@ -2600,6 +2645,7 @@ export function createLoopGroupChatPanelCoordinator(originalDeps: LoopGroupChatP
     switchModels,
     refresh,
     refreshOpenPanelForTask,
+    refreshPeerCommunication,
     refreshOpenPanels,
     buildMessageAction,
     listGroupChatTasks: () => listLoopGroupChatTasks(deps),

@@ -311,6 +311,7 @@ import { appendHiddenRetryErrorTraceMessage, buildHiddenRetryLimitMessage, build
 import { isLoopResumePrompt, normalizeLoopResumePrompt } from "./loopTaskMessagePolicy";
 import { hasRetiredDepartmentIdentity, isRetiredDepartmentTab, RETIRED_DEPARTMENT_TASK_MESSAGE } from "./retiredDepartmentIdentity";
 import { createLoopGroupChatPanelCoordinator, type ConfigLockResumeRequest, type LoopOriginRestoreOptions } from "./extensionHost/loopGroupChatPanelCoordinator";
+import { createLoopPeerCommunicationRuntime } from "./extensionHost/loopPeerCommunicationRuntime";
 import { readLoopTaskStoreResult, recoverLoopTaskStoreIdentityCatalog } from "./loopTaskStore";
 import { applyLoopInvocationModelRouting, applyLoopModelRoutingToPrompt, applyLoopPromptThinkingToOriginProfile, getLoopModelSwitchThinkingOptions, type LoopModelSwitchOption } from "./loopModelSwitch";
 import { createLoopModelSwitchResumeCoordinator, type ClassicLoopRecoveryBatch } from "./extensionHost/loopModelSwitchResume";
@@ -677,6 +678,11 @@ export function activate(context: vscode.ExtensionContext): void {
   isExtensionDeactivating = false;
   extensionContext = context;
   extensionUri = context.extensionUri;
+  loopPeerCommunication = createLoopPeerCommunicationRuntime({
+    readTask: readLoopTaskRecord,
+    workspaceKey: () => activeWorkspaceKey,
+    refreshGroupChat: loopGroupChatChatPanelCoordinator.refreshPeerCommunication,
+  });
   const ruleDelivery = vscode.workspace.getConfiguration(CONFIG_NAMESPACE).get<PromptRuleDelivery>("promptRuleDelivery", "indexed");
   configurePromptRuleIndex(context.extensionPath, ruleDelivery === "indexed" && vscode.env.remoteName ? "inline" : ruleDelivery);
   humanInteractionAttention = createHumanInteractionAttentionHost(context, (channel, error) => {
@@ -873,6 +879,8 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 export async function deactivate(): Promise<void> {
   isExtensionDeactivating = true;
+  const peerShutdown = loopPeerCommunication?.dispose();
+  loopPeerCommunication = undefined;
   resetVibePanel();
   void logLoopPlusRecoveryDiagnostic("loop-plus-host-lifecycle", { action: "deactivate", pid: process.pid }).catch(() => undefined);
   conversationTaskSummaries.dispose();
@@ -884,7 +892,7 @@ export async function deactivate(): Promise<void> {
   stopAllRuns();
   loopPlusRuntimeAdapter?.host().dispose();
   loopPlusHostOwnership.dispose();
-  await flushLoopReplayLogs();
+  await Promise.all([flushLoopReplayLogs(), peerShutdown]);
 }
 function stopAllRuns(): void {
   isExtensionDeactivating = true;
@@ -3769,7 +3777,9 @@ const appendLoopSupplementToRun = createLoopSupplementAppender({
   readTask: readLoopTaskRecord,
   workspaceKey: () => activeWorkspaceKey,
 });
+let loopPeerCommunication: ReturnType<typeof createLoopPeerCommunicationRuntime> | undefined;
 const loopGroupChatChatPanelCoordinator = createLoopGroupChatPanelCoordinator({
+  readPeerCommunication: scope => loopPeerCommunication?.readPeerCommunication(scope) ?? { ...scope, messages: [], progress: [] },
   exportTaskLogs: async (task, readCurrentTask) => {
     const prefix = task.schedulingMode === "event_driven" ? "Loop-plus" : "Loop";
     const taskName = sanitizePathSegment(task.id, "task").slice(0, 64);
@@ -7211,6 +7221,7 @@ async function runPromptNow(
         let finishFirstMainQueue: (() => void) | undefined;
         let finishRunner: ReturnType<PerformanceTrace["start"]> | undefined;
         let releaseSubtaskWorkspace: (() => void) | undefined;
+        let peer: Awaited<ReturnType<NonNullable<typeof loopPeerCommunication>["prepare"]>> | undefined;
         try {
           if (executionOptions.isAborted() || (input.vibeChild && isPreparationAborted())) {
             return;
@@ -7257,6 +7268,25 @@ async function runPromptNow(
           if (!firstMainExecution && !notifyAtRegistration) options.onStarted?.();
           assertPromptTargetAvailable(attemptTarget.tabId, currentAttemptInput.loopTaskId);
           options.onTaskHandoff?.();
+          let peerRun: InteractiveTabRun | undefined;
+          if (shouldUseInteractive && (attemptTarget.cli === "codex" || attemptTarget.cli === "pi")
+            && currentAttemptInput.taskRole === "subtask"
+            && currentAttemptInput.loopTaskId && currentAttemptInput.loopSubtaskId && currentAttemptInput.loopAttemptId
+            && !currentAttemptInput.vibeChild && !currentAttemptInput.loopAsk && !currentAttemptInput.loopPlusReviewBinding) {
+            const isCurrent = () => !options.signal?.aborted && !isPreparationAborted(Boolean(peerRun))
+              && buildWorkspaceKey(resolveWorkspaceCwd()) === workspaceKey
+              && getActiveConfigIdForCli(attemptTarget.cli) === appliedExecutionConfigId
+              && (!peerRun || (interactiveRunsByTabId.get(attemptTarget.tabId) === peerRun
+                && !peerRun.stopped && !peerRun.terminal
+                && peerRun.sessionId === getConversationTabSessionIdForCli(currentTab, attemptTarget.cli)));
+            peer = await loopPeerCommunication?.prepare(currentAttemptInput, {
+              isCurrent, signal: options.signal, nativeWake: true,
+              codexMcp: attemptTarget.cli === "codex",
+              piExtension: attemptTarget.cli === "pi",
+            });
+            if (options.signal?.aborted || executionOptions.isAborted()) return;
+            if (peer) currentAttemptInput = peer.input;
+          }
           finishRunner = options.performanceTrace?.start("runner");
           if (firstMainExecution) {
             if (!shouldUseInteractive) throw new Error(firstMainExecution.unavailableMessage);
@@ -7291,7 +7321,22 @@ async function runPromptNow(
               },
             });
           } else if (shouldUseInteractive) {
-            await runPromptInteractive(currentAttemptInput, attemptTarget, executionOptions);
+            await runPromptInteractive(currentAttemptInput, attemptTarget, peer ? {
+              ...executionOptions,
+              isAborted: () => options.signal?.aborted === true || isPreparationAborted(Boolean(peerRun)),
+              loopPeerMcp: peer.mcp,
+              loopPeerPi: peer.pi,
+              onRunRegistered: () => {
+                executionOptions.onRunRegistered?.();
+                const registered = interactiveRunsByTabId.get(attemptTarget.tabId);
+                if (registered?.taskRole === "subtask" && registered.loopTaskId === currentAttemptInput.loopTaskId
+                  && registered.loopSubtaskId === currentAttemptInput.loopSubtaskId
+                  && registered.loopAttemptId === currentAttemptInput.loopAttemptId) {
+                  peerRun = registered;
+                  peer?.markReady();
+                }
+              },
+            } : executionOptions);
           } else if (resolvePromptExecutionMode(attemptTarget.cli, hasOtherTabRun(attemptTarget.tabId)) === "parallel") {
             await runPromptParallel(currentAttemptInput, attemptTarget, executionOptions);
           } else {
@@ -7301,6 +7346,7 @@ async function runPromptNow(
           finishRunner?.("threw");
           throw error;
         } finally {
+          peer?.dispose();
           releaseSubtaskWorkspace?.();
           finishRunner?.();
           finishFirstMainQueue?.();

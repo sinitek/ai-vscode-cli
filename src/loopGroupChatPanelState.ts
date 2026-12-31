@@ -9,6 +9,7 @@ import type { LoopGroupChatPanelRound, LoopGroupChatPanelState } from "./webview
 import { matchesRunningSubtaskTab, projectLiveLoopSubtasks, type LiveLoopSubtaskRun, type RunningSubtaskTab } from "./loopSubtaskActivity";
 
 export type LoopGroupChatPanelStateBuilderDeps = {
+  peerCommunication?: LoopGroupChatPanelState["peerCommunication"];
   collectRunningLoopTaskIds: () => ReadonlySet<string>;
   readTextFileIfNonEmpty: (filePath: string) => string | null;
   fileExists: (filePath: string) => boolean;
@@ -75,6 +76,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
     : null;
   return {
     ...(historyLoading ? { historyLoading } : {}),
+    ...(deps.peerCommunication ? { peerCommunication: deps.peerCommunication } : {}),
     ...(task.status === "completed"
       ? { completionReportMarkdown: deps.buildLoopCompletedConclusionAndSummaryMarkdown(task) }
       : {}),
@@ -83,6 +85,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
     ...(mainActivity ? { mainActivity } : {}),
     task: {
       id: task.id,
+      workspaceKey: task.workspaceKey,
       cli: task.cli,
       status: task.status,
       rootPrompt: task.rootPrompt,
@@ -189,6 +192,10 @@ function buildLoopMainSubChatPanelRound(
     typeof subtask.lastStartedAt === "number" && Number.isFinite(subtask.lastStartedAt)
       ? subtask.lastStartedAt : recordedStarts.get(subtask.id) ?? joinedAtBySubtaskId?.get(subtask.id) ?? null;
   if (loopPlus) {
+    const latestAttemptByMember = new Map<string, string>();
+    if (loopPlus.ok) {
+      for (const attempt of loopPlus.seenAttempts) latestAttemptByMember.set(attempt.subtaskId, attempt.attemptId);
+    }
     const progressPercent = resolveLoopPanelProgressPercent(task, loopPlus);
     const mainTitle = `${getLoopMainSubChatMainTitle()} ${progressPercent}%`;
     const display = resolveLoopPlusDisplayPhase({ projection: loopPlus, task, mainModelRunning: deps.mainModelRunning });
@@ -215,8 +222,10 @@ function buildLoopMainSubChatPanelRound(
         },
         ...task.subTasks.map((subtask, index) => {
           const status = display.subtaskStatus(subtask.id, subtask.status);
+          const executionAttemptId = latestAttemptByMember.get(subtask.id);
           return {
             id: subtask.id,
+            ...(executionAttemptId ? { executionAttemptId } : {}),
             title: getLoopSubtaskDisplayTitle(index, subtask),
             role: "subtask",
             status,
@@ -272,6 +281,7 @@ function buildLoopMainSubChatPanelRound(
     }
     return {
       id: subtask.id,
+      ...(attemptId ? { executionAttemptId: attemptId } : {}),
       title: getLoopSubtaskDisplayTitle(index, subtask),
       role: "subtask" as const,
       status,

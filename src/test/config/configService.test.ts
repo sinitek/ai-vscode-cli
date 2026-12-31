@@ -1702,6 +1702,23 @@ test("Kimi Code config profiles persist TOML and reject a cross-platform copy", 
       const back = await configService.getConfigById("kimi-code", "kimi-profile");
       assert.equal(back?.configContent, text);
 
+      // 保存档案时缺少 max_context_size 自动补默认窗口并持久化到档案 JSON
+      await configService.saveConfig({
+        id: "kimi-profile",
+        name: "Kimi",
+        platform: "kimi-code",
+        content: text.replace("max_context_size = 262144\n", ""),
+        configContent: text.replace("max_context_size = 262144\n", ""),
+        createdAt: 1,
+        updatedAt: 2,
+      });
+      const storedAfterFill = JSON.parse(await fs.readFile(
+        path.join(kimiHome, "__config", "kimi-profile.json"),
+        "utf8",
+      ));
+      assert.match(storedAfterFill.content, /max_context_size = 262144/);
+      assert.equal(storedAfterFill.content, storedAfterFill.configContent);
+
       // 同平台复制保留内容
       const copy = await configService.copyConfig({
         sourceId: "kimi-profile",

@@ -584,7 +584,7 @@ export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
   createRunner(prepared) {
     return new PiInteractiveRunner({ command: prepared.options.command, args: prepared.options.args, cwd: prepared.options.cwd,
       sessionPath: prepared.options.sessionPath, vibeReadOnlyWorkspaceRoot: prepared.options.vibeReadOnlyWorkspaceRoot,
-      env: prepared.options.env });
+      env: prepared.options.env, loopPeerPi: prepared.options.loopPeerPi });
   },
   createRegistration(prepared, runner) {
     return { cli: "pi", sessionId: prepared.sessionId, runner, thinkingMode: prepared.options.thinkingMode,

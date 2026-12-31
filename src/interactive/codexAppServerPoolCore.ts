@@ -634,6 +634,13 @@ export class CodexAppServerConnection {
     }, undefined, signal);
   }
 
+  public listMcpTools(ownerId: string, threadId: string, serverName: string, signal: AbortSignal) {
+    return this.requestInternal<{ data: { name: string; tools?: Record<string, unknown> }[] }>(
+      ownerId, "mcpServerStatus/list", { threadId, serverName, detail: "toolsAndAuthOnly" },
+      false, undefined, undefined, undefined, signal,
+    );
+  }
+
   public requestReviewEvidence<T>(ownerId: string, method: "config/read" | "account/read" | "config/value/write" | "getAuthStatus",
     params: Record<string, unknown>, signal: AbortSignal): Promise<T> {
     if (this.ownedSealed || !this.isAlive() || !this.listeners.has(ownerId)) {

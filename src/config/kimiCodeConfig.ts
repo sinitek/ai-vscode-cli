@@ -18,6 +18,8 @@ import {
  */
 
 export const KIMI_CODE_DEFAULT_MODEL = "kimi-k3.1-pro";
+/** Kimi CLI 要求模型 max_context_size > 0 才能解析；保存时为空统一补此常用默认窗口。 */
+export const KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE = 262144;
 export const KIMI_CODE_PROVIDER_TYPES = [
   "kimi",
   "anthropic",
@@ -54,12 +56,33 @@ export type KimiCodeConfigModels = {
   thinkingEffort: string | null;
   permissionMode: string | null;
   error: string | null;
+  thinkingOptionsByModel: Record<string, string[]>;
+  defaultThinkingByModel: Record<string, string>;
 };
 
 const kimiCodeConfigRevisions = new Map<string, number>();
 
 export function getKimiCodeConfigRevision(env: NodeJS.ProcessEnv = process.env): number {
   return kimiCodeConfigRevisions.get(path.resolve(resolveKimiCodeConfigPath(env))) ?? 0;
+}
+
+function readKimiModelSupportEfforts(model: unknown): { options: string[]; defaultEffort: string | null } {
+  if (!isGrokTomlTable(model) || !Array.isArray(model.support_efforts)) {
+    return { options: [], defaultEffort: null };
+  }
+  const options: string[] = [];
+  for (const effort of model.support_efforts) {
+    if (typeof effort === "string" && (KIMI_CODE_EFFORTS as readonly string[]).includes(effort) && !options.includes(effort)) {
+      options.push(effort);
+    }
+  }
+  if (!options.length) {
+    return { options, defaultEffort: null };
+  }
+  const defaultEffort = typeof model.default_effort === "string" && options.includes(model.default_effort)
+    ? model.default_effort
+    : options[Math.floor(options.length / 2)];
+  return { options, defaultEffort };
 }
 
 export function parseKimiCodeConfigModels(content: string): KimiCodeConfigModels {
@@ -72,6 +95,8 @@ export function parseKimiCodeConfigModels(content: string): KimiCodeConfigModels
       thinkingEffort: null,
       permissionMode: null,
       error: parsed.error,
+      thinkingOptionsByModel: {},
+      defaultThinkingByModel: {},
     };
   }
   const root = parsed.value;
@@ -84,6 +109,8 @@ export function parseKimiCodeConfigModels(content: string): KimiCodeConfigModels
       thinkingEffort: null,
       permissionMode: null,
       error: "models 必须是 TOML 表。",
+      thinkingOptionsByModel: {},
+      defaultThinkingByModel: {},
     };
   }
   const modelEntries = Object.entries(modelTable ?? {})
@@ -95,6 +122,13 @@ export function parseKimiCodeConfigModels(content: string): KimiCodeConfigModels
       ? value.display_name.trim()
       : alias,
   ]));
+  const thinkingOptionsByModel: Record<string, string[]> = {};
+  const defaultThinkingByModel: Record<string, string> = {};
+  for (const [alias, value] of modelEntries) {
+    const { options, defaultEffort } = readKimiModelSupportEfforts(value);
+    thinkingOptionsByModel[alias] = options;
+    if (defaultEffort) defaultThinkingByModel[alias] = defaultEffort;
+  }
   const configuredDefault = typeof root.default_model === "string" ? root.default_model.trim() : "";
   const thinking = isGrokTomlTable(root.thinking) ? root.thinking : null;
   const permissionMode = typeof root.default_permission_mode === "string"
@@ -109,6 +143,8 @@ export function parseKimiCodeConfigModels(content: string): KimiCodeConfigModels
     thinkingEffort: thinking && typeof thinking.effort === "string" ? thinking.effort.trim() : null,
     permissionMode,
     error: null,
+    thinkingOptionsByModel,
+    defaultThinkingByModel,
   };
 }
 
@@ -162,6 +198,7 @@ export function changeKimiCodeConfigModelList(
         model: nextModel,
       };
       if (!aliases.length) root.default_model = nextModel;
+      root.models = models;
     } else {
       const nextModels: GrokTomlTable = {};
       for (const alias of Object.keys(models)) {
@@ -207,11 +244,11 @@ export function commitKimiCodeText(previousContent: string, nextContent: string)
   if (!parsed.ok) {
     return { ok: false, reason: "invalid", content: previousContent, error: parsed.error };
   }
-  const fieldError = validateKimiCodeDocument(parsed.value);
+  const document = completeKimiCodeModelDefaults(parsed.value);
+  const fieldError = validateKimiCodeDocument(document);
   if (fieldError) {
     return { ok: false, reason: "invalid", content: previousContent, error: fieldError };
   }
-  const document = completeKimiCodeThinkingDeclarations(parsed.value);
   const serialized = serializeGrokToml(document);
   if (!serialized.ok) {
     return { ok: false, reason: "invalid", content: previousContent, error: serialized.error };
@@ -219,7 +256,11 @@ export function commitKimiCodeText(previousContent: string, nextContent: string)
   return { ok: true, reason: "updated", content: serialized.content, document };
 }
 
-function completeKimiCodeThinkingDeclarations(document: GrokTomlTable): GrokTomlTable {
+function isEmptyMaxContextSize(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === "string" && value.trim() === "");
+}
+
+function completeKimiCodeModelDefaults(document: GrokTomlTable): GrokTomlTable {
   const next = cloneGrokToml(document);
   if (!isGrokTomlTable(next.models)) {
     return next;
@@ -227,6 +268,9 @@ function completeKimiCodeThinkingDeclarations(document: GrokTomlTable): GrokToml
   for (const value of Object.values(next.models)) {
     if (!isGrokTomlTable(value)) {
       continue;
+    }
+    if (isEmptyMaxContextSize(value.max_context_size)) {
+      value.max_context_size = KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE;
     }
     // Only absent declarations receive defaults; an explicit empty or restricted list is native intent.
     if (value.capabilities === undefined) {
@@ -279,13 +323,18 @@ export function validateKimiCodeDocument(document: GrokTomlTable): string | null
       if (!isGrokTomlTable(value)) {
         return `models.${alias} 必须是 TOML 表。`;
       }
+      if (value.type !== undefined) {
+        return `models.${alias}.type 不是 Kimi Code 模型字段（会被 CLI 忽略），请删除模型表中的 type 并在 providers.<名称>.type 中配置接口协议（OpenAI 兼容网关请用 openai）。`;
+      }
       if (value.provider !== undefined && typeof value.provider !== "string") {
         return `models.${alias}.provider 必须是字符串。`;
       }
       if (value.model !== undefined && typeof value.model !== "string") {
         return `models.${alias}.model 必须是字符串。`;
       }
-      if (value.max_context_size !== undefined && !isNonNegativeInteger(value.max_context_size)) {
+      if (value.max_context_size !== undefined
+        && !isEmptyMaxContextSize(value.max_context_size)
+        && !isNonNegativeInteger(value.max_context_size)) {
         return `models.${alias}.max_context_size 必须是非负整数。`;
       }
       if (value.max_input_size !== undefined && !isNonNegativeInteger(value.max_input_size)) {
@@ -382,7 +431,7 @@ export function createKimiCodeDefaultConfigText(options: {
       [model]: {
         provider: providerId,
         model: model.includes("/") ? (model.split("/").pop() as string) : model,
-        max_context_size: options.contextSize ?? 262144,
+        max_context_size: options.contextSize ?? KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE,
         capabilities: ["thinking"],
         support_efforts: [...KIMI_CODE_EFFORTS],
       },

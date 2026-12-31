@@ -79,6 +79,8 @@ import {
 } from "./codexAppServerPoolCore";
 import { containsFinalAnswerTextMarker, FINAL_ANSWER_TEXT_MARKER } from "../finalAnswerProtocol";
 import type { CleanupResult } from "../cli/executionCleanup";
+import { LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL, type LoopPeerMcpLaunch } from "../loopPeerCommunication";
+import { appendLoopPeerCapabilityPrompt } from "../loopPromptBuilders";
 
 const CODEX_FINAL_MESSAGE_COMPLETION_GRACE_MS = 1_000;
 
@@ -228,6 +230,7 @@ function emitPrimaryTokenUsageUpdate(
 
 export type CodexRunnerOptions = {
   env?: NodeJS.ProcessEnv;
+  loopPeerMcp?: LoopPeerMcpLaunch;
   readOnly?: boolean;
   vibeChild?: {
     beforeSend(effective: { model: string; thinkingMode: string }): Promise<void>;
@@ -809,7 +812,9 @@ export class CodexInteractiveRunner {
   }
 
   /** Steer the current native turn directly; the operation queue waits for its end. */
-  public async steer(prompt: string, imagePaths: string[] = [], onAccepted?: () => void): Promise<void> {
+  public async steer(
+    prompt: string, imagePaths: string[] = [], onAccepted?: () => void, verifyBeforeSend?: () => void,
+  ): Promise<void> {
     const operation = this.activeOperation;
     const connection = this.connection;
     const threadId = this.options.threadId;
@@ -825,6 +830,7 @@ export class CodexInteractiveRunner {
         throw new Error("当前 Codex 正在结束回合，补充指令未发送，请在结束后继续发送。");
       }
       this.throwIfSuperseded(operation.abortGeneration, operation.disposeGeneration);
+      verifyBeforeSend?.();
     };
     checkActive();
     if (this.steerInFlight) throw new Error("上一条追加指令仍在发送，请稍后重试。");
@@ -1051,6 +1057,7 @@ export class CodexInteractiveRunner {
       this.settleActive(error);
       this.connection?.rejectOwner(this.listenerId, error);
     };
+    const peerMcp = this.options.vibeChild ? undefined : this.options.loopPeerMcp;
     const cancelPreparation = () => declinePreparation(createAbortError());
     const preparationTimeout = originalThreadTurn ? setTimeout(() => {
       declinePreparation(new Error("等待 Codex 原线程恢复超时，任务未启动。"));
@@ -1077,6 +1084,15 @@ export class CodexInteractiveRunner {
         const threadResult = originalThreadTurn ? await Promise.race([loading, operation.done]) : await loading;
         if (executionObservation) executionObservation.threadId = String(this.options.threadId || "").trim() || undefined;
         checkActive();
+        let turnPrompt = prompt;
+        if (peerMcp && this.options.threadId && !originalThreadTurn) {
+          const available = await this.checkLoopPeerTool(opened.connection, this.options.threadId, peerMcp);
+          checkActive();
+          if (operation.settled) throw createAbortError();
+          peerMcp.setAvailable(available);
+          turnPrompt = available ? appendLoopPeerCapabilityPrompt(prompt, `mcp__${LOOP_PEER_MCP_NAME}__${LOOP_PEER_MCP_TOOL}`)
+            : `${prompt}\n\n当前回合无法使用成员通信和静默业务进度。`;
+        }
         const rememberCloneReviewContext = (threadId: string) => {
           if ((!handlers.loopPlusMain && !handlers.loopPlusReviewBinding) || this.ownedMode || !threadId) return;
           const context = Object.freeze({ connection: opened.connection, cwd: opened.threadOptions.workingDirectory ?? "",
@@ -1180,7 +1196,7 @@ export class CodexInteractiveRunner {
           turnStartPromise = opened.connection.request<Record<string, unknown>>(
             this.listenerId,
             "turn/start",
-            buildCodexTurnStartParams(this.options.threadId, prompt, opened.imagePaths, opened.threadOptions),
+            buildCodexTurnStartParams(this.options.threadId, turnPrompt, opened.imagePaths, opened.threadOptions),
           );
           if (handlers.loopPlusReviewBinding) {
             const threadId = this.options.threadId;
@@ -1228,6 +1244,7 @@ export class CodexInteractiveRunner {
       throw error;
     } finally {
       stopPreparing();
+      peerMcp?.setAvailable(false);
       if (this.activeOperation === operation) {
         this.connection?.cancelServerRequests(this.listenerId);
         this.activeOperation = null;
@@ -1278,6 +1295,7 @@ export class CodexInteractiveRunner {
     const vibeFeatures = ["apps", "plugins", "hooks", "multi_agent", "memories"];
     if (this.options.vibeChild) configOverrides.push("mcp_servers={}", ...vibeFeatures.map(feature => `features.${feature}=false`));
     const childEnvResult = buildCodexChildEnv(this.options.env ?? process.env);
+    const peerMcp = this.options.vibeChild ? undefined : this.options.loopPeerMcp;
     threadOptions.modelProvider = (codexConfigEvidence
       ? codexConfigEvidence.provider
       : await resolveCodexModelProvider(childEnvResult.codexHomeDir)) ?? undefined;
@@ -1326,7 +1344,7 @@ export class CodexInteractiveRunner {
     // not a bare command that could resolve differently in the child's environment.
     // A login shell's eventual executable identity is unknown: keep compatible args.
     let shareConnection = false;
-    if (!spawnCommand.usesShell && !this.options.vibeChild) {
+    if (!spawnCommand.usesShell && !this.options.vibeChild && !peerMcp) {
       const reviewBoundThread = handlers?.loopPlusMain || handlers?.loopPlusReviewBinding || (reuseLoadedThread && this.cloneReviewContext);
       if (process.platform === "darwin" && reviewBoundThread && isAbsolute(spawnCommand.command)) {
         // A main turn and its compaction must key the connection on the same executable.
@@ -1448,6 +1466,28 @@ export class CodexInteractiveRunner {
       env: childEnvResult.env, spawnCommand };
   }
 
+  private async checkLoopPeerTool(
+    connection: CodexAppServerConnection, threadId: string, peer: LoopPeerMcpLaunch,
+  ): Promise<boolean> {
+    const controller = new AbortController();
+    const operationSignal = this.operationCancellation.signal;
+    const cancel = () => controller.abort();
+    operationSignal.addEventListener("abort", cancel, { once: true });
+    const timeout = setTimeout(cancel, 5000);
+    try {
+      const result = await connection.listMcpTools(this.listenerId, threadId, LOOP_PEER_MCP_NAME, controller.signal);
+      return peer.isDiscovered() && Array.isArray(result.data) && result.data.some(
+        server => server.name === LOOP_PEER_MCP_NAME && server.tools
+          && Object.prototype.hasOwnProperty.call(server.tools, LOOP_PEER_MCP_TOOL),
+      );
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      operationSignal.removeEventListener("abort", cancel);
+    }
+  }
+
   private async ensureThreadLoaded(
     connection: CodexAppServerConnection,
     threadOptions: ReturnType<typeof buildCodexThreadOptions>,
@@ -1472,6 +1512,9 @@ export class CodexInteractiveRunner {
     const threadParams = buildCodexThreadParams(threadOptions);
     if (this.options.vibeChild) Object.assign(threadParams, {
       config: { ...buildCodexAppServerConfig(threadOptions), model_reasoning_effort: threadOptions.modelReasoningEffort } });
+    if (!this.options.vibeChild && this.options.loopPeerMcp) {
+      threadParams.config = { ...buildCodexAppServerConfig(threadOptions), ...this.options.loopPeerMcp.configure() };
+    }
     const threadResult = threadId
       ? await connection.request<Record<string, unknown>>(this.listenerId, "thread/resume", {
         threadId,

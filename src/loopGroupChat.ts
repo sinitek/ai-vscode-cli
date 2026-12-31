@@ -4,6 +4,32 @@ export const LOOP_MAIN_SUB_CHAT_TRANSCRIPT_FILENAME = "group-chat.md";
 
 export const LOOP_MAIN_SUB_CHAT_ROUND_KEY = "main-sub";
 
+export type LoopGroupChatBusinessProgress = {
+  subtaskId: string;
+  attemptId: string;
+  text: string;
+  updatedAt: number;
+};
+
+export type LoopGroupChatPeerMessage = {
+  id: string;
+  kind: "question" | "reply" | "notify";
+  fromSubtaskId: string;
+  toSubtaskIds: readonly string[];
+  text: string;
+  createdAt: number;
+  questionId?: string;
+};
+
+/** Read-only display input, supplied by the host for the panel's workspace and parent task. */
+export type LoopGroupChatPeerCommunication = {
+  workspaceKey: string;
+  taskId: string;
+  status?: "unavailable";
+  progress: readonly LoopGroupChatBusinessProgress[];
+  messages: readonly LoopGroupChatPeerMessage[];
+};
+
 const LOOP_MAIN_RETRY_HEADING = /^主任务重试第 [1-9]\d* 次$/u;
 
 export function buildLoopMainRetryChatSection(attempt: number, reason: string): { heading: string; body: string } {

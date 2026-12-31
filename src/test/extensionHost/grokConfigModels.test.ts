@@ -180,7 +180,11 @@ test("configured CLI panel projections preserve managed policy, selections, thin
   for (const cli of CLI_LIST) configStates[cli] = { configs: [], activeConfigId: `${cli}-profile` };
   await host.refreshConfigModels(configStates);
   host.cacheGrokConfigModels("grok-profile", common);
-  host.cacheKimiCodeConfigModels("kimi-code-profile", { ...common, thinkingEffort: null, permissionMode: null });
+  const kimiThinkingOptionsByModel = { first: ["low", "high"], second: ["medium"] };
+  host.cacheKimiCodeConfigModels("kimi-code-profile", {
+    ...common, thinkingEffort: null, permissionMode: null,
+    thinkingOptionsByModel: kimiThinkingOptionsByModel, defaultThinkingByModel: { first: "high", second: "medium" },
+  });
   const reasoningOptions: import("../../cli/dshConfigModels").DshReasoningOption[] = ["low", "high"];
   host.cacheDshConfigModels("dsh-profile", {
     ...common, wireByModelId: {}, reasoningOptionsByModelId: { first: reasoningOptions, second: ["high"] },
@@ -251,6 +255,10 @@ test("configured CLI panel projections preserve managed policy, selections, thin
   state.dshReasoningOptionsByModel!.first!.push("max");
   assert.deepEqual(state.dshReasoningOptionsByModel?.second, ["high"]);
   assert.deepEqual(reasoningOptions, ["low", "high"]);
+  assert.deepEqual(state.kimiThinkingOptionsByModel, kimiThinkingOptionsByModel);
+  assert.deepEqual(state.kimiDefaultThinkingByModel, { first: "high", second: "medium" });
+  state.kimiThinkingOptionsByModel!["first"]!.push("xhigh");
+  assert.deepEqual(kimiThinkingOptionsByModel.first, ["low", "high"], "Kimi 档位数组拷贝不污染源缓存");
   assert.deepEqual(host.buildModelState(), untouched);
   assert.equal(state.issuesByCli, undefined);
   const nullIds = Object.fromEntries(configuredClis.map((cli) => [cli, null]));

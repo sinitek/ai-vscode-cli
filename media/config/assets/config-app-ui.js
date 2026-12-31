@@ -5232,6 +5232,7 @@ const KIMI_CODE_VISUAL_PERMISSION_LABELS = Object.freeze({
 const KIMI_CODE_VISUAL_ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const KIMI_CODE_EMPTY_TEXT_ERROR = "空文本不会覆盖上一份有效内容。";
 const KIMI_CODE_DEFAULT_MODEL_ALIAS = "kimi-k3.1-pro";
+const KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE = 262144;
 const KIMI_CODE_EXAMPLE_BASE_URL = "http://127.0.0.1:33391/v1";
 
 const kimiCodeVisualIsTable = (value) =>
@@ -5330,6 +5331,9 @@ const kimiCodeVisualValidateSource = (source) => {
     for (const [alias, value] of Object.entries(models)) {
       if (!alias.trim()) return "模型别名不能为空。";
       if (!kimiCodeVisualIsTable(value)) return `models.${alias} 必须是 TOML 表。`;
+      if (value.type !== void 0) {
+        return `models.${alias}.type 不是 Kimi Code 模型字段（会被 CLI 忽略），请删除模型表中的 type 并在 providers.<名称>.type 中配置接口协议（OpenAI 兼容网关请用 openai）。`;
+      }
       if (value.provider !== void 0 && typeof value.provider !== "string") {
         return `models.${alias}.provider 必须是字符串。`;
       }
@@ -5340,10 +5344,9 @@ const kimiCodeVisualValidateSource = (source) => {
         return `models.${alias}.display_name 必须是字符串。`;
       }
       for (const key of ["max_context_size", "max_input_size", "max_output_size"]) {
-        if (
-          value[key] !== void 0 &&
-          !(typeof value[key] === "number" && Number.isInteger(value[key]) && value[key] >= 0)
-        ) {
+        if (value[key] === void 0) continue;
+        if (key === "max_context_size" && (value[key] === null || (typeof value[key] === "string" && !value[key].trim()))) continue;
+        if (!(typeof value[key] === "number" && Number.isInteger(value[key]) && value[key] >= 0)) {
           return `models.${alias}.${key} 必须是非负整数。`;
         }
       }
@@ -5573,6 +5576,22 @@ const kimiCodeVisualUpdateState = (state, patch) => {
   return next;
 };
 
+const kimiCodeVisualFillDefaultMaxContextSize = (document) => {
+  const next = kimiCodeVisualClone(document);
+  const models = kimiCodeVisualIsTable(next.models) ? next.models : {};
+  for (const model of Object.values(models)) {
+    if (!kimiCodeVisualIsTable(model)) continue;
+    if (
+      model.max_context_size === void 0 ||
+      model.max_context_size === null ||
+      (typeof model.max_context_size === "string" && !model.max_context_size.trim())
+    ) {
+      model.max_context_size = KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE;
+    }
+  }
+  return next;
+};
+
 const kimiCodeVisualSerializeState = (state) => {
   if (!state || !kimiCodeVisualIsTable(state.source)) {
     return { ok: false, error: "当前 TOML 无法加载到可视化编辑器，请切换到 TOML 源码修复。" };
@@ -5581,7 +5600,7 @@ const kimiCodeVisualSerializeState = (state) => {
   const fieldError = kimiCodeVisualValidateSource(state.source);
   if (fieldError) return { ok: false, error: fieldError };
   try {
-    const content = Ik(state.source);
+    const content = Ik(kimiCodeVisualFillDefaultMaxContextSize(state.source));
     if (!String(content || "").trim()) return { ok: false, error: KIMI_CODE_EMPTY_TEXT_ERROR };
     return { ok: true, content };
   } catch (error) {
@@ -5593,7 +5612,7 @@ const kimiCodeVisualCompleteConfigText = (content) => {
   const parsed = kimiCodeVisualParseContent(content);
   if (!parsed.ok) return { ok: false, error: parsed.error };
   if (parsed.state.fieldError) return { ok: false, error: parsed.state.fieldError };
-  const source = kimiCodeVisualClone(parsed.state.source);
+  const source = kimiCodeVisualFillDefaultMaxContextSize(parsed.state.source);
   const models = kimiCodeVisualIsTable(source.models) ? source.models : {};
   for (const model of Object.values(models)) {
     if (!kimiCodeVisualIsTable(model)) continue;
@@ -8679,11 +8698,18 @@ const ConfigEditorPanel = () => {
               return;
             }
             W = H.content;
-          } else if (!String(kimiCodeTextDraft || "").trim() || kimiCodeTextDraft !== kimiCodeValidContent) {
+          } else if (!String(kimiCodeTextDraft || "").trim() || (kimiCodeTextDraft !== kimiCodeValidContent && !kimiCodeVisualCompleteConfigText(kimiCodeTextDraft).ok)) {
             setKimiCodeVisualError(kimiCodeVisualError || KIMI_CODE_EMPTY_TEXT_ERROR);
             showConfigSaveError(`config.toml：TOML 格式或字段错误：${kimiCodeVisualError || KIMI_CODE_EMPTY_TEXT_ERROR}`);
             return;
           }
+          const completed = kimiCodeVisualCompleteConfigText(W);
+          if (!completed.ok) {
+            setKimiCodeVisualError(completed.error);
+            showConfigSaveError(completed.error);
+            return;
+          }
+          W = completed.content;
           await r(O.id, { content: W, configContent: W });
           setKimiCodeTextDraft(W), setKimiCodeValidContent(W);
           const H = kimiCodeVisualParseContent(W);
@@ -10419,11 +10445,19 @@ const ConfigEditorPanel = () => {
                               blankOption,
                               ...KIMI_CODE_VISUAL_PROVIDER_TYPES.map((value) => ({
                                 value,
-                                label: value,
+                                label: value === "kimi"
+                                  ? "kimi（Kimi Coding 专用协议，发送 thinking 参数）"
+                                  : value === "openai"
+                                    ? "openai（OpenAI 兼容协议，发送 reasoning_effort）"
+                                    : value,
                               })),
                             ],
                             {
-                              help: "写入 providers.<名称>.type。本机代理通常用 openai（Chat Completions）或 openai_responses（Responses）。",
+                              help: kimiCodeVisualState.providerType === "kimi"
+                                ? "当前 kimi 类型只用于 Kimi Coding 专用端点（api.kimi.com 或 api.kimi.ai 的 /coding/v1），线上发送 thinking 参数。若接 OpenAI 兼容网关（/v1/chat/completions）或 K3 模型（kimi-k3.2-flash 只认 reasoning_effort），请改选 openai。"
+                                : kimiCodeVisualState.providerType === "openai"
+                                  ? "当前 openai 类型走 OpenAI Chat Completions，线上发送顶层 reasoning_effort，适用于 Kimi 开放平台与第三方 OpenAI 兼容网关的 K3 模型。写入 providers.<名称>.type。"
+                                  : "写入 providers.<名称>.type，决定线上思考参数格式：openai 发送顶层 reasoning_effort，kimi（Kimi Coding 专用协议）发送 thinking 参数。",
                             },
                           ),
                           renderCodexField(

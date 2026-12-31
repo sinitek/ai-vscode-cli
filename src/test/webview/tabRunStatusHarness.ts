@@ -48,7 +48,7 @@ export function createRunStatusHarness() {
       "flushPendingPromptQueue", "syncConversationControlsForActiveTab",
       "updateAppHeight", "scheduleAppHeightUpdate", "renderConversationTabs", "updateRunPromptButton",
       "syncRunPromptOverlay", "pruneRenderedConversationViews", "syncActiveMessagesFromRuntime", "resetTaskListState",
-      "setMessagesForTab", "postTabDiagnostic", "appendAssistantDelta", "appendRunRawStream",
+      "setMessagesForTab", "postTabDiagnostic", "appendAssistantDelta", "appendRunRawStream", "renderMessages",
       "syncResetSessionAvailability", "syncLongTermMemoryWorkspaceControl", "syncCodeGraphWorkspaceControl",
       "syncInteractiveOptions", "stopRunWaitTimer", "closeRunPromptOverlay", "closeRunStreamOverlay",
       "updateRunWaitTime", "updateRunStreamButton",
@@ -142,6 +142,18 @@ export function createRunStatusHarness() {
       }
     },
     pendingTimerCount: () => timers.size,
+    setPromptSubmission: (tabId: string, requestId: string) => {
+      context.promptTabId = tabId;
+      context.promptRequestId = requestId;
+      vm.runInContext(`getConversationRuntimeState(promptTabId).promptSubmission = {
+        requestId: promptRequestId, started: true, pausing: false,
+      }`, context);
+    },
+    hasPromptSubmission: (tabId: string) => {
+      context.promptTabId = tabId;
+      return vm.runInContext("Boolean(getConversationRuntimeState(promptTabId, { create: false })?.promptSubmission)", context) as boolean;
+    },
+    renderedTraceCount: () => renderedTraces.length,
     setTabSummary: (tabId: string, summary: Record<string, unknown>) => tabSummaries.set(tabId, { id: tabId, ...summary }),
     isTabBusy: (tabId: string) => {
       context.inspectTabId = tabId;

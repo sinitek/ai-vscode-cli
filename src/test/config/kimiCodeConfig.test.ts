@@ -4,6 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import test = require("node:test");
 import {
+  KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE,
   KIMI_CODE_DEFAULT_MODEL,
   KIMI_CODE_EFFORTS,
   applyKimiCodeVisualPatch,
@@ -108,6 +109,37 @@ test("parses declared models, labels, default model, thinking effort and permiss
   assert.equal(parsed.permissionMode, "auto");
 });
 
+test("parseKimiCodeConfigModels exposes per-model support_efforts and default thinking effort", () => {
+  const text = [
+    'default_model = "a"',
+    '[models.a]',
+    'model = "a-model"',
+    'support_efforts = ["low", "high"]',
+    'default_effort = "low"',
+    '[models.b]',
+    'model = "b-model"',
+    'support_efforts = ["low", "medium", "xhigh"]',
+    'default_effort = "max"',
+    '[models.c]',
+    'model = "c-model"',
+    'support_efforts = []',
+    '[models.d]',
+    'model = "d-model"',
+  ].join("\n");
+  const parsed = parseKimiCodeConfigModels(text);
+  assert.equal(parsed.error, null);
+  assert.deepEqual(parsed.thinkingOptionsByModel, {
+    a: ["low", "high"],
+    b: ["low", "medium", "xhigh"],
+    c: [],
+    d: [],
+  });
+  assert.deepEqual(parsed.defaultThinkingByModel, {
+    a: "low",
+    b: "medium",
+  }, "default_effort 优先，否则取 support_efforts 中位档，空列表不生成默认值");
+});
+
 test("falls back to the first declared model when default_model is missing or unknown", () => {
   const missing = parseKimiCodeConfigModels(`[models."a/one"]\nmodel = "one"\n`);
   assert.equal(missing.error, null);
@@ -191,6 +223,40 @@ test("commitKimiCodeText fills missing thinking declarations without replacing e
   assert.deepEqual(models.three.support_efforts, [], "显式空数组是用户保留的限制，不自动放开");
   assert.match(committed.content, /capabilities = \[\s*"thinking"\s*\]/);
   assert.match(committed.content, /capabilities = \[\s*\]/, "显式空能力列表保持不变");
+});
+
+test("commitKimiCodeText fills missing or blank max_context_size with default and preserves explicit values", () => {
+  const input = `default_model = "one"\n\n[models.one]\nmodel = "kimi-k3.2-flash"\n\n[models.two]\nmodel = "two"\nmax_context_size = 500000\n\n[models.three]\nmodel = "three"\nmax_context_size = ""\n`;
+  const committed = commitKimiCodeText("", input);
+  assert.equal(committed.ok, true);
+  if (!committed.ok) return;
+  const models = committed.document.models as Record<string, Record<string, unknown>>;
+  assert.equal(models.one.max_context_size, KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE);
+  assert.equal(models.two.max_context_size, 500000, "显式正数窗口保持不变");
+  assert.equal(models.three.max_context_size, KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE, "空字符串按空值补默认窗口");
+  assert.match(committed.content, /max_context_size = 262144/);
+
+  const recommitted = commitKimiCodeText(committed.content, committed.content);
+  assert.equal(recommitted.ok, true);
+  if (recommitted.ok) assert.equal(recommitted.content, committed.content, "重复保存幂等");
+
+  const nonNumeric = commitKimiCodeText("", `[models.one]\nmodel = "one"\nmax_context_size = "abc"\n`);
+  assert.equal(nonNumeric.ok, false, "非空非法字符串仍拒绝");
+
+  const negative = commitKimiCodeText("", `[models.one]\nmodel = "one"\nmax_context_size = -1\n`);
+  assert.equal(negative.ok, false, "负数仍拒绝");
+});
+
+test("changeKimiCodeConfigModelList fills default max_context_size when template lacks it", () => {
+  const added = changeKimiCodeConfigModelList("", { type: "add", model: "kimi-k3.2-flash" });
+  assert.equal(added.ok, true);
+  if (!added.ok) return;
+  const parsed = parseGrokToml(added.content);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  const models = parsed.value.models as Record<string, Record<string, unknown>>;
+  assert.equal(models["kimi-k3.2-flash"].max_context_size, KIMI_CODE_DEFAULT_MAX_CONTEXT_SIZE);
+  assert.deepEqual(models["kimi-k3.2-flash"].capabilities, ["thinking"]);
 });
 
 test("visual patch rewrites only the targeted fields and keeps unknown keys", () => {
@@ -473,4 +539,37 @@ test("Kimi invalid TOML and unsupported values preserve the last valid text", ()
     }
     assert.ok(parseKimiCodeConfigModels(source).error);
   }
+});
+
+test("Kimi model-level type is rejected with provider protocol guidance while provider type kimi stays valid", () => {
+  const withModelType = `default_model = "kimi-k3.2-flash"
+
+[providers.subcoco]
+type = "kimi"
+base_url = "https://gateway.example.invalid/v1"
+api_key = "sk-placeholder-key"
+
+[models."kimi-k3.2-flash"]
+provider = "subcoco"
+type = "openai"
+model = "kimi-k3.2-flash"
+capabilities = ["thinking"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+`;
+  const committed = commitKimiCodeText("", withModelType);
+  assert.equal(committed.ok, false);
+  if (committed.ok) return;
+  assert.match(committed.error, /models\.kimi-k3\.2-flash\.type 不是 Kimi Code 模型字段/);
+  assert.match(committed.error, /providers\.<名称>\.type/);
+  assert.doesNotMatch(committed.error, /placeholder-key/);
+
+  const fixed = withModelType
+    .replace('type = "kimi"', 'type = "openai"')
+    .replace('provider = "subcoco"\ntype = "openai"\n', 'provider = "subcoco"\n');
+  const fixedCommit = commitKimiCodeText("", fixed);
+  assert.equal(fixedCommit.ok, true, "删除模型表 type 并把供应商 type 改为 openai 后应可保存");
+
+  const kimiProviderOnly = withModelType
+    .replace('type = "openai"\nmodel = "kimi-k3.2-flash"', 'model = "kimi-k3.2-flash"');
+  assert.equal(commitKimiCodeText("", kimiProviderOnly).ok, true, "供应商自身的 type = kimi 仍然允许（如官方 Coding 端点）");
 });

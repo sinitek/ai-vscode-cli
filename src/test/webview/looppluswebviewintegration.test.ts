@@ -92,6 +92,11 @@ type BrowserApi = {
   saveQueuedPromptEdit(): void;
   flushPendingPromptQueue(tabId?: string): boolean;
   dispatchPrompt(payload: Record<string, unknown>): boolean;
+  resolveDispatchInteractiveMode(
+    explicitInteractiveMode: string | undefined,
+    targetTab: TabSummary | null,
+    isBackgroundDispatch: boolean,
+  ): string | undefined;
   queuePromptForLater(payload: Record<string, unknown>): void;
   resolveAutoInteractiveModeForTab(tab: TabSummary | null): string;
 };
@@ -530,6 +535,7 @@ function browserScript(): string {
     "  flushPendingPromptQueue: flushPendingPromptQueue,",
     "  dispatchPrompt: dispatchPrompt,",
     "  queuePromptForLater: queuePromptForLater,",
+    "  resolveDispatchInteractiveMode: resolveDispatchInteractiveMode,",
     "  resolveAutoInteractiveModeForTab: resolveAutoInteractiveModeForTab",
     "};",
   ].join("\n");
@@ -948,6 +954,17 @@ test("keeps Loop+ busy-send payload while classic Loop and Vibe stay unchanged",
   assert.equal(Object.prototype.hasOwnProperty.call(vibe, "loopMainThinkingMode"), false);
   assert.equal(Object.prototype.hasOwnProperty.call(vibe, "loopExecutionMode"), false);
 
+});
+
+test("resolves a background dispatch mode from its target tab", () => {
+  const browser = loadBrowser("vibe-tab");
+  const { api, state } = browser;
+  const tab = (id: string) => state.conversationTabs.tabs.find((item) => item.id === id) || null;
+
+  assert.equal(api.resolveDispatchInteractiveMode(undefined, tab("classic-main"), true), "loop");
+  assert.equal(api.resolveDispatchInteractiveMode(undefined, tab("plus-main"), true), "loop_plus");
+  assert.equal(api.resolveDispatchInteractiveMode(undefined, tab("vibe-tab"), true), "coding");
+  assert.equal(api.resolveDispatchInteractiveMode("plan", tab("plus-main"), true), "plan");
 });
 
 test("暂停的主 Tab 可发送继续，活动子 Tab 仍锁定关闭，主调用运行时显示中文提示", () => {

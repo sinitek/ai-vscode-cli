@@ -5,6 +5,7 @@ import { VIEW_CONTENT_SCRIPT_ACCEPTANCE_PLAN } from "./viewContentScript/accepta
 import { getWebviewStrings } from "./viewContentStrings";
 import { LOOP_MODEL_SWITCH_SCRIPT, renderLoopModelSwitchFields } from "./loopModelSwitchDialog";
 import { LOOP_GROUP_CHAT_DISPATCH_LIMIT_SCRIPT } from "./loopGroupChatDispatchLimitControl";
+import { projectLoopPeerCommunication } from "./loopPeerCommunicationView";
 import { renderModalActions, renderPanelDialog } from "./modalComponents";
 import { ACCEPTANCE_REVIEW_TABLE_STYLES, LOOP_GROUP_CHAT_PANEL_STYLES } from "./loopGroupChatPanelStyles";
 import { selectLoopGroupChatBubbles, type LoopGroupChatBubbleWindow } from "./loopGroupChatBubbleRetention";
@@ -475,13 +476,14 @@ export function buildLoopGroupChatPanelContentPatch(
   const strings = getStrings();
   const transcript = state.parsedHistory?.source === state.chatMarkdown ? state.parsedHistory : parseLoopGroupChatTranscript(state.chatMarkdown);
   const roster = collectRosterParticipants(state.rounds);
+  const peers = projectLoopPeerCommunication(state, roster);
   const acceptanceAnchors = buildLoopGroupChatAcceptanceAnchors(
     transcript.segments,
     roster.filter((participant) => participant.role === "subtask"),
     !state.error && state.loopPlus?.ok ? state.loopPlus.seenAttempts : undefined,
   );
   let olderMessages = 0;
-  const timelineHtml = renderTimeline(state, transcript.segments, strings, bubbleWindow, acceptanceAnchors,
+  const timelineHtml = renderTimeline(state, transcript.segments, peers, strings, bubbleWindow, acceptanceAnchors,
     deferOlder ? (bubbles) => { olderMessages = bubbles.length; deferOlder(bubbles); } : undefined);
   return {
     type: "loopGroupChatChat:contentPatch",
@@ -497,7 +499,7 @@ export function buildLoopGroupChatPanelContentPatch(
     actionsHtml: renderPanelActions(state, strings),
     continueAction: { html: renderContinueAction(state, strings), canContinue: state.task.canContinue },
     taskPanelHtml: renderTaskPanel(state, strings, roster),
-    rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId),
+    rosterPanelHtml: renderRosterPanel(state, strings, roster, acceptanceAnchors.byParticipantId, peers),
     timelineHtml,
     completionReportHtml: renderCompletionReport(state, strings),
     supplementHistoryHtml: renderSupplementHistory(state, transcript.segments),
@@ -691,7 +693,9 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      const renderedSlotHtml = new WeakMap();
 	      const deferredChatCopySlots = new Map();
 	      document.addEventListener("selectionchange", () => {
-	        for (const [slot, html] of [...deferredChatCopySlots]) replaceHtml(slot, html);
+	        for (const [slot, html] of [...deferredChatCopySlots]) {
+	          replaceHtml(slot, html);
+	        }
             requestOlderMessages();
 	      });
 	      document.querySelectorAll("#progressControlsSlot, #taskActionsSlot, #continueActionSlot, #taskPanelSlot, #rosterPanelSlot, #timelineSlot, #completionReportContent").forEach((slot) => {
@@ -795,7 +799,7 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
 	      }
 
 	      function handleSidebarKeydown(event) {
-	        if (event.key === "Escape" && sidebarOpen && !event.defaultPrevented && !document.querySelector(".dialog-backdrop.visible")) {
+	        if (event.key === "Escape" && sidebarOpen && !event.defaultPrevented && !document.querySelector(".dialog-backdrop.visible, dialog[open]")) {
 	          event.preventDefault();
 	          setSidebarOpen(false, true);
 	        }
@@ -1752,6 +1756,14 @@ ${neutralizeInlineScriptEndTags(CHAT_COPY_SCRIPT)}
           // Chromium's ongoing pointer drag, even if it is reinserted later.
           const roster = current.parentElement;
           const nextRoster = next.parentElement;
+          const nextProgress = new Map(Array.from(nextRoster.querySelectorAll("[data-member-business-progress]"),
+            element => [element.dataset.memberBusinessProgress, element]));
+          for (const element of roster.querySelectorAll("[data-member-business-progress]")) {
+            const incoming = nextProgress.get(element.dataset.memberBusinessProgress);
+            if (!incoming || element.isEqualNode(incoming)) continue;
+            element.hidden = incoming.hidden;
+            element.innerHTML = incoming.innerHTML;
+          }
           const siblings = element => [...element.children].filter(child => child !== current && child !== next);
           const oldRows = siblings(roster);
           const newRows = siblings(nextRoster);
@@ -2791,6 +2803,7 @@ function renderRosterPanel(
   strings: LoopGroupChatPanelStrings,
   roster: readonly LoopGroupChatPanelParticipant[],
   acceptanceAnchors: ReadonlyMap<string, string>,
+  { progressByMember }: ReturnType<typeof projectLoopPeerCommunication>,
 ): string {
   if (state.rounds.length === 0) {
     return "";
@@ -2822,6 +2835,12 @@ function renderRosterPanel(
     const resumeButton = participant.resumeTarget
       ? `<button class="member-resume-button" type="button" data-action="resumeInterruptedSubtask" data-task-id="${escapeAttribute(state.task.id)}" data-subtask-id="${escapeAttribute(participant.subtaskId ?? participant.id)}" data-round="${participant.resumeTarget.round}"${participant.resumeTarget.attemptId ? ` data-attempt-id="${escapeAttribute(participant.resumeTarget.attemptId)}"` : ""} data-session-token="${escapeAttribute(participant.resumeTarget.sessionToken)}" data-resume-title="续跑此子任务" data-resume-aria-label="${escapeAttribute(participant.title)}：续跑此子任务" title="续跑此子任务" aria-label="${escapeAttribute(participant.title)}：续跑此子任务">↻</button>`
       : "";
+    const memberId = participant.subtaskId ?? participant.id;
+    const progress = participant.role === "subtask" ? progressByMember.get(memberId) : undefined;
+    const progressLabel = opensConversation || participant.status === "reporting" ? "业务进度" : "末次业务进度";
+    const progressHtml = participant.role === "subtask"
+      ? `<div class="member-business-progress" data-member-business-progress="${escapeAttribute(memberId)}"${progress ? "" : " hidden"}>${progress ? `${progressLabel}：<span>${escapeHtml(progress.text)}</span>` : ""}</div>`
+      : "";
     const row = `<div class="roster-member-row">${openTag}
     <span class="avatar">${escapeHtml(getAvatarLabel(participant.title, participant.id))}</span>
     <div>
@@ -2831,7 +2850,7 @@ function renderRosterPanel(
         : `${renderParticipantStatus(state, participant, strings)}${dependencyStatus}`}</div>
       ${renderMemberLastStarted(memberLastStartedAt(participant), strings)}
     </div>
-  ${opensMainConversation || opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}</div>`;
+  ${opensMainConversation || opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}${progressHtml}</div>`;
     if (participant.role !== "subtask") mainRows.push(row);
     else if (participantStatusPresentation(participant.status)?.rosterGroup === "finished") finishedRows.push(row);
     else activeRows.push(row);
@@ -2890,6 +2909,7 @@ function renderMemberLastStarted(
 function renderTimeline(
   state: LoopGroupChatPanelState,
   segments: LoopGroupChatSegment[],
+  peers: ReturnType<typeof projectLoopPeerCommunication>,
   strings: LoopGroupChatPanelStrings,
   bubbleWindow?: LoopGroupChatBubbleWindow,
   acceptanceAnchors: LoopGroupChatAcceptanceAnchors = {
@@ -2941,7 +2961,7 @@ function renderTimeline(
   }
   if (!state.chatMarkdown.trim() || segments.length === 0) {
     const retained = selectLoopGroupChatBubbles(
-      [...bubbles, ...thinkingBubbles],
+      [...bubbles, ...renderPeerCommunicationBubbles(peers), ...thinkingBubbles],
       state.messageLimit,
       bubbleWindow,
       (bubble) => bubble.preserve === true,
@@ -2972,10 +2992,36 @@ function renderTimeline(
         || acceptanceAnchors.bySegmentIndex.has(index)
         || (acceptanceAnchors.bySegmentEntryIndex.get(index)?.size ?? 0) > 0,
     }];
-  }), thinkingBubbles);
+  }), renderPeerCommunicationBubbles(peers), thinkingBubbles);
   const retained = selectLoopGroupChatBubbles(timelineBubbles, state.messageLimit, bubbleWindow, (bubble) => bubble.preserve === true);
   if (deferOlder && retained.length > GROUP_CHAT_HISTORY_BATCH) deferOlder(retained.splice(0, retained.length - GROUP_CHAT_HISTORY_BATCH));
   return `<div class="timeline">${retained.map((bubble) => bubble.render()).join("")}</div>`;
+}
+
+function renderPeerCommunicationBubbles(
+  view: ReturnType<typeof projectLoopPeerCommunication>,
+): TimelineBubble[] {
+  if (!view.available) return [];
+  return Array.from(view.messagesById.values())
+    .sort((left, right) => left.createdAt - right.createdAt)
+    .map((message) => ({ render: () => {
+      const sender = view.members.get(message.fromSubtaskId);
+      const senderTitle = sender?.title ?? message.fromSubtaskId;
+      const recipientTitles = [...new Set(message.toSubtaskIds)]
+        .map((id) => `@${view.members.get(id)?.title ?? id}`)
+        .join("、");
+      const timestamp = new Date(message.createdAt).toISOString();
+      return `<article class="message subtask-turn with-avatar peer-message" data-peer-message-id="${escapeAttribute(message.id)}">
+        <span class="avatar">${escapeHtml(getAvatarLabel(senderTitle, message.fromSubtaskId))}</span>
+        <section class="bubble">
+          <header class="bubble-header">
+            <span class="speaker">${escapeHtml(senderTitle)}</span>
+            <time class="tag" datetime="${escapeAttribute(timestamp)}">${escapeHtml(formatBubbleTimestamp(timestamp))}</time>
+          </header>
+          <div class="message-text"><div class="peer-message-recipients">${escapeHtml(recipientTitles)}</div>${escapeHtml(message.text)}</div>
+        </section>
+      </article>`;
+    } }));
 }
 
 function collectCompletedSubtaskReports(

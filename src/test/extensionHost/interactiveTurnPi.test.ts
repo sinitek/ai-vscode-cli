@@ -4,6 +4,59 @@ import { test } from "node:test";
 import { createPiInteractiveTurnStrategy } from "../../extensionHost/interactiveTurnPi";
 import type { InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
 
+for (const ready of [true, false]) {
+  test(`Pi 成员工具${ready ? "已确认" : "不可用"}时沿用原生会话，回合结算前撤销通道`, async context => {
+    const nativeSessionId = "pi-native";
+    const sessionPath = resolve("pi-native.jsonl");
+    const state = { sessionId: nativeSessionId, sessionFile: sessionPath, thinkingLevel: "off" };
+    const steps: string[] = [];
+    const peer = { connect: context.mock.fn() };
+    const runner = {
+      status: { kind: "new" },
+      start: async () => state,
+      getState: async () => state,
+      getAvailableModels: async () => [],
+      getContextUsage: async () => null,
+      setAutoCompaction: async () => undefined,
+      onEvent: () => () => undefined,
+      beginLoopPeerTurn: (sessionId: string, isCurrent: () => boolean) => {
+        assert.equal(sessionId, nativeSessionId);
+        assert.equal(isCurrent(), true);
+        return ready;
+      },
+      endLoopPeerTurn: () => { steps.push("撤销"); },
+      prompt: async (text: string) => {
+        steps.push("执行");
+        assert.equal(text, ready ? "原始任务" : "原始任务\n\n当前回合无法使用成员通信和静默业务进度。");
+        return { disposition: "started" };
+      },
+    };
+    const port = {
+      cli: "pi", tabId: "pi-tab", runId: "peer-run", attemptPrompt: "原始任务",
+      loopPeerPi: peer, piProfile: { globalRulesFingerprint: "rules" }, piSession: { sessionPath },
+      uiSessionId: nativeSessionId, args: ["--tools", "read"], configFingerprint: "profile",
+      interactiveRunnerManager: {
+        waitForPendingDisposal: async () => undefined,
+        getOrCreatePiRunner: (options: Record<string, unknown>) => {
+          assert.equal(options.sessionPath, sessionPath);
+          assert.deepEqual(options.args, ["--tools", "read"]);
+          assert.equal(options.loopPeerPi, peer);
+          assert.notEqual(options.configFingerprint, JSON.stringify(["profile", "rules"]));
+          return runner;
+        },
+        hasPiRunner: () => true, setRunner: () => undefined,
+      },
+      interactiveRunsByTabId: new Map([["pi-tab", { runId: "peer-run" }]]),
+      getConversationTabById: () => ({ cli: "pi", sessionId: nativeSessionId }),
+      isCurrentRunActive: () => true, setStopCurrentTurn: () => undefined, syncInteractiveRunEntry: () => undefined,
+      upsertInteractiveMapping: () => undefined, sendPanelMessage: () => undefined,
+      settleInteractiveAttempt: async () => { steps.push("结算"); return "return"; },
+    } as unknown as InteractiveTurnAttemptPort;
+    assert.equal(await createPiInteractiveTurnStrategy().runAttempt(port), "return");
+    assert.deepEqual(steps, ["执行", "撤销", "结算"]);
+  });
+}
+
 for (const drift of ["native file", "host mapping"] as const) {
   test(`Pi Vibe continuation refuses a changed ${drift} before submitting the tool receipt`, async (context) => {
     const original = resolve("original.jsonl");

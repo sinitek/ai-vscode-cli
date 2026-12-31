@@ -130,13 +130,16 @@ export type LoopSubtaskTerminalUpdate = {
   alreadyCommitted: boolean;
 };
 
+export type LoopSubtaskActivityUpdate = "release" | "preserve" | "reserve";
+
 /** Settles one classic attempt against the latest parent snapshot without reviving or overwriting a reused ID. */
 export function buildLoopSubtaskTerminalUpdate(
   task: LoopTaskRecord,
   subtaskId: string,
   attemptId: string | undefined,
   status: LoopSubtaskRecord["status"],
-  update: Partial<Pick<LoopSubtaskRecord, "summary" | "executionFailure" | "progressCredited" | "progressReportedAt" | "updatedAt">>,
+  update: Partial<Omit<LoopSubtaskRecord, "id" | "status">>,
+  activityUpdate?: LoopSubtaskActivityUpdate,
 ): LoopSubtaskTerminalUpdate {
   const member = task.subTasks.find((item) => item.id === subtaskId);
   const isCurrentAttempt = !attemptId || member?.classicAttemptId === attemptId;
@@ -150,9 +153,13 @@ export function buildLoopSubtaskTerminalUpdate(
   const subTasks = alreadyCommitted ? task.subTasks : task.subTasks.map((item) => item.id === subtaskId
     ? { ...item, ...update, status }
     : item);
-  const activeSubtaskIds = status === "completed"
-    ? getActiveLoopSubtaskIds(task).filter((id) => id !== subtaskId)
-    : getActiveLoopSubtaskIds(task);
+  const currentActiveSubtaskIds = getActiveLoopSubtaskIds(task);
+  const activity = activityUpdate ?? (status === "completed" || status === "skipped" ? "release" : "preserve");
+  const activeSubtaskIds = activity === "release"
+    ? currentActiveSubtaskIds.filter((id) => id !== subtaskId)
+    : activity === "reserve" && !currentActiveSubtaskIds.includes(subtaskId)
+      ? [...currentActiveSubtaskIds, subtaskId]
+      : currentActiveSubtaskIds;
   return { status: "committed", subTasks, activeSubtaskIds,
     activeSubtaskId: activeSubtaskIds[0] ?? null, alreadyCommitted };
 }

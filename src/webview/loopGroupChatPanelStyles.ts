@@ -646,6 +646,13 @@ ${getResponsiveMarkdownTableStyles(".ask-chat-bubble.markdown-body")}
         flex: 1;
         border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, var(--vscode-descriptionForeground)));
       }
+      .member-business-progress {
+        margin: 2px 4px 0 40px;
+        color: var(--vscode-descriptionForeground);
+        font-size: 12px;
+        overflow-wrap: anywhere;
+      }
+      .member-business-progress span { color: var(--vscode-foreground); }
       .member {
         display: grid;
         grid-template-columns: 28px minmax(0, 1fr);
@@ -965,6 +972,10 @@ ${getResponsiveMarkdownTableStyles(".ask-chat-bubble.markdown-body")}
 	        word-break: break-word;
 	        overflow-wrap: anywhere;
 	        font-family: var(--vscode-font-family);
+	      }
+	      .peer-message-recipients {
+	        margin-bottom: 4px;
+	        color: var(--vscode-descriptionForeground);
 	      }
 	      .decision-json-summary {
 	        display: flex;

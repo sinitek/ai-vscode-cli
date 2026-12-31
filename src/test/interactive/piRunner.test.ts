@@ -34,6 +34,7 @@ class FakePi extends EventEmitter {
   failCompactEvent = false;
   promptDisposition = "started";
   promptResponseWithoutData = false;
+  appendResponseWithoutData = false;
   failMethod: string | undefined;
   autoSettle = true;
   omitAgentSettled = false;
@@ -92,6 +93,10 @@ class FakePi extends EventEmitter {
     if (request.type === "abort") {
       if (this.holdAbort) return;
       this.settle();
+    }
+    if (this.appendResponseWithoutData && (request.type === "steer" || request.type === "follow_up")) {
+      this.write({ id: request.id, type: "response", command: request.type, success: true });
+      return;
     }
     const data = request.type === "steer" || request.type === "follow_up" ? { disposition: "queued" }
       : request.type === "get_state" ? this.state
@@ -597,6 +602,25 @@ test("Pi steer and follow-up work during a running prompt, abort settles, then c
     assert.equal(child.requests.some((request) => request.type === "compact" && request.customInstructions === "keep decisions"), true);
     assert.equal((await runner.getSessionStats()).contextUsage, null);
     assert.deepEqual(runner.status, { kind: "ready" });
+  } finally { await runner.dispose(); }
+});
+
+test("Pi accepts native steer and follow_up acknowledgments without inventing a disposition or settling the turn", async () => {
+  const { child, runner } = setup(candidate => {
+    candidate.holdPrompt = true;
+    candidate.appendResponseWithoutData = true;
+  });
+  try {
+    await runner.start();
+    const prompt = runner.prompt("当前任务");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(await runner.steer("查收提醒"), "accepted");
+    assert.equal(await runner.followUp("普通补充"), "accepted");
+    assert.equal((await runner.getState()).isStreaming, true);
+    child.failMethod = "steer";
+    await assert.rejects(runner.steer("拒绝的提醒"), /provider setup rejected/);
+    child.settle();
+    await prompt;
   } finally { await runner.dispose(); }
 });
 

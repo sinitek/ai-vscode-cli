@@ -445,6 +445,16 @@ test("generated Vibe Webview compares ordinary controls with serialized Vibe too
       (await readSelect("currentCli")).options.map(({ value, label }) => [value, label]));
     assert.ok(directory.every(({ active, enabled, installed, availability }) =>
       active && enabled && installed && availability === "pending_verification"));
+    async function checkKimiPanelThinking(values: string[], selected: string, disabled: boolean) {
+      const actual = await readSelect("thinkingMode");
+      assert.deepEqual(actual.options.map((option: { value: string }) => option.value), values);
+      if (values.length === 1 && values[0] === "") {
+        assert.equal(await page.locator("#thinkingMode option").textContent(), "跟随模型配置");
+      }
+      assert.equal(actual.value, selected);
+      assert.equal(actual.disabled, disabled);
+    }
+
     async function compareControl(label: string, id: string, query: VibeDelegationSelection) {
       const { options, selected, disabled } = await readSelect(id);
       // The empty model entry represents inheritance or a placeholder. It is not a model ID.
@@ -465,9 +475,14 @@ test("generated Vibe Webview compares ordinary controls with serialized Vibe too
       if (cli === "kimi-code" || cli === "zcode" || cli === "pi") {
         assert.equal(pending.thinkingMode.status, "unknown", cli);
         assert.equal(pending.availability, "pending_verification", cli);
-        assert.equal((await readSelect(effortId)).disabled, true,
-          cli + " " + JSON.stringify(await readSelect(effortId)));
-        await compareControl(cli + " pending thinking", effortId, pending.thinkingMode);
+        if (cli === "kimi-code") {
+          // 对话面板在未建立 ACP 会话前直接展示档案 support_efforts；Vibe 工具侧仍要求原生会话核验。
+          await checkKimiPanelThinking(["low", "medium", "high", "xhigh", "max"], "high", false);
+        } else {
+          assert.equal((await readSelect(effortId)).disabled, true,
+            cli + " " + JSON.stringify(await readSelect(effortId)));
+          await compareControl(cli + " pending thinking", effortId, pending.thinkingMode);
+        }
         assert.equal(pending.thinkingMode.selected, null, cli);
         assert.ok(pending.thinkingMode.options.every(({ enabled }) => !enabled), cli);
         const denied = await fixture.service.validateRun({ cli, revision: pending.revision, thinkingMode: "high" });
@@ -527,7 +542,11 @@ test("generated Vibe Webview compares ordinary controls with serialized Vibe too
       } else {
         await compareControl(cli + " model", cli === "opencode" ? "openCodePrimaryModelSelect" : "modelSelect", result.model);
       }
-      await compareControl(cli + " thinking", effortId, result.thinkingMode);
+      if (cli === "kimi-code") {
+        await checkKimiPanelThinking([""], "", true);
+      } else {
+        await compareControl(cli + " thinking", effortId, result.thinkingMode);
+      }
       if (cli === "codex") {
         assert.equal(result.thinkingMode.selected, "low");
         assert.ok(result.thinkingMode.options.some(({ value, enabled }) => value === "ultra" && enabled));
@@ -711,7 +730,12 @@ test("generated Vibe Webview compares ordinary controls with serialized Vibe too
           cli === "codex" ? models[0] : undefined), cli === "codex" || cli === "kimi-code" ? ["__manage__"] : []);
         if (cli === "dsh") advertised = ["high", "low"];
       }
-      await checkSelection("thinkingMode", projectVibeThinkingSelection(cli, thinking, advertised));
+      if (cli === "kimi-code") {
+        // show() 的 modelState 未带 support_efforts，面板显示跟随模型配置占位。
+        await checkKimiPanelThinking([""], "", true);
+      } else {
+        await checkSelection("thinkingMode", projectVibeThinkingSelection(cli, thinking, advertised));
+      }
     }
 
     await show("codex", "");
@@ -738,7 +762,7 @@ test("generated Vibe Webview compares ordinary controls with serialized Vibe too
     assert.equal((await readSelect("thinkingMode")).disabled, true);
     await show("kimi-code");
     await deliver({ type: "kimiThinkingOptions", tabId: "kimi-code", options: ["off"], currentValue: "off" });
-    await checkSelection("thinkingMode", projectVibeThinkingSelection("kimi-code", "high", ["off"]));
+    await checkKimiPanelThinking([""], "", true);
     assert.equal((await readSelect("thinkingMode")).disabled, true);
     assert.deepEqual(errors, []);
   } finally {

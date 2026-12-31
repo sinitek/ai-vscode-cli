@@ -9,6 +9,7 @@ import { PassThrough } from "stream";
 import { installVscodeMock } from "../vscodeMock";
 import { blockRealProcessSignals, fakeCodexSpawn } from "./codexProcessFixture";
 import { readCodexRuntimeConfigReadback } from "../../config/codexRuntimeConfigIdentity";
+import { LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL } from "../../loopPeerCommunication";
 
 installVscodeMock();
 test.beforeEach(blockRealProcessSignals);
@@ -61,7 +62,10 @@ function loadCodexRunner(): typeof import("../../interactive/codexRunner") {
   return require("../../interactive/codexRunner") as typeof import("../../interactive/codexRunner");
 }
 
-function attachPersistentServer(child: FakeChild, methods: string[], resume?: (threadId: string) => object | undefined): void {
+function attachPersistentServer(
+  child: FakeChild, methods: string[], resume?: (threadId: string) => object | undefined,
+  intercept?: (method: string, params: Record<string, unknown>) => Record<string, unknown> | null | undefined,
+): void {
   let input = "";
   let threadSeq = 0;
   let turnSeq = 0;
@@ -81,6 +85,12 @@ function attachPersistentServer(child: FakeChild, methods: string[], resume?: (t
       const method = String(message.method || "");
       if (method) {
         methods.push(method);
+      }
+      const interceptReply = intercept?.(method, message.params ?? {});
+      if (interceptReply === null) continue;
+      if (interceptReply) {
+        send({ jsonrpc: "2.0", id: message.id, ...interceptReply });
+        continue;
       }
       if (method === "initialize") {
         send({ jsonrpc: "2.0", id: message.id, result: {} });
@@ -213,6 +223,75 @@ for (const response of ["exact", "missing", "mismatch", "cancelled", "provider-d
       }
       assert.equal(runner.getThreadId(), "original-thread");
       assert.equal(methods.includes("thread/start"), false);
+    } finally {
+      runner.dispose();
+    }
+  });
+}
+
+for (const status of ["registered", "not-discovered", "unsupported", "stopped"] as const) {
+  test(`Codex only advertises a verified peer tool on a resumed thread (${status})`, async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "sinitek-codex-peer-thread-"));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const fakeHeader = "Bearer fixture-peer-token";
+    const methods: string[] = [];
+    const available: boolean[] = [];
+    let prompt = "";
+    const key = `mcp_servers.${LOOP_PEER_MCP_NAME}`;
+    t.mock.method(crossSpawn, "spawn", fakeCodexSpawn((_command, args, options) => {
+      assert.equal(JSON.stringify([args, options]).includes(fakeHeader), false);
+      const child = createFakeChild(62710);
+      attachPersistentServer(child, methods, undefined, (method, params) => {
+        if (method === "thread/resume") {
+          assert.equal(params.threadId, "legacy-thread");
+          assert.equal(params.sandbox, "workspace-write");
+          assert.deepEqual((params.config as Record<string, unknown>)[key], { http_headers: { Authorization: fakeHeader } });
+        }
+        if (method === "mcpServerStatus/list") {
+          assert.equal(params.threadId, "legacy-thread");
+          assert.equal(params.serverName, LOOP_PEER_MCP_NAME);
+          if (status === "stopped") {
+            queueMicrotask(() => runner.stopAndRebuild());
+            return null;
+          }
+          return status === "unsupported" ? { error: { code: -32601, message: "unsupported" } }
+            : { result: { data: [{ name: LOOP_PEER_MCP_NAME, tools: { [LOOP_PEER_MCP_TOOL]: {} } }] } };
+        }
+        if (method === "turn/start") {
+          prompt = (params.input as { text: string }[])[0].text;
+          assert.equal((params.sandboxPolicy as { networkAccess: boolean }).networkAccess, false);
+        }
+        return undefined;
+      });
+      return child;
+    }));
+    const { CodexInteractiveRunner } = loadCodexRunner();
+    const runner = new CodexInteractiveRunner({
+      command: process.execPath, args: [], thinkingMode: "medium", interactiveMode: "coding", threadId: "legacy-thread",
+      env: { ...process.env, CODEX_HOME: home, CODEX_HOME_DIR: home },
+      loopPeerMcp: {
+        configure: () => ({ [key]: { http_headers: { Authorization: fakeHeader } } }),
+        isDiscovered: () => status !== "not-discovered",
+        setAvailable: value => available.push(value),
+      },
+    });
+    try {
+      const turn = runner.runStreamed("original prompt", {
+        onAssistantDelta: () => {}, onTrace: () => {}, onTaskListUpdate: () => {}, onThreadId: () => {},
+        onEvent: event => assert.equal(JSON.stringify(event).includes(fakeHeader), false),
+      });
+      if (status === "stopped") {
+        await assert.rejects(turn, { name: "AbortError" });
+        assert.equal(methods.includes("turn/start"), false);
+        assert.deepEqual(available, [false]);
+        return;
+      }
+      await turn;
+      assert.deepEqual(methods.filter(method => method.startsWith("thread/")), ["thread/resume"]);
+      assert.deepEqual(available, [status === "registered", false]);
+      assert.equal(prompt.includes(`mcp__${LOOP_PEER_MCP_NAME}__${LOOP_PEER_MCP_TOOL}`), status === "registered");
+      assert.equal(prompt.includes("当前回合无法使用成员通信和静默业务进度"), status !== "registered");
+      assert.equal(prompt.includes(fakeHeader), false);
     } finally {
       runner.dispose();
     }

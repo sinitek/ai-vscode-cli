@@ -87,7 +87,7 @@ function createDeferred(): { promise: Promise<void>; resolve: () => void; reject
 
 function createInteractiveRuntimeHarness(options: {
   codexRunBehavior?: CodexRunBehavior;
-  codexSteerBehavior?: (prompt: string, images: string[], onAccepted?: () => void) => Promise<void>;
+  codexSteerBehavior?: (prompt: string, images: string[], onAccepted?: () => void, verifyBeforeSend?: () => void) => Promise<void>;
   claudeRunBehavior?: ClaudeRunBehavior;
   requireExplicitFinalAnswer?: boolean;
   autoCompactAfterRun?: boolean;
@@ -127,8 +127,8 @@ function createInteractiveRuntimeHarness(options: {
 
   const codexRunner = {
     getThreadId: () => codexThreadId,
-    steer: async (prompt: string, images: string[], onAccepted?: () => void) => {
-      if (options.codexSteerBehavior) await options.codexSteerBehavior(prompt, images, onAccepted);
+    steer: async (prompt: string, images: string[], onAccepted?: () => void, verifyBeforeSend?: () => void) => {
+      if (options.codexSteerBehavior) await options.codexSteerBehavior(prompt, images, onAccepted, verifyBeforeSend);
       else onAccepted?.();
     },
     runStreamed: async (prompt: string, handlers: CodexStreamHandlers): Promise<void> => {
@@ -406,6 +406,59 @@ test("Codex 追加拒绝不会保存用户气泡或中断原运行", async () =>
   assert.equal(h.panelMessages.some(event => (event.message as ChatMessage)?.id === "failed-append"), false);
   assert.equal(h.codexStopCalls, 0); finish.resolve(); await running;
   assert.equal(h.taskRecords[0].status, "end");
+});
+
+test("Codex 子任务查收提醒仅使用当前原生回合且不登记普通追加或用户消息", async () => {
+  const started = createDeferred();
+  const finish = createDeferred();
+  const waitingForSend = createDeferred();
+  const resumeSend = createDeferred();
+  const received: string[] = [];
+  let current = true;
+  let append: NonNullable<Parameters<NonNullable<PromptRunInput["onLoopPeerAppender"]>>[0]> | undefined;
+  const h = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      handlers.onTurnStarted?.("peer-turn");
+      started.resolve();
+      await finish.promise;
+      handlers.onAssistantDelta("[final_answer] 原任务完成", { codexFinalAnswer: true });
+    },
+    codexSteerBehavior: async (text, _, onAccepted, verifyBeforeSend) => {
+      assert.ok(verifyBeforeSend);
+      verifyBeforeSend();
+      if (text === "迟到提醒") {
+        waitingForSend.resolve();
+        await resumeSend.promise;
+        verifyBeforeSend();
+      }
+      received.push(text);
+      onAccepted?.();
+    },
+  });
+  const running = h.host.runPromptInteractive(createPromptInput({
+    taskRole: "subtask", loopTaskId: "parent", loopSubtaskId: "child", loopAttemptId: "attempt",
+    onLoopPeerAppender: port => { append = port; },
+  }), createTarget());
+  await started.promise;
+  const run = h.activeRunsByTabId.get("tab-1")!;
+  const oldAppender = append;
+  assert.ok(oldAppender);
+  assert.equal(run.appendPrompt, undefined);
+  assert.equal(run.appendPromptReady, false);
+  const originalUserMessages = run.messageTarget.filter(message => message.role === "user");
+  await oldAppender("查收提醒", () => current);
+  assert.deepEqual(run.messageTarget.filter(message => message.role === "user"), originalUserMessages);
+  const late = assert.rejects(oldAppender("迟到提醒", () => current), /执行已变化/);
+  await waitingForSend.promise;
+  current = false;
+  resumeSend.resolve();
+  await late;
+  finish.resolve();
+  await running;
+  assert.equal(append, undefined);
+  assert.deepEqual(received, ["查收提醒"]);
+  assert.equal(h.codexStopCalls, 0);
+  assert.equal(h.codexPrompts.length, 1);
 });
 
 test("追加确认到达时工作区已切换，不写入新工作区或误报可以重发", async () => {

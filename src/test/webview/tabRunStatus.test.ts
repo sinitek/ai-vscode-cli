@@ -161,6 +161,30 @@ test("normal bubbles and assistant deltas release the border only after ten seco
   }
 });
 
+test("shared message lifecycle ignores blank deltas and settles background trace without rendering it", () => {
+  const harness = createRunStatusHarness();
+  harness.run("active", "start");
+  harness.message("active");
+  harness.setPromptSubmission("active", "active-request");
+
+  harness.send({ type: "assistantDelta", tabId: "active", id: "blank", content: "  \n" });
+  assert.equal(harness.hasPromptSubmission("active"), true);
+  assert.equal(harness.tabState("active").errored, true);
+
+  harness.send({ type: "assistantDelta", tabId: "active", id: "reply", content: "正常回复" });
+  assert.equal(harness.hasPromptSubmission("active"), false);
+  assert.equal(harness.tabState("active").errored, true, "the existing error highlight remains during its timed hold");
+  harness.advance(10000);
+  assert.equal(harness.tabState("active").errored, false);
+
+  harness.run("background", "start");
+  harness.setPromptSubmission("background", "background-request");
+  const renderedTraceCount = harness.renderedTraceCount();
+  harness.send({ type: "traceSegment", tabId: "background", id: "background-trace", content: "工具输出" });
+  assert.equal(harness.hasPromptSubmission("background"), false);
+  assert.equal(harness.renderedTraceCount(), renderedTraceCount);
+});
+
 test("elapsed time, empty messages, raw output and run completion do not release an unrecovered border", () => {
   const harness = createRunStatusHarness();
   harness.run("active", "start");

@@ -110,6 +110,7 @@ support_efforts = ["low", "medium", "high", "xhigh", "max"]
 
 要点：
 
+- **`provider.type` 决定线上思考参数格式**：`openai` 走 OpenAI Chat Completions，发送顶层 `reasoning_effort`（K3 系列如 `kimi-k3.2-flash` 只认这个字段）；`kimi` 是 Kimi Coding 专用协议（如 `https://api.kimi.com/coding/v1`），发送 `thinking: { type, effort }` 对象，第三方 OpenAI 兼容网关常忽略其中的 `effort` 而回落默认档（表现为选了 `low` 实际跑 `high`）。模型表里**没有 `type` 字段**，保存校验会拒绝 `models.<别名>.type` 并提示改到 `providers.<名称>.type`。
 - **别名 ≠ 模型 ID**。`[models."kimi-k3.1-pro"]` 的表键是别名，`default_model` 和命令行 `-m/--model` 都传别名；`model` 才是发给供应商的真实模型 ID。插件把两者分成两个输入，不自动增删前缀。
 - **`base_url` 是本机转发地址**。`http://127.0.0.1:33391/v1` 是团队网关在本机的转发端口，不是公网地址，也不含凭据；网关地址不同就改成实际的 `base_url`。
 - **凭据必须有来源**。把 `<your-kimi-api-key>` 替换为真实 API Key，或将这一行改为 `api_key_env = "KIMI_CODE_API_KEY"` 并在 VS Code 进程环境中提供该变量。两种方式二选一；两者都没有时 CLI 直接报 `provider <名称> has no credential configured`。含明文 API Key 的 `config.toml` 由插件按 `0600` 权限保存。
@@ -117,7 +118,7 @@ support_efforts = ["low", "medium", "high", "xhigh", "max"]
 - 默认配置与范例只带运行所需的思考能力声明和五档支持列表，不生成 `[thinking]`、显示名、默认思考档或 `loop_control` 等可选字段。
 - 未在 `models` 里声明的模型不能被插件执行。
 
-可视化编辑器只覆盖常用字段：全局 `default_model`、`default_permission_mode`，所选模型的 `provider`/`model`/`max_context_size`，以及 provider 的 `type`/`base_url`/`api_key`/`api_key_env`。已有 `display_name` 仍用于模型下拉显示；思考设置、Loop、能力声明和其它未展示字段只能在 TOML 源码中维护。保存时仅为缺少字段的模型补充 `capabilities = ["thinking"]` 和五档 `support_efforts`；显式声明（包括空数组）按原值保留，不会因隐藏控件而被覆盖。空文本或非法 TOML 不会覆盖上一份有效内容。
+可视化编辑器只覆盖常用字段：全局 `default_model`、`default_permission_mode`，所选模型的 `provider`/`model`/`max_context_size`，以及 provider 的 `type`/`base_url`/`api_key`/`api_key_env`。已有 `display_name` 仍用于模型下拉显示；思考设置、Loop、能力声明和其它未展示字段只能在 TOML 源码中维护。保存时仅为缺少字段的模型补充 `capabilities = ["thinking"]` 和五档 `support_efforts`；显式声明（包括空数组）按原值保留，不会因隐藏控件而被覆盖。`max_context_size` 为空（未填写或空白字符串）时保存自动补常用默认值 `262144`，显式填写的值保持不变，非法非空值仍会拒绝保存。空文本或非法 TOML 不会覆盖上一份有效内容。
 
 ## 5. 免审批模式
 
@@ -151,7 +152,9 @@ support_efforts = ["low", "medium", "high", "xhigh", "max"]
 
 ## 6. 思考力度（真实能力与前置条件）
 
-思考力度是官方原生能力，字段是 `[thinking].effort` 与模型的 `default_effort` / `support_efforts`。
+思考力度是官方原生能力，配置侧字段是 `[thinking].effort` 与模型的 `default_effort` / `support_efforts`。
+
+按 Moonshot 开放平台官方文档（`platform.moonshot.ai/docs/api/chat` 与 `guide/use-reasoning-effort`），K3 系列（`kimi-k3.2-flash`、`kimi-k3`、`kimi-k3.1-pro`、`kimi-k3.1-pro-highspeed`）始终开启思考与 Preserved Thinking，线上用顶层 `reasoning_effort` 调节，**不支持 `thinking` 参数**：其中 `kimi-k3.2-flash` 支持五档 `low` / `medium` / `high` / `xhigh` / `max`（官方默认 `max`），其余 K3 型号只支持三档 `low` / `high` / `max`。在 OpenAI 兼容网关或 `api.moonshot.ai/v1` 上使用 K3 模型时，`providers.<名称>.type` 应设为 `openai`，并让 `support_efforts` 与该模型真实支持的档位一致（插件不会覆盖已显式写出的档位列表）。只有接 Kimi Coding 专用端点（`provider.type = "kimi"`，如官方 `managed:kimi-code` 或明确兼容该协议的网关）时才使用 `thinking` 线上参数。
 
 ACP 会话只广告当前模型允许的值。以下是本机隔离 `KIMI_CODE_HOME` 下用 `kimi acp` 实测的广告集合（配置里 `default_effort = "high"`）：
 
@@ -181,7 +184,7 @@ support_efforts = ["low", "medium", "high", "xhigh", "max"]
 
 插件只下发 ACP 当真广告过的值：`ultra` 不会被改写为 `max`，`off` 也不会被改成 `medium`；广告里没有的值直接报错并保留服务端确认值，不伪造档位。
 
-界面侧的联动（本轮已接）：宿主在每轮开始前把 ACP 实际广告的档位用 `kimiThinkingOptions` 消息（带 `tabId`）发给 Webview，思考力度下拉框只列出这些值；服务端上报 `off` 时按「交给配置的 `default_effort`」处理，不下发 `off`。收到广告之前下拉框显示官方五档作为占位；如果广告里只有 `off` / `on`（env-only 通道，没有真实努力档），下拉框会被禁用而不是下发改写值。切换会话标签页或切到别的 CLI 都会清掉上一个 Kimi 会话的广告集合，不会串档。
+界面侧的联动（本轮已接）：对话面板思考力度下拉在未建立当前 ACP 会话前，直接读取当前档案所选模型的 `support_efforts`（由 `modelState.kimiThinkingOptionsByModel` 提供，默认档位取 `default_effort`、否则取列表中位档），显示为可选状态并选中有效档位；回落选择的档位会通过 `updateSetting` 同步保存到宿主设置，保证界面显示与下一轮实际下发一致。每轮会话建立或模型切换后，宿主把 ACP 实际广告的档位用 `kimiThinkingOptions` 消息（带 `tabId`）发给 Webview，会话内下拉只列出这些 ACP 档位（过滤 `off`）；服务端上报 `off` 时按「交给配置的 `default_effort`」处理，不下发 `off`。如果广告里只有 `off` / `on`（env-only 通道）或模型显式 `support_efforts = []`（没有真实努力档），下拉框显示「跟随模型配置」占位并禁用，不会出现空白下拉。切换会话标签页、切换模型或切到别的 CLI 会清掉上一个会话的广告集合并回到新模型配置的 `support_efforts`，不会串档。启动时 `prepareKimiInteractiveLaunch` 也会把请求的档位约束在所选模型 `support_efforts` 内（超出时回落模型默认档，无档位模型返回 `null`）；普通对话遇到 ACP 会话实际未广告的值会跳过覆盖并使用会话当前值，只有 `runner.setThinkingMode` 与 Vibe 委派原生子会话保持严格的「未广告即报错/拒绝」语义。Vibe 工具 `vibe_get_options` 的 Kimi 思考力度仍要求匹配的原生会话核验后才公布可选档位。若面板选择 `low` 但上游仍按 `high` 运行，优先检查模型所属 `providers.<名称>.type` 是否为 `kimi`（该类型只发 `thinking` 参数），把它改为 `openai` 后保存并重试；可视化「接口协议」下拉已标明两种协议发送的参数名，并对 `kimi` 类型显示对应提示。
 
 ## 7. 上下文大小显示与自动压缩
 

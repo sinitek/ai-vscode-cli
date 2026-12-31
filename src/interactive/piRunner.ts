@@ -5,6 +5,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { performance } from "node:perf_hooks";
+import type { Duplex } from "node:stream";
+import type { LoopPeerPiLaunch } from "../loopPeerCommunication";
+import { connectPiLoopPeerHost, PI_LOOP_PEER_FD } from "./piLoopPeerPipe";
 import type { PiPromptLifecycleEvent, PiPromptRequestTrace, PiRpcRecord } from "./piRpcClient";
 import { PiRpcClient, PiRpcTimeoutError, readPiPromptDisposition, type PiRpcChild } from "./piRpcClient";
 import { PI_VIBE_READONLY_EVIDENCE_ENV, PI_VIBE_READONLY_TOOL_NAMES, PI_VIBE_READONLY_WORKSPACE_ENV,
@@ -16,9 +19,9 @@ const PI_FORCE_EXIT_TIMEOUT_MS = 1000;
 export type PiSpawn = (command: string, args: readonly string[], options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
-  stdio: "pipe";
+  stdio: "pipe" | ["pipe", "pipe", "pipe", "pipe"];
   windowsHide: boolean;
-}) => PiRpcChild;
+}) => PiRpcChild & { stdio?: ReadonlyArray<Duplex | NodeJS.ReadableStream | NodeJS.WritableStream | null> };
 
 export type PiRunnerOptions = {
   command: string;
@@ -28,6 +31,7 @@ export type PiRunnerOptions = {
   sessionPath?: string | null;
   /** Enables the Vibe-only read/search tool boundary for a fresh child session. */
   vibeReadOnlyWorkspaceRoot?: string;
+  loopPeerPi?: LoopPeerPiLaunch;
   spawnImpl?: PiSpawn;
   startupTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -227,6 +231,7 @@ export class PiInteractiveRunner {
   private teardownStarted = false;
   private vibeReadOnlyEvidenceDirectory: string | undefined;
   private vibeReadOnlyEvidencePath: string | undefined;
+  private loopPeerPipe?: ReturnType<typeof connectPiLoopPeerHost>;
 
   constructor(private readonly options: PiRunnerOptions) {
     this.setTimer = options.setTimer ?? setTimeout;
@@ -266,6 +271,7 @@ export class PiInteractiveRunner {
     try {
       let args = [...this.options.args];
       let env = this.options.env;
+      const peer = this.options.vibeReadOnlyWorkspaceRoot ? undefined : this.options.loopPeerPi;
       if (this.options.vibeReadOnlyWorkspaceRoot) {
         if (this.options.sessionPath) throw new Error("Pi 委派只读会话必须使用独立的新原生会话。");
         this.vibeReadOnlyEvidenceDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-pi-vibe-"));
@@ -280,12 +286,17 @@ export class PiInteractiveRunner {
           [PI_VIBE_READONLY_EVIDENCE_ENV]: this.vibeReadOnlyEvidencePath,
         };
       }
+      if (peer) args.push("--extension", path.join(__dirname, "piLoopPeerExtension.js"));
       args.push("--mode", "rpc");
       if (this.options.sessionPath) args.push("--session", this.options.sessionPath);
       const child = (this.options.spawnImpl ?? (spawn as unknown as PiSpawn))(
-        this.options.command, args, { cwd: this.options.cwd, env, stdio: "pipe", windowsHide: true },
+        this.options.command, args, {
+          cwd: this.options.cwd, env, stdio: peer ? ["pipe", "pipe", "pipe", "pipe"] : "pipe", windowsHide: true,
+        },
       );
       this.child = child;
+      const peerPipe = child.stdio?.[PI_LOOP_PEER_FD] as Duplex | undefined;
+      if (peer && peerPipe) this.loopPeerPipe = connectPiLoopPeerHost(peerPipe, peer);
       this.client = new PiRpcClient({
         child,
         requestTimeoutMs: this.options.requestTimeoutMs ?? this.options.startupTimeoutMs ?? 10000,
@@ -309,6 +320,15 @@ export class PiInteractiveRunner {
       await this.stopChild().catch(() => undefined);
       throw failure;
     }
+  }
+
+  beginLoopPeerTurn(sessionId: string, isCurrent: () => boolean): boolean {
+    return this.loopPeerPipe?.begin(sessionId, isCurrent) === true;
+  }
+
+  endLoopPeerTurn(): void {
+    this.loopPeerPipe?.close();
+    this.loopPeerPipe = undefined;
   }
 
   async getVibeDelegationReadOnlyBoundary(session: Pick<PiState, "sessionId" | "sessionFile">): Promise<{ kind: "read-only" } | undefined> {
@@ -445,12 +465,16 @@ export class PiInteractiveRunner {
   }
 
   private async queueInput(method: "steer" | "follow_up", message: string): Promise<string> {
-    const data = dataOf(await this.request(method, { message }));
+    const response = await this.request(method, { message });
+    // Native Pi acknowledges queue admission without reporting consumption.
+    if (response.data === undefined) return "accepted";
+    const data = dataOf(response);
     if (data.disposition !== "handled" && data.disposition !== "queued") throw new Error(`Pi ${method} returned an invalid disposition.`);
     return data.disposition;
   }
 
   abort(): Promise<void> {
+    this.endLoopPeerTurn();
     if (this.stopPromise) return this.stopPromise;
     if (this.statusValue.kind === "failed" || this.statusValue.kind === "disposed") return this.stopChild();
     const stop = this.stopOperation(this.activeTurn, this.activeCompaction).finally(() => { this.stopPromise = null; });
@@ -699,6 +723,7 @@ export class PiInteractiveRunner {
   }
 
   private async stopChildProcess(): Promise<void> {
+    this.endLoopPeerTurn();
     const child = this.child;
     if (!child) {
       this.removeVibeReadOnlyEvidenceDirectory();

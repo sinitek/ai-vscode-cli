@@ -7,6 +7,7 @@ import {
   isKimiCodeBypassPermissionMode,
   parseKimiCodeConfigModels,
   readKimiCodeConfigText,
+  type KimiCodeConfigModels,
 } from "../config/kimiCodeConfig";
 
 export type KimiInteractiveLaunch = {
@@ -43,7 +44,7 @@ export async function prepareKimiInteractiveLaunch(input: {
     env,
     modeId: resolveKimiAcpMode(input.interactiveMode, config.permissionMode),
     modelAlias: modelAlias && modelAlias.length > 0 ? modelAlias : null,
-    thinkingValue: resolveKimiThinkingValue(input.thinkingMode, config.thinkingEffort),
+    thinkingValue: resolveKimiModelThinkingValue(input.thinkingMode, modelAlias, config),
   };
 }
 
@@ -79,6 +80,21 @@ export function resolveKimiThinkingValue(
     return configuredEffort && configuredEffort !== "off" ? configuredEffort : null;
   }
   return requested;
+}
+
+function resolveKimiModelThinkingValue(
+  thinkingMode: string,
+  modelAlias: string | null,
+  config: KimiCodeConfigModels,
+): string | null {
+  const candidate = resolveKimiThinkingValue(thinkingMode, config.thinkingEffort);
+  const supported = modelAlias ? config.thinkingOptionsByModel[modelAlias] : undefined;
+  if (!Array.isArray(supported)) return candidate;
+  if (!supported.length) return null;
+  if (candidate && supported.includes(candidate)) return candidate;
+  const configuredDefault = modelAlias ? config.defaultThinkingByModel[modelAlias] : undefined;
+  if (configuredDefault && supported.includes(configuredDefault)) return configuredDefault;
+  return supported.includes("high") ? "high" : supported[Math.floor(supported.length / 2)] ?? supported[0];
 }
 
 export function assertKimiLaunchHasNoCredential(

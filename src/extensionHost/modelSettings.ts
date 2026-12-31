@@ -1779,6 +1779,11 @@ function buildModelState(
     issues.pi = "无法读取 Pi 档案，请检查配置。";
   }
   state.piLoopThinkingOptionsByModel = piModels?.thinkingOptionsByModel ?? {};
+  const kimiConfigModels = configuredModels.getKimiCodeConfigModels(resolvedIds["kimi-code"] ?? null);
+  state.kimiThinkingOptionsByModel = Object.fromEntries(
+    Object.entries(kimiConfigModels?.thinkingOptionsByModel ?? {}).map(([model, options]) => [model, [...options]]),
+  );
+  state.kimiDefaultThinkingByModel = { ...(kimiConfigModels?.defaultThinkingByModel ?? {}) };
   const dshSelectedModel = state.selectedByCli.dsh;
   state.dshReasoningOptions = dshSelectedModel
     ? [...(configuredModels.getDshConfigModels(dshConfigId)?.reasoningOptionsByModelId[dshSelectedModel] ?? [])]

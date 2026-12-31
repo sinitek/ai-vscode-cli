@@ -1,5 +1,7 @@
 // Window message dispatch and startup requestState call.
-export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEventListener("message", (event) => {
+import { VIEW_CONTENT_SCRIPT_MESSAGE_LIFECYCLE } from "./messageLifecycle";
+
+export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `${VIEW_CONTENT_SCRIPT_MESSAGE_LIFECYCLE}      window.addEventListener("message", (event) => {
         try {
           const data = event.data;
           if (typeof applyVibeDelegationMessage === "function" && applyVibeDelegationMessage(data)) return;
@@ -79,8 +81,8 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             });
           }
           if (data.type === "appendMessage") {
-            const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
-            const runtimeState = getConversationRuntimeState(eventTabId, {
+            const lifecycle = createConversationMessageLifecycle(data, data.message);
+            const runtimeState = getConversationRuntimeState(lifecycle.tabId, {
               create: Boolean(data.message && data.message.vibeTaskCompleted === true),
             });
             const vibeCompletionCleared = Boolean(runtimeState && data.message && data.message.role === "user"
@@ -90,7 +92,8 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
               runtimeState.lastRunStatusMessage = "";
               runtimeState.vibeTaskCompleted = false;
             }
-            syncTabErrorFromMessage(eventTabId, data.message, data.type);
+            lifecycle.syncError();
+            const eventTabId = lifecycle.tabId;
             const loopMetaChanged = updateLoopMetaForTabFromMessage(eventTabId, data.message);
             let statusSummaryUpdated = false;
             if (runtimeState && data.message && data.message.role === "system") {
@@ -112,14 +115,13 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             if (loopMetaChanged || vibeCompletionCleared || data.message?.vibeTaskCompleted === true) {
               renderConversationTabs();
             }
-            if (data.message && (data.message.role === "assistant" || data.message.role === "trace")
-              && String(data.message.content || "").trim()) {
-              settlePromptSubmission(eventTabId, null, true);
+            if (data.message && (data.message.role === "assistant" || data.message.role === "trace")) {
+              lifecycle.settlePromptSubmission();
             }
-            if (data.message && data.message.role === "assistant" && String(data.message.content || "").trim()) {
-              setTabErrored(eventTabId, false, "assistant-message", data.message);
+            if (data.message && data.message.role === "assistant") {
+              lifecycle.recoverError("assistant-message");
             }
-            if (!shouldHandleTabScopedEvent(data)) {
+            if (!lifecycle.shouldRender()) {
               return;
             }
             appendMessage(data.message);
@@ -128,8 +130,9 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             }
           }
           if (data.type === "replaceMessage") {
-            const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
-            syncTabErrorFromMessage(eventTabId, data.message, data.type);
+            const lifecycle = createConversationMessageLifecycle(data, data.message);
+            lifecycle.syncError();
+            const eventTabId = lifecycle.tabId;
             const runtimeState = getConversationRuntimeState(eventTabId, { create: false });
             const replacement = data.message;
             if (runtimeState && replacement && typeof replacement.id === "string") {
@@ -151,13 +154,17 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             }
           }
           if (data.type === "assistantDelta") {
-            const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
-            syncTabErrorFromMessage(eventTabId, { role: "assistant", id: data.id, content: data.content }, data.type);
-            if (String(data.content || "").trim()) {
-              settlePromptSubmission(eventTabId, null, true);
-              setTabErrored(eventTabId, false, data.type, data);
+            const lifecycle = createConversationMessageLifecycle(data, {
+              role: "assistant",
+              id: data.id,
+              content: data.content,
+            });
+            lifecycle.syncError();
+            if (lifecycle.hasContent) {
+              lifecycle.settlePromptSubmission();
+              lifecycle.recoverError();
             }
-            if (!shouldHandleTabScopedEvent(data)) {
+            if (!lifecycle.shouldRender()) {
               return;
             }
             appendAssistantDelta(data.id, data.content, data.kind, {
@@ -189,12 +196,14 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
             }
           }
           if (data.type === "traceSegment") {
-            const eventTabId = typeof data.tabId === "string" ? data.tabId : getActiveConversationTabId();
-            if (String(data.content || "").trim()) {
-              settlePromptSubmission(eventTabId, null, true);
-            }
-            syncTabErrorFromMessage(eventTabId, { role: "trace", id: data.id, content: data.content }, data.type);
-            if (!shouldHandleTabScopedEvent(data)) {
+            const lifecycle = createConversationMessageLifecycle(data, {
+              role: "trace",
+              id: data.id,
+              content: data.content,
+            });
+            lifecycle.settlePromptSubmission();
+            lifecycle.syncError();
+            if (!lifecycle.shouldRender()) {
               return;
             }
             applyTraceSegment(data);

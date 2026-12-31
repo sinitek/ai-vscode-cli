@@ -69,6 +69,47 @@ async function openGroupChat(context, initialState = state, viewport, options = 
 
 for (const mode of ["Loop", "Loop+"]) {
   const liveState = { ...state, task: { ...task, status: "running" }, loopPlus: mode === "Loop+" ? state.loopPlus : undefined };
+  for (const width of [260, 1280]) {
+    test(`${mode} ${width}px 同伴消息直接显示在群聊时间线气泡中`, async (context) => {
+      const scope = { taskId: task.id, workspaceKey: "peer-smoke" };
+      const snapshot = { ...scope, messages: [], progress: [] };
+      const initialState = {
+        ...liveState,
+        task: { ...liveState.task, workspaceKey: scope.workspaceKey },
+        dispatchLimit: { effective: 2, overridden: false },
+        rounds: [{
+          key: "peer-round", kind: "execution", label: "群聊", loopRound: 1, status: "running",
+          participants: ["api", "test", "docs"].map(id => ({ id, role: "subtask", title: id, status: "running" })),
+        }],
+        peerCommunication: snapshot,
+      };
+      const { page, deliver } = await openGroupChat(context, initialState, { width, height: 900 });
+      if (width === 260) await page.locator("#sidebarToggle").click();
+      const peerBubbles = page.locator("#timelineSlot [data-peer-message-id]");
+      const update = (generation, messages) => deliver(buildLoopGroupChatPanelContentPatch({
+        ...initialState, peerCommunication: { ...snapshot, messages },
+      }, generation));
+      const question = { id: "q", fromSubtaskId: "api", toSubtaskIds: ["test"], kind: "question", text: "接口已就绪吗？", createdAt: 1 };
+      const reply = { id: "r", fromSubtaskId: "test", toSubtaskIds: ["api"], kind: "reply", questionId: "q", text: "接口已就绪。", createdAt: 2 };
+      const notify = { id: "n", fromSubtaskId: "api", toSubtaskIds: ["test", "docs"], kind: "notify", text: "可以开始联调。", createdAt: 3 };
+
+      assert.equal(await peerBubbles.count(), 0);
+      assert.equal(await page.locator("#peerCommunicationOpen, #peerCommunicationDialog").count(), 0);
+      await update(2, [question]);
+      assert.equal(await peerBubbles.count(), 1);
+      assert.equal(await page.locator('#timelineSlot [data-peer-message-id="q"] .speaker').innerText(), "api");
+      assert.equal(await page.locator('#timelineSlot [data-peer-message-id="q"] .peer-message-recipients').innerText(), "@test");
+      assert.equal(await page.locator('#timelineSlot [data-peer-message-id="q"] .message-text').innerText(), "@test\n接口已就绪吗？");
+      await update(3, [question, reply, notify, notify]);
+      assert.equal(await peerBubbles.count(), 3);
+      assert.deepEqual(Array.from(await page.locator("#timelineSlot .peer-message-recipients").allTextContents()), ["@test", "@api", "@test、@docs"]);
+      assert.equal(await page.locator("#timelineSlot [data-peer-target]").count(), 0);
+      await update(4, []);
+      assert.equal(await peerBubbles.count(), 0);
+      await update(3, [question, reply, notify]);
+      assert.equal(await peerBubbles.count(), 0);
+    });
+  }
   const thread = { version: 1, dialogOpen: true, running: true, updatedAt: 1, messages: [
     { id: "question", role: "user", content: "恢复前的问题", createdAt: 1 },
     { id: "answer", role: "assistant", content: "恢复前的部分回答", createdAt: 2, streaming: true },

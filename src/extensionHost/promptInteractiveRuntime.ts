@@ -525,9 +525,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     // Keep its attempt token so late callbacks cannot enable a replacement.
     let promptAppenderState: {
       token: object;
-      append: (prompt: string, imagePaths: string[], onAccepted: () => void) => Promise<void>;
+      append: (prompt: string, imagePaths: string[], onAccepted: () => void, verifyBeforeSend?: () => void) => Promise<void>;
       entry?: InteractiveTabRun;
+      peerReady?: boolean;
     } | undefined;
+    const peerExecution = !input.vibeChild && !input.loopAsk && !input.loopPlusReviewBinding && input.taskRole === "subtask"
+      && input.loopTaskId && input.loopSubtaskId && input.loopAttemptId;
+    const setLoopPeerAppender = peerExecution && (cli === "codex" || cli === "pi") ? input.onLoopPeerAppender : undefined;
     let hiddenRetryCount = 0;
     let observedCodexFinalAnswer = false;
     let observedCodexPrimaryTurnCompleted = false;
@@ -1221,6 +1225,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         entry.terminal = true;
         entry.appendPromptReady = false;
         entry.appendPrompt = undefined;
+        setLoopPeerAppender?.();
       }
       subagentProgress.finishRunning(status === "end" ? "completed" : "failed");
       void logInfo("runPrompt-interactive-end", {
@@ -1325,6 +1330,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       entry.stopped = true;
       entry.appendPromptReady = false;
       entry.appendPrompt = undefined;
+      setLoopPeerAppender?.();
       subagentProgress.finishRunning("interrupted");
       void logInfo("runPrompt-interactive-stop-requested", { cli, sessionId: uiSessionId, runId, tabId });
       const removedPlaceholder = removeAssistantPlaceholderForTab();
@@ -1430,6 +1436,18 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         startedAt,
       });
     };
+    const isPromptAppenderIdentityCurrent = (
+      state: NonNullable<typeof promptAppenderState>, entry: InteractiveTabRun, sessionId: string | null,
+    ): boolean => {
+      const tab = getConversationTabById(tabId);
+      return deps.getWorkspaceKey?.() === preparingWorkspace && tab === preparingTab
+        && tab?.cli === cli && tab.sessionId === sessionId && uiSessionId === sessionId
+        && getActiveConfigIdForCli(cli) === activeConfigId && entry.configId === activeConfigId
+        && interactiveRunsByTabId.get(tabId) === entry && entry.sessionId === sessionId
+        && entry.taskRole === input.taskRole && entry.loopTaskId === input.loopTaskId
+        && entry.loopSubtaskId === input.loopSubtaskId && entry.loopAttemptId === input.loopAttemptId
+        && promptAppenderState === state;
+    };
     const installPromptAppender = (): void => {
       const state = promptAppenderState;
       const entry = interactiveRunsByTabId.get(tabId);
@@ -1442,23 +1460,14 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       const eligible = !input.vibeChild && (cli === "codex" || cli === "pi") && (loopMain || ordinaryVibe) && !input.loopAsk
         && !input.loopSubtaskId && !input.loopAttemptId && interactiveMode !== "department"
         && !executionOptions.registerQuestionRun;
-      const checkIdentity = (sessionId: string | null): boolean => {
-        const tab = getConversationTabById(tabId);
-        return deps.getWorkspaceKey?.() === preparingWorkspace && tab === preparingTab
-          && tab?.cli === cli && tab.sessionId === sessionId && uiSessionId === sessionId
-          && getActiveConfigIdForCli(cli) === activeConfigId && entry.configId === activeConfigId
-          && interactiveRunsByTabId.get(tabId) === entry && entry.sessionId === sessionId
-          && entry.taskRole === input.taskRole && entry.loopTaskId === input.loopTaskId
-          && entry.loopSubtaskId === input.loopSubtaskId && entry.loopAttemptId === input.loopAttemptId
-          && promptAppenderState === state;
-      };
       entry.appendPrompt = eligible ? async (addition, messageId) => {
         const sessionId = uiSessionId;
-        if (!sessionId || !checkIdentity(sessionId) || !isCurrentRunActive() || entry.terminal || !entry.appendPromptReady) {
+        if (!sessionId || !isPromptAppenderIdentityCurrent(state, entry, sessionId)
+          || !isCurrentRunActive() || entry.terminal || !entry.appendPromptReady) {
           throw new Error("当前回合尚未就绪、已结束或归属已变化，补充指令未发送。");
         }
         await state.append(addition.modelPrompt || addition.displayPrompt, addition.imagePaths ?? [], () => {
-          if (!checkIdentity(sessionId) || (loopMain && (entry.stopped || entry.terminal))) {
+          if (!isPromptAppenderIdentityCurrent(state, entry, sessionId) || (loopMain && (entry.stopped || entry.terminal))) {
             throw new Error("Codex 已接收追加，但运行、工作区或会话已变化；请核对原会话，勿重复追加。");
           }
           // The Loop owner records requirements/history and preserves the original
@@ -1474,6 +1483,23 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         });
       } : undefined;
       sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
+    };
+    const publishLoopPeerAppender = (
+      state: NonNullable<typeof promptAppenderState>, entry: InteractiveTabRun, ready: boolean,
+    ): void => {
+      if (!setLoopPeerAppender || state.peerReady === ready) return;
+      state.peerReady = ready;
+      setLoopPeerAppender(ready ? async (prompt, canSend) => {
+        const sessionId = uiSessionId;
+        const verify = () => {
+          if (!sessionId || !state.peerReady || entry.stopped || entry.terminal || executionOptions.isAborted?.()
+            || !isPromptAppenderIdentityCurrent(state, entry, sessionId) || !canSend()) {
+            throw new Error("子任务执行已变化，未追加成员消息。");
+          }
+        };
+        verify();
+        await state.append(prompt, [], verify, verify);
+      } : undefined);
     };
     const registerRun = (): void => {
       interactiveRunsByTabId.set(tabId, {
@@ -1854,6 +1880,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
                 promptAppenderState.entry.appendPromptReady = false;
               }
               promptAppenderState = undefined;
+              setLoopPeerAppender?.();
               sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: false });
               return;
             }
@@ -1861,12 +1888,14 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
             installPromptAppender();
           },
           setPromptAppenderReady: (ready) => {
-            const entry = promptAppenderState?.entry;
-            if (promptAppenderState?.token !== appenderAttempt || !entry || interactiveRunsByTabId.get(tabId) !== entry
+            const state = promptAppenderState;
+            const entry = state?.entry;
+            if (state?.token !== appenderAttempt || !entry || interactiveRunsByTabId.get(tabId) !== entry
               || !isCurrentRunActive() || entry.terminal) return;
             // Pi reports its native agent_start here, including for children that cannot append prompts.
             if (ready && cli === "pi" && nativeChild) nativeChild.onStarted();
             entry.appendPromptReady = ready && Boolean(entry.appendPrompt);
+            publishLoopPeerAppender(state, entry, ready);
             sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: entry.appendPromptReady });
           },
           updateProcessTitle,
@@ -1877,6 +1906,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           canHandleStructuredHumanInteractionRequest,
           resolveInteractiveMappedId,
           originalCodexThreadTurn: runRegistered ? undefined : prepareOriginalTurn,
+          loopPeerMcp: peerExecution && cli === "codex" ? executionOptions.loopPeerMcp : undefined,
+          loopPeerPi: peerExecution && cli === "pi" ? executionOptions.loopPeerPi : undefined,
           loopPlusMain: loopPlusMainRuntime ? { recovery: recoveryTurn } : undefined,
           loopPlusReviewBinding: input.loopPlusReviewBinding,
           resolveCodexInteractiveSelection,

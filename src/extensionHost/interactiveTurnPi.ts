@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import { applyPiPendingSelection, applyVibePiSessionSelection, bindPiSessionOptions, readPiNativeOptions, syncPiSessionOptions } from "./piSessionOptions";
 import { createPiReplayStream, projectPiToolCompletion, projectPiToolInstruction } from "../interactive/piReplay";
@@ -14,12 +15,14 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       const uiSessionIdAtStart = port.uiSessionId;
       const session = port.piSession;
       const nativeTurn = port.vibeNativeTurn;
+      const peer = nativeTurn || port.loopPlusMain || port.loopPlusReviewBinding ? undefined : port.loopPeerPi;
       const sessionPath = session?.fork ? null : session?.sessionPath ?? null;
       assertVibeNativeTargetCurrent(nativeTurn, !port.originalSessionId && !uiSessionIdAtStart && !sessionPath && !session?.fork);
       const args = [...port.args];
       if (session?.fork && session.sessionPath) args.push("--fork", session.sessionPath);
       const manager = port.interactiveRunnerManager;
-      const configFingerprint = JSON.stringify([port.configFingerprint, profile.globalRulesFingerprint]);
+      // Reopen the original session file in a fresh process for every pipe binding.
+      const configFingerprint = JSON.stringify([port.configFingerprint, profile.globalRulesFingerprint, ...(peer ? [randomUUID()] : [])]);
       const cwd = port.cwd ?? process.cwd();
       const env = { ...process.env, ...(port.piEnvOverrides ?? {}) };
       await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
@@ -34,6 +37,7 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         model: port.selectedModel,
         sessionPath,
         vibeReadOnlyWorkspaceRoot: nativeTurn?.child ? cwd : undefined,
+        loopPeerPi: peer,
         env,
       });
       await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
@@ -67,12 +71,14 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       };
 
       port.setStopCurrentTurn(() => { void runner.abort().catch(() => undefined); });
-      port.setPromptAppender?.(async (prompt, imagePaths, onAccepted) => {
+      port.setPromptAppender?.(async (prompt, imagePaths, onAccepted, verifyBeforeSend) => {
         if (!isCurrent() || !started) throw new Error("Pi stream is not ready for appended input. Your text is still available to resend.");
         if (imagePaths.length) throw new Error("Pi append currently supports text only. Your text is still available to resend.");
         const state = await runner.getState();
         if (!isCurrent()) throw new Error("Pi session or tab changed before the append was sent. Your text is still available to resend.");
-        if (state.pendingMessageCount > 0) await runner.followUp(prompt);
+        verifyBeforeSend?.();
+        // A peer reminder belongs to the currently streaming turn only.
+        if (!verifyBeforeSend && state.pendingMessageCount > 0) await runner.followUp(prompt);
         else if (state.isStreaming) await runner.steer(prompt);
         else throw new Error("Pi is no longer accepting appended input. Your text is still available to resend.");
         onAccepted();
@@ -270,7 +276,12 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           }
         }
         assertContinuationCurrent();
-        const result = await runner.prompt(port.attemptPrompt, logPiPromptLifecycle);
+        const prompt = peer && !runner.beginLoopPeerTurn(state.sessionId, isCurrent)
+          ? `${port.attemptPrompt}\n\n当前回合无法使用成员通信和静默业务进度。`
+          : port.attemptPrompt;
+        const result = await runner.prompt(prompt, logPiPromptLifecycle).finally(() => {
+          if (peer) runner.endLoopPeerTurn();
+        });
         nativeFinal = result?.disposition === "started" && completedAssistantText;
         if (!nativeSessionPath && isCurrent()) {
           const completed = await runner.getState();

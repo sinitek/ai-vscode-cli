@@ -13,6 +13,8 @@ export type ClassicSubtaskRunnerEvidence = "interactive-runner-registered" | "op
 export type PromptRunExecutionOptions = {
   loopMainDraftSessionId?: string;
   onRunRegistered?: () => void;
+  loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
+  loopPeerPi?: import("../loopPeerCommunication").LoopPeerPiLaunch;
   onClassicSubtaskRunnerObserved?: (evidence: ClassicSubtaskRunnerEvidence) => void;
   registerQuestionRun?: (runId: string) => void;
   requireOriginalSession?: boolean;

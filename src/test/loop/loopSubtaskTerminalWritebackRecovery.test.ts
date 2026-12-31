@@ -34,6 +34,48 @@ test("matching terminal attempt commits completion and removes only its ID from 
   assert.equal(result.subTasks[0]?.summary, "已完成");
 });
 
+test("skip settlement releases only its member and normalizes the legacy active ID", () => {
+  const task = taskFixture();
+  task.activeSubtaskId = "member";
+  task.activeSubtaskIds = ["other"];
+
+  const first = buildLoopSubtaskTerminalUpdate(task, "member", undefined, "skipped", {
+    summary: "主任务已取消",
+  });
+  const second = buildLoopSubtaskTerminalUpdate({
+    ...task,
+    activeSubtaskId: first.activeSubtaskId,
+    activeSubtaskIds: first.activeSubtaskIds,
+    subTasks: first.subTasks,
+  }, "other", undefined, "skipped", { summary: "批次未启动" });
+
+  assert.equal(first.status, "committed");
+  assert.deepEqual(first.activeSubtaskIds, ["other"]);
+  assert.equal(first.activeSubtaskId, "other");
+  assert.equal(first.subTasks[0]?.status, "skipped");
+  assert.equal(second.status, "committed");
+  assert.deepEqual(second.activeSubtaskIds, []);
+  assert.equal(second.activeSubtaskId, null);
+  assert.equal(second.subTasks[1]?.summary, "批次未启动");
+});
+
+test("blocked settlement preserves an owned slot while an explicit reprompt can reserve its ID", () => {
+  const task = taskFixture();
+  task.subTasks[0] = { ...task.subTasks[0]!, status: "blocked" };
+  task.activeSubtaskId = "member";
+  task.activeSubtaskIds = ["member", "other"];
+
+  const blocked = buildLoopSubtaskTerminalUpdate(task, "member", undefined, "blocked", { summary: "仍有执行者" });
+  const repromptTask = { ...task, activeSubtaskId: "other", activeSubtaskIds: ["other"] };
+  const reprompt = buildLoopSubtaskTerminalUpdate(repromptTask, "member", undefined, "blocked", { prompt: "调整后的提示词" }, "reserve");
+
+  assert.deepEqual(blocked.activeSubtaskIds, ["member", "other"]);
+  assert.equal(blocked.activeSubtaskId, "member");
+  assert.deepEqual(reprompt.activeSubtaskIds, ["other", "member"]);
+  assert.equal(reprompt.activeSubtaskId, "other");
+  assert.equal(reprompt.subTasks[0]?.prompt, "调整后的提示词");
+});
+
 test("late attempt cannot overwrite a member that has been reused by a newer dispatch", () => {
   const task = taskFixture();
   task.subTasks[0] = { ...task.subTasks[0]!, classicAttemptId: "attempt-new", status: "running" };

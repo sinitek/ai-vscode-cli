@@ -237,6 +237,8 @@ export const VIEW_CONTENT_SCRIPT_CORE_BOOTSTRAP = `      const vscode = acquireV
         piSessionOptionsRequestedBinding: null,
         dshReasoningOptions: [],
         dshReasoningOptionsByModel: {},
+        kimiThinkingOptionsByModel: {},
+        kimiDefaultThinkingByModel: {},
         openCodeThinking: {
           selectedVariant: null,
           configuredDefaultVariant: null,

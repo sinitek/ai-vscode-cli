@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import test = require("node:test");
 import * as vm from "node:vm";
+import { commitKimiCodeText } from "../../config/kimiCodeConfig";
 
 const uiPath = path.join(process.cwd(), "media", "config", "assets", "config-app-ui.js");
 const storePath = path.join(process.cwd(), "media", "config", "assets", "config-app-store.js");
@@ -182,6 +183,67 @@ test("Kimi Code 可视化编辑器拒绝非法取值并给出中文提示", () =
   const empty = kimi.parseContent("   ");
   assert.equal(empty.ok, false);
   assert.match(empty.error, /空文本/);
+});
+
+test("Kimi Code 保存/序列化在 max_context_size 为空时自动补默认 262144", () => {
+  const kimi = loadKimiVisualUtils();
+  const missing = `default_model = "kimi-k3.2-flash"\n\n[providers.subcoco]\ntype = "kimi"\nbase_url = "https://example.invalid/v1"\napi_key = "sk-test-placeholder"\n\n[models."kimi-k3.2-flash"]\nprovider = "subcoco"\nmodel = "kimi-k3.2-flash"\n`;
+  const completed = kimi.completeText(missing);
+  assert.equal(completed.ok, true);
+  assert.match(completed.content, /max_context_size = 262144/);
+  assert.deepEqual(kimi.completeText(completed.content), completed, "重复补全幂等");
+
+  const explicit = kimi.completeText(completed.content.replace("max_context_size = 262144", "max_context_size = 131072"));
+  assert.equal(explicit.ok, true);
+  assert.match(explicit.content, /max_context_size = 131072/);
+
+  const modelLine = '\nmodel = "kimi-k3.2-flash"';
+  const withBlank = kimi.completeText(missing.replace(modelLine, `${modelLine}\nmax_context_size = ""`));
+  assert.equal(withBlank.ok, true, "空字符串应视为空值补默认窗口");
+  assert.match(withBlank.content, /max_context_size = 262144/);
+
+  const state = kimi.createState(completed.content);
+  const cleared = kimi.updateState(state, { maxContextSize: "" });
+  assert.equal(cleared.fieldError, "");
+  const serialized = kimi.serializeState(cleared);
+  assert.equal(serialized.ok, true);
+  assert.match(serialized.content, /max_context_size = 262144/);
+
+  const invalid = kimi.completeText(missing.replace(modelLine, `${modelLine}\nmax_context_size = -1`));
+  assert.equal(invalid.ok, false);
+});
+
+test("Kimi Code 可视化与后端校验一致拦截模型表 type，并标明接口协议对应的思考参数", () => {
+  const kimi = loadKimiVisualUtils();
+  const withModelType = `default_model = "kimi-k3.2-flash"
+
+[providers.subcoco]
+type = "kimi"
+base_url = "https://gateway.example.invalid/v1"
+api_key = "sk-placeholder-key"
+
+[models."kimi-k3.2-flash"]
+provider = "subcoco"
+type = "openai"
+model = "kimi-k3.2-flash"
+max_context_size = 262144
+capabilities = ["thinking"]
+support_efforts = ["low", "medium", "high", "xhigh", "max"]
+`;
+  const state = kimi.createState(withModelType);
+  assert.match(state.fieldError, /models\.kimi-k3\.2-flash\.type 不是 Kimi Code 模型字段/);
+  const tsResult = commitKimiCodeText("", withModelType);
+  assert.equal(tsResult.ok, false);
+  if (!tsResult.ok) {
+    assert.equal(state.fieldError, tsResult.error, "可视化校验与 commitKimiCodeText 文案必须一致");
+  }
+  const completed = kimi.completeText(withModelType);
+  assert.equal(completed.ok, false, "完整保存链路也必须拦截模型表 type");
+
+  const ui = read(uiPath);
+  assert.match(ui, /openai（OpenAI 兼容协议，发送 reasoning_effort）/);
+  assert.match(ui, /kimi（Kimi Coding 专用协议，发送 thinking 参数）/);
+  assert.match(ui, /kimi-k3\.2-flash 只认 reasoning_effort/);
 });
 
 test("Kimi Code 可视化编辑器修改 provider 字段会真正写回 TOML", () => {
