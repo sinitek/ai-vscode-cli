@@ -538,8 +538,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         state.chatMessageLimit = settingValueFromPanel("chatMessageLimit", "chatMessageLimit", normalizeChatMessageLimit(panelState.chatMessageLimit));
         state.loopGroupChatMessageLimit = settingValueFromPanel("loopGroupChatMessageLimit", "loopGroupChatMessageLimit", normalizeChatMessageLimit(panelState.loopGroupChatMessageLimit, LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT));
         state.hideInstructionBubbles = settingValueFromPanel("hideInstructionBubbles", "hideInstructionBubbles", panelState.hideInstructionBubbles === true);
-        state.newTaskInteractiveMode = settingValueFromPanel("newTaskInteractiveMode", "newTaskInteractiveMode", panelState.newTaskInteractiveMode === "loop" || panelState.newTaskInteractiveMode === "loop_plus"
-          ? panelState.newTaskInteractiveMode : "coding");
         syncActiveMessagesFromRuntime();
         state.promptHistory = Array.isArray(panelState.promptHistory) ? panelState.promptHistory : [];
         applyHumanInteractionHistory(panelState.humanInteractionHistory);
@@ -599,7 +597,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         }
         state.interactiveMode = getExplicitInteractiveModeForTab(getConversationTabSummary(getActiveConversationTabId()))
           || (isCreatingConversationTab(nextActiveTabId) && nextActiveTabId !== panelState.conversationTabs?.activeTabId
-            ? state.newTaskInteractiveMode
+            ? state.interactiveMode
             : normalizeInteractiveMode(panelState.interactiveMode));
         const previousAutoAddEditorContextTags = Boolean(state.autoAddEditorContextTags);
         state.debug = settingValueFromPanel("debug", "debugMode", Boolean(panelState.debug));
@@ -728,9 +726,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         }
         if (elements.hideInstructionBubbles && document.activeElement !== elements.hideInstructionBubbles) {
           elements.hideInstructionBubbles.checked = state.hideInstructionBubbles;
-        }
-        if (elements.newTaskInteractiveMode && document.activeElement !== elements.newTaskInteractiveMode) {
-          elements.newTaskInteractiveMode.value = state.newTaskInteractiveMode;
         }
         syncToolSettingsModeVisibility();
         if (elements.loopPlusDecisionSubtaskMax && document.activeElement !== elements.loopPlusDecisionSubtaskMax) {

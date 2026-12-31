@@ -12,16 +12,6 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
           const requirement = card.getAttribute("data-mode-requirement");
           card.hidden = requirement === "loop-or-loop-plus" && !enabled.loop && !enabled.loopPlus;
         });
-        if (elements.newTaskInteractiveMode) {
-          Array.from(elements.newTaskInteractiveMode.options).forEach((option) => {
-            if (option.value === "loop") option.hidden = !enabled.loop;
-            if (option.value === "loop_plus") option.hidden = !enabled.loopPlus;
-          });
-          if ((elements.newTaskInteractiveMode.value === "loop" && !enabled.loop)
-            || (elements.newTaskInteractiveMode.value === "loop_plus" && !enabled.loopPlus)) {
-            elements.newTaskInteractiveMode.value = "coding";
-          }
-        }
       }
 
       function setToolSettingsTab(scope) {
@@ -451,13 +441,6 @@ export const VIEW_CONTENT_SCRIPT_SETTINGS_AND_OVERLAYS = `${humanInteractionOthe
         };
         elements.humanInteractionTimeoutMinutes.addEventListener("change", commitHumanInteractionTimeoutMinutes);
         elements.humanInteractionTimeoutMinutes.addEventListener("blur", commitHumanInteractionTimeoutMinutes);
-      }
-      if (elements.newTaskInteractiveMode) {
-        elements.newTaskInteractiveMode.addEventListener("change", (event) => {
-          const mode = normalizeInteractiveMode(event.target.value);
-          state.newTaskInteractiveMode = mode;
-          vscode.postMessage({ type: "updateSetting", key: "newTaskInteractiveMode", value: mode });
-        });
       }
       if (elements.chatMessageLimit) {
         const commitChatMessageLimit = () => {

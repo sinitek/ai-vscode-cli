@@ -9324,14 +9324,13 @@
     },
     {
       "id": "plugin.rule.new_task_default_mode",
-      "name": "新建或重置任务使用全局默认模式",
-      "description": "工具设置→AI任务配置将单选的 Vibe、Loop 或 Loop+ 以 newTaskInteractiveMode 写入全局工具设置。存储值为 coding、loop、loop_plus；缺失或非法配置回退 Vibe，非法更新不覆盖已保存值。宿主只在手动新建或成功重置任务时应用此设置，Webview 新建占位标签同步采用默认值。保存不切换当前任务，已有标签的模式恢复、历史和运行保护不变。",
+      "name": "新建 Tab 沿用最近模式且重置保持当前模式",
+      "description": "AI 对话面板新建 Tab 时沿用当前 CLI 最近使用的 Vibe、Loop 或 Loop+ 模式；宿主在新建时读取工作区当前 CLI 模式，Webview 占位标签同步采用当前活动模式。成功重置时，宿主读取当前 Tab 的 CLI 模式创建空会话，不改变模式。全局工具设置不再保存新建或重置模式。已有标签的模式恢复、历史和运行保护不变。",
       "status": "active",
       "aliases": [
-        "newTaskInteractiveMode",
         "新建任务",
         "重置任务",
-        "默认模式"
+        "最近模式"
       ],
       "applies_to": [
         "plugin.chat_panel",
@@ -9343,15 +9342,15 @@
           "anchor": "当前清单"
         },
         {
-          "path": "src/toolSettings.ts",
-          "anchor": "resolveNewTaskInteractiveMode"
-        },
-        {
           "path": "src/panelMessageHandlers/session.ts"
         },
         {
           "path": "src/extensionHost/sessionTabs.ts",
           "anchor": "resetConversationTabSession"
+        },
+        {
+          "path": "src/webview/viewContentScript/messageRendering.ts",
+          "anchor": "requestNewConversationTab"
         }
       ]
     },

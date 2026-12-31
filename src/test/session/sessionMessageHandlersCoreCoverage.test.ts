@@ -275,6 +275,7 @@ function createHarness(): HandlerHarness {
     },
     updateStatusBar: () => { calls.statusUpdates += 1; },
     getWorkspaceSettings: () => state.workspaceSettings,
+    getWorkspaceInteractiveMode: (cli) => state.workspaceSettings.interactiveModeByCli?.[cli] ?? "coding",
     saveWorkspaceSettings: (settings) => {
       state.workspaceSettings = settings;
       calls.savedSettings.push({ ...settings });
@@ -1386,31 +1387,18 @@ test("routes special panel messages through the unified router", async (t) => {
   assert.equal(harness.calls.panelStates, 1);
 });
 
-test("the global default is saved without switching the current task and applied on new tabs", async (t) => {
+test("new tabs inherit the current mode and ignore the removed default-mode setting", async (t) => {
   const { deps, calls, restore } = createHarness();
   t.after(restore);
-  let settings: ToolSettingsState = {};
-  deps.readStoredToolSettings = () => settings;
-  deps.updateStoredToolSettings = (update) => {
-    settings = { ...settings, ...update };
-    return true;
-  };
-  await handlePanelMessageWithDeps({ type: "newSession" }, deps);
-  assert.equal(calls.interactiveModes.at(-1)?.mode, "coding");
   for (const mode of ["loop", "loop_plus", "coding"] as const) {
-    const previousModeChanges = calls.interactiveModes.length;
-    await handlePanelMessageWithDeps({ type: "updateSetting", key: "newTaskInteractiveMode", value: mode }, deps);
-    assert.equal(settings.newTaskInteractiveMode, mode);
-    assert.equal(calls.interactiveModes.length, previousModeChanges);
+    deps.getWorkspaceInteractiveMode = () => mode;
     await handlePanelMessageWithDeps({ type: "newSession" }, deps);
     assert.equal(calls.interactiveModes.at(-1)?.mode, mode);
   }
-  await handlePanelMessageWithDeps({ type: "updateSetting", key: "newTaskInteractiveMode", value: "plan" }, deps);
-  assert.equal(settings.newTaskInteractiveMode, "coding");
-  deps.updateStoredToolSettings = () => false;
-  await handlePanelMessageWithDeps({ type: "updateSetting", key: "newTaskInteractiveMode", value: "loop" }, deps);
-  assert.equal(settings.newTaskInteractiveMode, "coding");
-  assert.match(String(calls.errors.at(-1)?.detail), /默认任务模式保存失败/);
+  const previousModeChanges = calls.interactiveModes.length;
+  await handlePanelMessageWithDeps({ type: "updateSetting", key: "newTaskInteractiveMode", value: "loop_plus" }, deps);
+  assert.equal(calls.interactiveModes.length, previousModeChanges);
+  assert.equal(calls.errors.length, 0);
 });
 
 test("chat input height is saved globally and invalid updates leave the preference unchanged", async (t) => {

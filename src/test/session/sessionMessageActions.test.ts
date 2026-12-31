@@ -186,6 +186,7 @@ function createSendPromptHarness(cli: CliName = "opencode"): SendPromptHarness {
     setCurrentCliFromPanelSelection: async (cli) => {
       state.currentCli = cli;
     },
+    getWorkspaceInteractiveMode: (cli) => state.workspaceSettings.interactiveModeByCli?.[cli] ?? "coding",
     disposeInteractiveRunnerIfUnused: () => undefined,
     syncCurrentSessionWithActiveTab: () => null,
     getActiveConfigIdForCli: () => "config-opencode",

@@ -677,14 +677,6 @@ ${CLI_LIST.map((cli) => `                <div class="tool-settings-row">
                 </div>
                 <div id="loopPlusCloneReviewNote" class="tool-settings-note">${i18n.toolSettingsLoopPlusCloneReviewNote}</div>
               </section>
-              <section class="tool-settings-card tool-settings-row" data-mode-requirement="loop-or-loop-plus">
-                <label class="tool-settings-label" for="newTaskInteractiveMode">${i18n.toolSettingsNewTaskInteractiveModeLabel}</label>
-                <select id="newTaskInteractiveMode" class="thinking-select">
-                  <option value="coding">${i18n.interactiveModeCoding}</option>
-                  <option value="loop">${i18n.interactiveModeLoop}</option>
-                  <option value="loop_plus">${i18n.interactiveModeLoopPlus}</option>
-                </select>
-              </section>
               <section class="tool-settings-card" data-mode-requirement="loop-or-loop-plus">
                 <div class="tool-settings-row">
                   <label class="tool-settings-label" for="loopGroupChatMessageLimit">${i18n.toolSettingsLoopGroupChatMessageLimitLabel}</label>

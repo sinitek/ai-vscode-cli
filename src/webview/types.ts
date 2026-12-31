@@ -419,7 +419,6 @@ export type PanelState = {
   chatMessageLimit?: number;
   loopGroupChatMessageLimit?: number;
   hideInstructionBubbles?: boolean;
-  newTaskInteractiveMode: import("../toolSettings").NewTaskInteractiveMode;
   loopPlusDecisionSubtaskMax: number;
   debug: boolean;
   isMac: boolean;

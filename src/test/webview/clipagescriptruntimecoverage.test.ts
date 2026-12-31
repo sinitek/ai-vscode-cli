@@ -4037,31 +4037,13 @@ test("reopening tool settings requests fresh global values and renders the host 
   assert.equal(posted.some((message) => message.type === "updateSetting"), false);
 });
 
-test("default task mode setting does not switch the current task and follows the saved host state", () => {
-  const { api, document, window, posted } = createRuntimeHarness();
-  window.dispatchMessage({ type: "state", payload: createPanelState({ interactiveMode: "loop" }) });
-  document.getElementById("toolSettingsButton").click();
-  document.getElementById("toolSettingsAiTaskTab").click();
-  const select = document.getElementById("newTaskInteractiveMode");
-  assert.equal(select.value, "coding");
-  select.value = "loop_plus";
-  select.dispatchEvent({ type: "change" });
-  assert.deepEqual(posted.at(-1), { type: "updateSetting", key: "newTaskInteractiveMode", value: "loop_plus" });
-  assert.equal(api.state.interactiveMode, "loop");
-  window.dispatchMessage({ type: "state", payload: createPanelState({ newTaskInteractiveMode: "coding", interactiveMode: "loop" }) });
-  assert.equal(select.value, "coding");
-  window.dispatchMessage({ type: "state", payload: createPanelState({ newTaskInteractiveMode: "loop_plus", interactiveMode: "loop" }) });
-  assert.equal(select.value, "loop_plus");
-});
-
-test("new tab appears in the configured mode before host replies and waits for readiness", () => {
+test("new tab inherits the active mode before host replies and waits for readiness", () => {
   const { api, document, window, posted } = createRuntimeHarness();
   const oldTab = { id: "tab-1", cli: "codex", sessionId: "old-session" };
   const snapshot = (activeTabId: string, tabs = [oldTab]) => window.dispatchMessage({
     type: "state", payload: createPanelState({
       conversationTabs: { activeTabId, tabs },
-      newTaskInteractiveMode: "loop_plus",
-      interactiveMode: activeTabId === oldTab.id ? "coding" : "loop_plus",
+      interactiveMode: "loop_plus",
     }),
   });
   snapshot(oldTab.id);

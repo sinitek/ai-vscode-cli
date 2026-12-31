@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { CLI_LIST, LOOP_PLUS_INTERACTIVE_MODE, type CliName, type InteractiveMode, MacTaskShell } from "./cli/types";
+import { CLI_LIST, type CliName, MacTaskShell } from "./cli/types";
 import { migrateLegacyLoopJson } from "./loopLegacyMigration";
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT, normalizeChatMessageLimit } from "./chatMessageLimit";
 import { normalizePromptInputHeight } from "./promptInputHeight";
@@ -15,8 +15,6 @@ export const HISTORY_RETENTION_DAYS_MAX = 3650;
 export const HUMAN_INTERACTION_TIMEOUT_MINUTES_DEFAULT = 15;
 export const HUMAN_INTERACTION_TIMEOUT_MINUTES_MIN = 1;
 export const HUMAN_INTERACTION_TIMEOUT_MINUTES_MAX = 1440;
-
-export type NewTaskInteractiveMode = Exclude<InteractiveMode, "plan">;
 
 export const NOTIFICATION_SETTING_KEYS = [
   "humanInteractionNotifications", "taskCompletionNotifications",
@@ -34,16 +32,11 @@ export function resolveNotificationSettings(settings: Partial<NotificationSettin
   };
 }
 
-export function resolveNewTaskInteractiveMode(value: unknown): NewTaskInteractiveMode {
-  return value === "loop" || value === LOOP_PLUS_INTERACTIVE_MODE ? value : "coding";
-}
-
 export type ToolSettingsState = Partial<NotificationSettings> & {
   debug?: boolean;
   autoAddEditorContextTags?: boolean;
   autoCompactContextAfterRun?: boolean;
   humanInteractionEnabled?: boolean;
-  newTaskInteractiveMode?: NewTaskInteractiveMode;
   loopEnabled?: boolean;
   loopPlusEnabled?: boolean;
   loopPlusCloneReviewEnabled?: boolean;
@@ -108,9 +101,6 @@ export function normalizeToolSettings(value: unknown): ToolSettingsState {
   }
   for (const key of NOTIFICATION_SETTING_KEYS) {
     if (typeof record[key] === "boolean") normalized[key] = record[key];
-  }
-  if ("newTaskInteractiveMode" in record) {
-    normalized.newTaskInteractiveMode = resolveNewTaskInteractiveMode(record.newTaskInteractiveMode);
   }
   if ("chatMessageLimit" in record) {
     normalized.chatMessageLimit = normalizeChatMessageLimit(record.chatMessageLimit);

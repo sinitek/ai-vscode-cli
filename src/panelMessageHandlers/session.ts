@@ -2,7 +2,6 @@ import { countAliveCodexAppServerConnections } from "../interactive/codexAppServ
 import { buildErrorDetail } from "../errorDisplay";
 import { t } from "../i18n";
 import { logError } from "../logger";
-import { resolveNewTaskInteractiveMode } from "../toolSettings";
 import {
   exportSessionHistoryMessagesToTxt,
 } from "../webview/panelFileActions";
@@ -67,6 +66,7 @@ type SessionPanelMessageDeps = Pick<
   | "setPromptHistoryFavorite"
   | "setPromptHistoryGlobal"
   | "setWorkspaceInteractiveModeForCli"
+  | "getWorkspaceInteractiveMode"
   | "readStoredToolSettings"
   | "resetConversationTabSession"
   | "getConfigManagerPanel"
@@ -460,9 +460,10 @@ export function createSessionPanelMessageHandlers(
           return;
         }
         const cli = deps.getCurrentCli();
+        const interactiveMode = deps.getWorkspaceInteractiveMode(cli);
         const sessionId = deps.addConversationTab(cli, null, requestedTabId ? { tabId: requestedTabId } : undefined);
         const tabId = requestedTabId ?? deps.getActiveConversationTabId();
-        deps.setWorkspaceInteractiveModeForCli(cli, resolveNewTaskInteractiveMode(deps.readStoredToolSettings?.()?.newTaskInteractiveMode));
+        deps.setWorkspaceInteractiveModeForCli(cli, interactiveMode);
         await deps.postPanelState();
         if (!requestedTabId || deps.getConversationTabById(requestedTabId)?.cli === cli) {
           deps.sendSessionMessagesToPanel(cli, sessionId, tabId);

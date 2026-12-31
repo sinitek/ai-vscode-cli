@@ -11,8 +11,8 @@ test("tool settings expose only the supported modes and Loop+ clone review prefe
   const aiTaskCards = Array.from(aiTaskPanel.matchAll(/<section\b[^>]*>[\s\S]*?<\/section>/gu), ([card]) => card);
   assert.match(aiTaskCards[0], /id="taskModesCard"/u);
   assert.doesNotMatch(aiTaskCards[0], /data-mode-requirement/u);
-  assert.deepEqual(aiTaskCards.slice(0, 6).map(card => Array.from(card.matchAll(/<(?:input|select)\b[^>]*\bid="([^"]+)"/gu), match => match[1])), [
-    ["loopEnabled", "loopPlusEnabled"], ["loopPlusCloneReviewEnabled"], ["newTaskInteractiveMode"],
+  assert.deepEqual(aiTaskCards.slice(0, 5).map(card => Array.from(card.matchAll(/<(?:input|select)\b[^>]*\bid="([^"]+)"/gu), match => match[1])), [
+    ["loopEnabled", "loopPlusEnabled"], ["loopPlusCloneReviewEnabled"],
     ["loopGroupChatMessageLimit"], ["loopPlusDecisionSubtaskMax"], ["humanInteractionEnabled"],
   ]);
   assert.match(html, /<div id="toolSettingsGeneralPanel" class="tool-settings-panel active" role="tabpanel" aria-labelledby="toolSettingsGeneralTab">[\s\S]*?<\/section>\s*<\/div>\s*<div id="toolSettingsAiTaskPanel"/u);
@@ -30,7 +30,8 @@ test("tool settings expose only the supported modes and Loop+ clone review prefe
   assert.match(html, /仅在支持并行验收的 CLI 中生效/u);
   assert.match(cardContaining("loopPlusCloneReviewEnabled"), /for="loopPlusCloneReviewEnabled">并行验收<\/label>/u);
   assert.doesNotMatch(html, /department|产研部|部门员工|总监|部门组长/u);
-  for (const id of ["newTaskInteractiveMode", "loopGroupChatMessageLimit", "loopPlusDecisionSubtaskMax"]) {
+  assert.doesNotMatch(html, /newTaskInteractiveMode|新建或重置任务的默认模式/u);
+  for (const id of ["loopGroupChatMessageLimit", "loopPlusDecisionSubtaskMax"]) {
     assert.match(cardContaining(id), /data-mode-requirement="loop-or-loop-plus"/);
   }
 });

@@ -20,7 +20,6 @@ import { installVscodeMock } from "../vscodeMock";
 import { LoopPlusCloneReviewRunner } from "../../extensionHost/loopplusclonereviewrunner";
 import { buildCloneReviewPrompt } from "../../extensionHost/loopPlusReviewPrompt";
 import { freezeCloneReviewRequest, type CloneReviewRequest } from "../../loopplusclonereview";
-import type { NewTaskInteractiveMode } from "../../toolSettings";
 
 installVscodeMock();
 import { createRunStatusHarness } from "../webview/tabRunStatusHarness";
@@ -29,7 +28,6 @@ function createHost(initial: {
   state: ConversationTabsState;
   currentCli: CliName;
   modes: Partial<Record<CliName, InteractiveMode>>;
-  newTaskInteractiveMode?: NewTaskInteractiveMode;
   resolveAutoInteractiveModeForConversationTab?: (tab: ConversationTabRecord | null) => InteractiveMode;
   onRestore?: (tabId: string) => Promise<void>;
   runningTabIds?: ReadonlySet<string>;
@@ -111,6 +109,7 @@ function createHost(initial: {
     setCurrentCli,
     getActiveWorkspaceKey: () => "workspace",
     getWorkspaceSettings: () => settings,
+    getWorkspaceInteractiveMode: (cli) => modes[cli] ?? "coding",
     saveWorkspaceSettings: () => undefined,
     getLoopGroupChatTasks: () => [],
     getPrimaryRunTabId: () => null,
@@ -151,7 +150,6 @@ function createHost(initial: {
     setWorkspaceInteractiveModeForCli: (cli, mode) => { modes[cli] = mode; return true; },
     resolveAutoInteractiveModeForConversationTab: initial.resolveAutoInteractiveModeForConversationTab
       ?? ((tab) => contextFor(tab).taskRole === "main" ? "loop_plus" : "coding"),
-    getNewTaskInteractiveMode: () => initial.newTaskInteractiveMode,
     extractSessionId: () => null,
     isLocalSessionId: (sessionId) => sessionId.startsWith("local_"),
     migrateLocalSessionToTargetSession: () => initial.migrateSession?.() ?? true,
@@ -1288,7 +1286,7 @@ for (const cli of CLI_LIST) {
 }
 
 for (const mode of ["coding", "loop", "loop_plus"] as const) {
-  test(`重置 ${mode} 标签时使用保存的新建任务默认模式`, async () => {
+  test(`重置 ${mode} 标签时沿用当前模式`, async () => {
     const state: ConversationTabsState = {
       activeTabId: "old-tab",
       tabs: [{ id: "old-tab", cli: "codex", sessionId: "old-session", sessionIdByCli: { codex: "old-session" }, createdAt: 1 }],
@@ -1296,9 +1294,8 @@ for (const mode of ["coding", "loop", "loop_plus"] as const) {
     const env = createHost({
       state,
       currentCli: "codex",
-      modes: { codex: "loop_plus" },
-      newTaskInteractiveMode: mode,
-      // 即使标签自动推断为 Loop+，重置仍必须使用已保存的默认模式。
+      modes: { codex: mode },
+      // 重置从当前工作区模式读取，不能被 Loop 任务自动推断覆盖。
       resolveAutoInteractiveModeForConversationTab: () => "loop_plus",
     });
 

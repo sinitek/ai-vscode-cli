@@ -117,6 +117,7 @@ export type PanelMessageHandlerDeps = {
   restoreConversationTabConfiguration?: (tabId: string) => Promise<void>;
   updateStatusBar: () => void;
   getWorkspaceSettings: () => WorkspaceSettings;
+  getWorkspaceInteractiveMode: (cli: CliName) => InteractiveMode;
   saveWorkspaceSettings: (settings: WorkspaceSettings) => void;
   /** 设置写回内存缓存（保存失败时不得调用）。 */
   setWorkspaceSettings?: (settings: WorkspaceSettings) => void;

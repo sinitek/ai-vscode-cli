@@ -9,7 +9,6 @@ import {
   normalizeHistoryRetentionDays,
   NOTIFICATION_SETTING_KEYS,
   resolveHumanInteractionTimeoutMinutes,
-  resolveNewTaskInteractiveMode,
   resolveNextEnabledCli,
   type CliEnabledByName,
 } from "../toolSettings";
@@ -76,12 +75,6 @@ export const preferenceSettingCommands: readonly SettingCommand<PreferenceSettin
     if (typeof message.value !== "boolean") return;
     if (!deps.updateStoredToolSettings({ loopPlusCloneReviewEnabled: message.value })) {
       deps.showWebviewError(WEBVIEW_STRINGS.toolSettingsTitle, WEBVIEW_STRINGS.toolSettingsLoopPlusCloneReviewSaveError);
-    }
-  }),
-  command("newTaskInteractiveMode", (message, deps) => {
-    const mode = resolveNewTaskInteractiveMode(message.value);
-    if (message.value === mode && !deps.updateStoredToolSettings({ newTaskInteractiveMode: mode })) {
-      deps.showWebviewError(WEBVIEW_STRINGS.toolSettingsTitle, WEBVIEW_STRINGS.toolSettingsNewTaskInteractiveModeSaveError);
     }
   }),
   command(["autoCompactContextAfterRun", "autoCompactContextBeforeRun"], (message, deps, { workspaceSettings }) => {

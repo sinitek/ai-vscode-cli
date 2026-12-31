@@ -17,7 +17,6 @@ import {
   resolveHumanInteractionTimeoutMinutes,
   resolveLongTermMemoryEnabled,
   resolveLoopPlusCloneReviewEnabled,
-  resolveNewTaskInteractiveMode,
   resolveNextEnabledCli,
   resolveNotificationSettings,
   normalizeHistoryRetentionDays,
@@ -99,14 +98,8 @@ test("chat input height accepts finite pixel heights at or above the three-row m
   }
 });
 
-test("new task mode defaults to Vibe and accepts only the three visible modes", () => {
-  assert.equal(resolveNewTaskInteractiveMode(normalizeToolSettings({}).newTaskInteractiveMode), "coding");
-  for (const mode of ["coding", "loop", "loop_plus"]) {
-    assert.equal(normalizeToolSettings({ newTaskInteractiveMode: mode }).newTaskInteractiveMode, mode);
-  }
-  for (const mode of [null, "plan", "lobster", "Loop+", true, {}]) {
-    assert.equal(normalizeToolSettings({ newTaskInteractiveMode: mode }).newTaskInteractiveMode, "coding");
-  }
+test("legacy new-task mode settings are ignored", () => {
+  assert.deepEqual(normalizeToolSettings({ newTaskInteractiveMode: "loop_plus" }), {});
 });
 
 test("reloading tool settings reads external changes and replaces the cached snapshot", (context) => {
@@ -174,12 +167,10 @@ test("tool settings persist globally without losing other settings", () => {
         assert.deepEqual(settings.readToolSettings(), persisted);
         assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), persisted);
       }
-      for (const mode of ["coding", "loop", "loop_plus"]) {
-        settings.writeToolSettings({ ...settings.readToolSettings(), newTaskInteractiveMode: mode });
-        const persisted = { ...expected, loopGroupChatMessageLimit: 200, hideInstructionBubbles: false, newTaskInteractiveMode: mode };
-        assert.deepEqual(settings.readToolSettings(), persisted);
-        assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), persisted);
-      }
+      settings.writeToolSettings({ ...settings.readToolSettings(), newTaskInteractiveMode: "loop_plus" });
+      const persisted = { ...expected, loopGroupChatMessageLimit: 200, hideInstructionBubbles: false };
+      assert.deepEqual(settings.readToolSettings(), persisted);
+      assert.deepEqual(JSON.parse(fs.readFileSync(filePath, "utf8")), persisted);
     `;
     const result = spawnSync(process.execPath, ["-e", script], { encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr || result.stdout);

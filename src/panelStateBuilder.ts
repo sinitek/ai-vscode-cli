@@ -59,7 +59,7 @@ import {
   LOOP_PLUS_DECISION_SUBTASK_MAX,
   resolveLoopPlusDecisionSubtaskMax,
 } from "./loopPlusDecision";
-import { normalizeCliEnabledByName, resolveHumanInteractionTimeoutMinutes, resolveLoopPlusCloneReviewEnabled, resolveNewTaskInteractiveMode } from "./toolSettings";
+import { normalizeCliEnabledByName, resolveHumanInteractionTimeoutMinutes, resolveLoopPlusCloneReviewEnabled } from "./toolSettings";
 import { LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT, normalizeChatMessageLimit } from "./chatMessageLimit";
 import type { NotificationSettings } from "./toolSettings";
 
@@ -92,7 +92,6 @@ export type PanelStateBuilderDeps = {
   getGlobalChatMessageLimit?: () => number;
   getGlobalLoopGroupChatMessageLimit?: () => number;
   getGlobalHideInstructionBubbles?: () => boolean;
-  getNewTaskInteractiveMode?: () => PanelState["newTaskInteractiveMode"];
   getGlobalLoopPlusDecisionSubtaskMax?: () => number;
   getDebugLogging: typeof getDebugLogging;
   getMacTaskShell: typeof getMacTaskShell;
@@ -216,7 +215,6 @@ export function buildPanelStateWithDeps(deps: PanelStateBuilderDeps): PanelState
     chatMessageLimit: normalizeChatMessageLimit(deps.getGlobalChatMessageLimit?.()),
     loopGroupChatMessageLimit: normalizeChatMessageLimit(deps.getGlobalLoopGroupChatMessageLimit?.(), LOOP_GROUP_CHAT_MESSAGE_LIMIT_DEFAULT),
     hideInstructionBubbles: deps.getGlobalHideInstructionBubbles?.() === true,
-    newTaskInteractiveMode: resolveNewTaskInteractiveMode(deps.getNewTaskInteractiveMode?.()),
     loopPlusDecisionSubtaskMax: resolveLoopPlusDecisionSubtaskMax(
       deps.getGlobalLoopPlusDecisionSubtaskMax?.() ?? LOOP_PLUS_DECISION_SUBTASK_MAX,
     ),

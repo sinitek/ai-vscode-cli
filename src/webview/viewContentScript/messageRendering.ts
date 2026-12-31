@@ -2255,7 +2255,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function showConversationTabSelection(tab) {
-        applyAutoInteractiveModeForTab(tab, isCreatingConversationTab(tab?.id) ? state.newTaskInteractiveMode : undefined);
+        applyAutoInteractiveModeForTab(tab, isCreatingConversationTab(tab?.id) ? state.interactiveMode : undefined);
         syncActiveMessagesFromRuntime();
         syncRunningStateForActiveTab();
         updateContextTokenUsage();
@@ -2274,7 +2274,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         pendingConversationCreate = { tab, previousActiveTabId };
         state.conversationTabs = { ...previousTabs, tabs: [...previousTabs.tabs, tab], activeTabId: tab.id };
         const runtimeState = getConversationRuntimeState(tab.id);
-        runtimeState.interactiveModeSelection = { cli: tab.cli, mode: state.newTaskInteractiveMode };
+        runtimeState.interactiveModeSelection = { cli: tab.cli, mode: state.interactiveMode };
         vscode.postMessage({ type: "newSession", tabId: tab.id });
         showConversationTabSelection(tab);
       }

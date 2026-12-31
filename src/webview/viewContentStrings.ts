@@ -324,8 +324,6 @@ export const WEBVIEW_STRINGS = {
       "全局设置。Vibe 人工交互弹窗，以及 Loop、Loop+ 主任务澄清表单，若在此时限内没有提交，则视为超时。AI 会自行选择最佳方案继续，不记为拒绝，也不进入待复核。默认 15 分钟，范围 1–1440 分钟（最长 24 小时）。",
     promptInputResizeLabel: "调整对话输入框高度",
     promptInputHeightSaveError: "输入框高度保存失败，重新打开面板时将使用上次保存的高度。",
-    toolSettingsNewTaskInteractiveModeSaveError: "默认任务模式保存失败，请重试。",
-    toolSettingsNewTaskInteractiveModeLabel: "新建或重置任务的默认模式",
     toolSettingsLoopPlusDecisionSubtaskMaxLabel: "Loop/Loop+ 单次派发上限",
     toolSettingsLoopPlusDecisionSubtaskMaxTitle:
       "全局设置。限制 Loop 每批、Loop+ 一次 dispatch 或 accept 最多派发的子任务数，并作为 Loop+ 的并发上限。默认 6，范围 1–20。Loop 群聊可为当前任务单独设置 1–30，优先于全局；未设置时继承全局。实际数量取决于可拆分任务和写入冲突，不强制派满；调低上限不会中断已运行的子任务。",
