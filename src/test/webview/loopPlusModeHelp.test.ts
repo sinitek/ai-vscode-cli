@@ -53,7 +53,7 @@ test("将中文模式说明的 Markdown 渲染为两列表格", () => {
   assert.match(chinese, /<table>[\s\S]*<thead>[\s\S]*<tbody>/);
   assert.deepEqual([...chinese.matchAll(/<th>(.*?)<\/th>/g)].map((match) => match[1]), ["模式", "使用说明"]);
   assert.deepEqual([...chinese.matchAll(/<td>(.*?)<\/td>/g)].map((match) => match[1]), [
-    "<strong>Vibe</strong>", "直接执行目标 CLI 任务。",
+    "<strong>Vibe</strong>", "可直接执行当前 CLI 任务，也可指定任意可用 CLI 在独立会话执行子任务；写入委派按本轮明确要求自动授权，并校验工作区与 CLI 权限边界。",
     "<strong>Loop ✅</strong>", "主模型作为项目经理，依据项目规则分发任务并调度多个子模型共同完成。",
     "<strong>Loop+</strong>", "主模型除分发任务外，还作为组长验收功能。发现缺陷后会发起整改。模式更严格、更注重质量，整体速度会比 Loop 慢一些。",
   ]);

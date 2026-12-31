@@ -5,7 +5,10 @@ import * as path from "node:path";
 import { test } from "node:test";
 import * as ts from "typescript";
 import { createVibeDelegationHost } from "../../extensionHost/vibeDelegationHost";
-import { resolveVibeDelegationWriteScope } from "../../extensionHost/vibeDelegationWriteScope";
+import {
+  resolveAutomaticVibeWriteScope,
+  resolveVibeDelegationWriteScope,
+} from "../../extensionHost/vibeDelegationWriteScope";
 import type { PromptRunInput } from "../../promptRunTypes";
 import type { VibeTurn } from "../../vibeDelegationRuntime";
 import type { VibeWriteBoundary } from "../../extensionHost/vibeDelegationPermissions";
@@ -29,6 +32,10 @@ test("the formal Vibe host composition root supplies the production scope resolv
     && property.name.getText(file) === "resolveWriteScope");
   assert.ok(resolver && ts.isPropertyAssignment(resolver));
   assert.equal(resolver.initializer.getText(file), "resolveVibeWriteScope");
+  const automaticResolver = options.properties.find(property => ts.isPropertyAssignment(property)
+    && property.name.getText(file) === "resolveAutomaticWriteScope");
+  assert.ok(automaticResolver && ts.isPropertyAssignment(automaticResolver));
+  assert.equal(automaticResolver.initializer.getText(file), "resolveVibeAutomaticWriteScope");
 });
 
 test("canonicalizes confirmed workspace directories and rejects unsafe or ambiguous roots", t => {
@@ -73,6 +80,34 @@ test("canonicalizes confirmed workspace directories and rejects unsafe or ambigu
   assert.equal(result(["src/feature"]), undefined);
   parentBoundary = { kind: "read-only" };
   assert.equal(result(["src/feature"]), undefined);
+});
+
+test("automatic write scope uses the trusted workspace and narrows to a known writable parent boundary", t => {
+  const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), "vibe-auto-write-scope-"));
+  t.after(() => fs.rmSync(temporaryRoot, { recursive: true, force: true }));
+  const workspaceRoot = path.join(temporaryRoot, "workspace");
+  const parentRoot = path.join(workspaceRoot, "src");
+  const outsideRoot = path.join(temporaryRoot, "outside");
+  fs.mkdirSync(parentRoot, { recursive: true });
+  fs.mkdirSync(outsideRoot);
+
+  let trusted = true;
+  const resolve = (parentBoundary?: VibeWriteBoundary) => resolveAutomaticVibeWriteScope({
+    isTrusted: () => trusted,
+    resolveWorkspaceRoot: key => key === turn.workspaceKey ? workspaceRoot : undefined,
+  }, turn, parentBoundary);
+
+  assert.equal(resolve(), undefined, "missing parent boundary does not prove parent write permission");
+  assert.deepEqual(resolve({ kind: "workspace-write", writableRoots: [parentRoot] }), [fs.realpathSync.native(parentRoot)]);
+  assert.deepEqual(resolve({ kind: "unrestricted" }), [fs.realpathSync.native(workspaceRoot)]);
+  assert.equal(resolve({ kind: "read-only" }), undefined, "a known read-only parent cannot be elevated");
+  assert.equal(resolve({ kind: "workspace-write", writableRoots: [outsideRoot] }), undefined);
+  assert.deepEqual(resolve({ kind: "workspace-write", writableRoots: [temporaryRoot] }), [fs.realpathSync.native(workspaceRoot)],
+    "a parent root above the workspace is narrowed to their intersection");
+
+  trusted = false;
+  assert.equal(resolve({ kind: "workspace-write", writableRoots: [parentRoot] }), undefined,
+    "an untrusted workspace cannot receive automatic write authorization");
 });
 
 test("不同 callId 经宿主确认后把链接别名解析为重合范围并串行执行", async t => {
@@ -148,14 +183,14 @@ test("不同 callId 经宿主确认后把链接别名解析为重合范围并串
     },
   } as Parameters<typeof createVibeDelegationHost>[0]);
 
-  const prompt = "自选两个 CLI 协助修改两个目录项目。";
+  const prompt = "自选两个 CLI 协助修改两个目录项目，先给我看方案。";
   await host.runUserPrompt({
     displayPrompt: prompt, modelPrompt: prompt, contextTags: [], preloadedUserMessageId: "alias-scope-message",
   }, { targetTabId: "parent-tab", performanceMode: "vibe" }, {
     originalPrompt: prompt, isAppend: false, expectedTabId: "parent-tab",
   });
   const proposalState = states.find(state => state.proposal);
-  assert.ok(proposalState);
+  assert.ok(proposalState, JSON.stringify(states));
   const turnId = proposalState.turnId as string;
   const proposalId = (proposalState.proposal as { id: string }).id;
   const firstStarted = new Promise<void>(resolve => { startWaiters[0] = resolve; });
@@ -254,7 +289,7 @@ test("宿主批准前以生产解析器复核信任和父轮写入上限", async
         send: state => states.push(state as unknown as Record<string, unknown>),
       } as Parameters<typeof createVibeDelegationHost>[0]);
 
-      const prompt = "自选两个 CLI 协助修改 feature 目录。";
+      const prompt = "自选两个 CLI 协助修改 feature 目录，先给我看方案。";
       await host.runUserPrompt({ displayPrompt: prompt, modelPrompt: prompt, contextTags: [],
         preloadedUserMessageId: `recheck-${failure}` }, { targetTabId: "parent-tab", performanceMode: "vibe" }, {
         originalPrompt: prompt, isAppend: false, expectedTabId: "parent-tab",

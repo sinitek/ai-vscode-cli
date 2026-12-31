@@ -24,6 +24,31 @@ function resolveDirectory(candidate: string): string | undefined {
   }
 }
 
+/** Derive an automatic write scope from explicit user intent and the trusted workspace. */
+export function resolveAutomaticVibeWriteScope(
+  deps: Pick<VibeWriteScopeDeps, "isTrusted" | "resolveWorkspaceRoot">,
+  turn: VibeTurn,
+  parentBoundary?: VibeWriteBoundary,
+): string[] | undefined {
+  if (!deps.isTrusted()) return undefined;
+
+  const workspaceRoot = resolveDirectory(deps.resolveWorkspaceRoot(turn.workspaceKey) ?? "");
+  if (!workspaceRoot) return undefined;
+  if (!parentBoundary) return undefined;
+  if (parentBoundary.kind === "unrestricted") return [workspaceRoot];
+  if (parentBoundary.kind !== "workspace-write" || parentBoundary.writableRoots.length === 0) return undefined;
+
+  const roots = parentBoundary.writableRoots.map(root => path.isAbsolute(root) ? resolveDirectory(root) : undefined);
+  if (roots.some(root => !root)) return undefined;
+  const intersectedRoots = (roots as string[]).flatMap(root => {
+    if (isWithinRoot(workspaceRoot, root)) return [root];
+    if (isWithinRoot(root, workspaceRoot)) return [workspaceRoot];
+    return [];
+  });
+  const uniqueRoots = [...new Set(intersectedRoots)];
+  return uniqueRoots.length ? uniqueRoots : undefined;
+}
+
 /** The host rejects absolute user input, then rechecks its own canonical absolute roots. */
 export function resolveVibeDelegationWriteScope(
   deps: VibeWriteScopeDeps,

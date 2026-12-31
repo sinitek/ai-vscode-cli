@@ -63,6 +63,10 @@ export type VibeRejectedCall = {
   error: Pick<VibeFailure, "code" | "message">;
 };
 
+export type VibeAutomaticApproval =
+  | { permission: "read" }
+  | { permission: "write"; writeRoots?: readonly string[] };
+
 export type VibeTurnState = {
   type: "vibeDelegationState";
   tabId: string;
@@ -513,7 +517,7 @@ export class VibeDelegationRuntime {
     return this.process(turn, proposal.tasks.map(({ callId, ...input }) => ({ callId, tool: "vibe_run", input })));
   }
 
-  async process(turn: VibeTurn, calls: VibeToolCall[], allowReadExecution = false): Promise<VibeToolResponse[]> {
+  async process(turn: VibeTurn, calls: VibeToolCall[], automaticApproval?: VibeAutomaticApproval): Promise<VibeToolResponse[]> {
     const owner = this.get(turn);
     if (!owner) return [];
     const replies: VibeToolResponse[] = [];
@@ -562,13 +566,36 @@ export class VibeDelegationRuntime {
       replies.push(response);
     }
     if (proposed.length && this.isUsable(owner)) {
-      owner.proposal = { id: randomUUID(), grant: { ...owner.inferredGrant!, maxCalls: proposed.length }, tasks: proposed };
-      if (allowReadExecution && owner.proposal.grant.permission === "read") {
+      const proposal = { id: randomUUID(), grant: { ...owner.inferredGrant!, maxCalls: proposed.length }, tasks: proposed };
+      if (automaticApproval?.permission === "read" && proposal.grant.permission === "read") {
         // Reuse exact-call binding and the second validation without ever
         // publishing a transient approval button for an authorized request.
+        owner.proposal = proposal;
         const accepted = await this.approve(turn, owner.proposal.id);
         if (accepted) replies.push(...accepted);
+      } else if (automaticApproval?.permission === "write" && proposal.grant.permission === "write") {
+        const writeRoots = automaticApproval.writeRoots;
+        if (!writeRoots?.length || writeRoots.some(root => !isAbsolute(root))) {
+          const error = failure("NOT_AUTHORIZED", "当前工作区或父轮次权限不允许自动执行写入子任务。");
+          for (const task of proposal.tasks) {
+            const call: VibeToolCall = { callId: task.callId, tool: "vibe_run", input: task };
+            const response = this.error(call, error);
+            const entry = owner.replies.get(task.callId);
+            if (entry) {
+              entry.response = Promise.resolve(response);
+              entry.rejection = { callId: task.callId, cli: task.cli, error };
+            }
+            replies.push(response);
+          }
+          this.emit(owner);
+        } else {
+          owner.proposal = proposal;
+          const writeScopes = Object.fromEntries(proposal.tasks.map(task => [task.callId, [...writeRoots]]));
+          const accepted = await this.approve(turn, proposal.id, writeScopes);
+          if (accepted) replies.push(...accepted);
+        }
       } else {
+        owner.proposal = proposal;
         this.emit(owner);
       }
     }
@@ -672,7 +699,7 @@ export class VibeDelegationRuntime {
     if (!validation.ok) return this.error(call, validation.error);
     const taskWriteRoots = grant.writeScopes?.[call.callId];
     if (grant.permission === "write" && (!taskWriteRoots?.length || taskWriteRoots.some(root => !isAbsolute(root)))) {
-      return this.error(call, failure("NOT_AUTHORIZED", "写入任务没有绑定本轮用户确认的独立目录范围。"));
+      return this.error(call, failure("NOT_AUTHORIZED", "写入任务没有绑定可核验的工作区目录范围。"));
     }
     const taskGrant = { ...grant, ...(taskWriteRoots ? { taskWriteRoots } : {}) };
     const permission = this.deps.checkPermission(request.cli, owner.turn, taskGrant, validation.value)

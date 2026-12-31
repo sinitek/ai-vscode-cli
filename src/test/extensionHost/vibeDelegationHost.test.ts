@@ -12,11 +12,14 @@ import { toVibeResolvedRun } from "../../extensionHost/vibeDelegationCapabilitie
 import { createVibeDelegationChildExecutor } from "../../extensionHost/vibeDelegationChild";
 import { DSH_VIBE_DELEGATION_PERMISSION_REASON, resolveDshVibeDelegationBoundary } from "../../extensionHost/vibeDelegationDsh";
 import { createVibeDelegationHost } from "../../extensionHost/vibeDelegationHost";
-import { resolveVibeDelegationWriteScope } from "../../extensionHost/vibeDelegationWriteScope";
+import {
+  resolveAutomaticVibeWriteScope,
+  resolveVibeDelegationWriteScope,
+} from "../../extensionHost/vibeDelegationWriteScope";
 import { isThinkingMode } from "../../promptRunState";
 import type { PromptRunInput } from "../../promptRunTypes";
 import type { VibeGrant, VibeRunRequest, VibeToolCall } from "../../vibeDelegationProtocol";
-import type { VibeResolvedRun, VibeRuntimeDeps, VibeTaskState, VibeTurn } from "../../vibeDelegationRuntime";
+import type { VibeFinal, VibeResolvedRun, VibeRuntimeDeps, VibeTaskState, VibeTurn } from "../../vibeDelegationRuntime";
 import type { VibeDelegationRecoverySnapshot } from "../../webview/vibeDelegationProtocol";
 import { installVscodeMock } from "../vscodeMock";
 
@@ -69,7 +72,7 @@ test("the extension reports DSH grant availability and rejects invalid calls bef
 
   const source = ts.createSourceFile("extension.ts", fs.readFileSync("src/extension.ts", "utf8"), ts.ScriptTarget.Latest, true);
   const names = ["resolveVibeWorkspaceRoot", "getVibeParentBoundary", "getVibeTargetBoundary",
-    "readVibeDelegationTargetRestriction", "resolveVibeWriteScope"];
+    "readVibeDelegationTargetRestriction", "resolveVibeWriteScope", "resolveVibeAutomaticWriteScope"];
   const functions = names.map(name => {
     const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(declaration, `missing production ${name}`);
@@ -150,6 +153,7 @@ test("the extension reports DSH grant availability and rejects invalid calls bef
     ...require("../../extensionHost/interactiveLaunchStrategy"),
     DSH_VIBE_DELEGATION_PERMISSION_REASON, resolveDshVibeDelegationBoundary,
     ...require("../../extensionHost/vibeDelegationNativeOptions"),
+    resolveAutomaticVibeWriteScope,
     resolveVibeDelegationWriteScope,
     toVibeResolvedRun,
   }) as {
@@ -231,7 +235,7 @@ test("the extension reports DSH grant availability and rejects invalid calls bef
   assert.deepEqual(directoryReply.clis.map(row => row.cli), [...CLI_LIST]);
   assert.equal(directoryReply.clis.find(row => row.cli === "dsh")?.availability, "pending_verification");
 
-  await assertDshRejection("write-dsh", pendingDsh.revision, "NOT_AUTHORIZED", "写入任务没有绑定本轮用户确认的独立目录范围。",
+  await assertDshRejection("write-dsh", pendingDsh.revision, "NOT_AUTHORIZED", "写入任务没有绑定可核验的工作区目录范围。",
     undefined, { targets: ["dsh"], permission: "write" });
   await assertDshRejection("outside-grant-dsh", pendingDsh.revision, "NOT_AUTHORIZED", "本轮授权未覆盖此次委派，或次数已用完。",
     undefined, { targets: ["codex"], permission: "read" });
@@ -1100,7 +1104,7 @@ test("宿主重启后按父消息与子原生会话归属恢复只读展示", as
 
 async function createWriteProposal(
   overrides: Record<string, unknown> = {},
-  prompt = "请让 Claude 修改第一项目录。",
+  prompt = "请让 Claude 修改第一项目录，先给我看方案再执行。",
 ) {
   let parentRuns = 0;
   const fixture = createHost({
@@ -1141,6 +1145,77 @@ async function createWriteProposal(
     proposalId: (current.proposal as { id: string }).id,
   };
 }
+
+test("明确写入委派自动授权且不弹卡片，写入范围受父轮和工作区边界限制", async t => {
+  const parentBoundaries: Array<VibeFinal["parentWriteBoundary"]> = [
+    undefined,
+    { kind: "read-only" },
+    { kind: "workspace-write", writableRoots: ["/workspace/src"] },
+    { kind: "unrestricted" },
+  ];
+  for (const parentWriteBoundary of parentBoundaries) {
+    const expectedRoots = parentWriteBoundary?.kind === "workspace-write" ? parentWriteBoundary.writableRoots
+      : parentWriteBoundary?.kind === "unrestricted" ? ["/workspace"] : undefined;
+    const starts: Array<{ roots: readonly string[] | undefined; parentBoundary: VibeFinal["parentWriteBoundary"] }> = [];
+    const prompt = "请让 Claude 修改第一项目录。";
+    let fixture!: ReturnType<typeof createHost>;
+    let parentRuns = 0;
+    fixture = createHost({
+      validate: async () => ({ ok: true as const, value: {
+        workspaceKey: "workspace", configId: "claude-profile", model: null, thinkingMode: null,
+        requiresSessionVerification: false,
+      } }),
+      resolveAutomaticWriteScope: (_turn: VibeTurn, boundary?: VibeFinal["parentWriteBoundary"]) => {
+        if (!boundary || boundary.kind === "read-only") return undefined;
+        return boundary.kind === "workspace-write" ? [...boundary.writableRoots] : ["/workspace"];
+      },
+      checkPermission: (_cli: CliName, turn: VibeTurn, grant: VibeGrant) => {
+        starts.push({ roots: grant.taskWriteRoots, parentBoundary: fixture.host.getParentBoundary(turn) });
+        return undefined;
+      },
+      prepareChild: () => ({
+        tabId: "auto-write-child",
+        run: async (input: Parameters<ReturnType<VibeRuntimeDeps["prepareChild"]>["run"]>[0]) => {
+          input.onStarted();
+          return { status: "end" as const, sessionId: "auto-write-session", content: "已修改。" };
+        },
+      }),
+      runPrompt: async (input: PromptRunInput) => {
+        parentRuns++;
+        if (parentRuns > 1) {
+          input.onVibeFinal?.({ status: "end", sessionId: "parent-session", content: "已汇总。" });
+          return;
+        }
+        const challenge = /\[vibe_tool_calls:([^\]]+)\]/u.exec(input.modelPrompt)?.[1];
+        assert.ok(challenge);
+        const call = {
+          callId: "automatic-write-call", tool: "vibe_run",
+          input: { cli: "claude", prompt: "更新第一项目录。", revision: "child-revision" },
+        };
+        input.onVibeFinal?.({
+          status: "end", sessionId: "parent-session", parentWriteBoundary,
+          content: `[vibe_tool_calls:${challenge}]\n${JSON.stringify([call])}\n[/vibe_tool_calls]`,
+        });
+      },
+    });
+
+    await fixture.host.runUserPrompt({
+      displayPrompt: prompt, modelPrompt: prompt, contextTags: [], preloadedUserMessageId: "auto-write-message",
+    }, { targetTabId: "parent-tab", performanceMode: "vibe" }, {
+      originalPrompt: prompt, isAppend: false, expectedTabId: "parent-tab",
+    });
+
+    assert.equal(fixture.states.some(state => state.proposal), false, "automatic write authorization never shows a proposal card");
+    if (expectedRoots) {
+      assert.ok(starts.length > 0);
+      for (const start of starts) assert.deepEqual(start, { roots: expectedRoots, parentBoundary: parentWriteBoundary });
+    } else {
+      assert.equal(starts.length, 0, "missing or read-only parent evidence does not start the child");
+      assert.equal(fixture.states.some(state => (state.rejectedCalls as Array<{ error?: { code?: string } }> | undefined)
+        ?.some(call => call.error?.code === "NOT_AUTHORIZED")), true);
+    }
+  }
+});
 
 test("用户确认逐调用写目录后复核绑定并交给运行时权限交集", async () => {
   let checkedGrant: VibeGrant | undefined;

@@ -267,7 +267,7 @@ import { createModelSettingsHost, schedulingModeForInteractiveMode, type VibeDel
 import { toVibeResolvedRun } from "./extensionHost/vibeDelegationCapabilities";
 import { createExtensionSessionTabsHost } from "./extensionHost/sessionTabs";
 import { createVibeDelegationHost } from "./extensionHost/vibeDelegationHost";
-import { resolveVibeDelegationWriteScope } from "./extensionHost/vibeDelegationWriteScope";
+import { resolveAutomaticVibeWriteScope, resolveVibeDelegationWriteScope } from "./extensionHost/vibeDelegationWriteScope";
 import { createVibeDelegationChildExecutor } from "./extensionHost/vibeDelegationChild";
 import { DSH_VIBE_DELEGATION_PERMISSION_REASON, resolveDshVibeDelegationBoundary } from "./extensionHost/vibeDelegationDsh";
 import { resolveGrokVibeSandboxProfile } from "./extensionHost/vibeDelegationGrok";
@@ -1964,6 +1964,16 @@ function resolveVibeWriteScope(turn: VibeTurn, roots: string[]): string[] | unde
   }, turn, roots);
 }
 
+function resolveVibeAutomaticWriteScope(
+  turn: VibeTurn,
+  parentBoundary?: VibeWriteBoundary,
+): string[] | undefined {
+  return resolveAutomaticVibeWriteScope({
+    isTrusted: () => vscode.workspace.isTrusted,
+    resolveWorkspaceRoot: resolveVibeWorkspaceRoot,
+  }, turn, parentBoundary);
+}
+
 function getVibeTargetBoundary(target: VibePermissionTarget & Partial<Pick<VibeTargetPermissionContext, "ceiling">>): VibeChildBoundary | undefined {
   if (!supportsInteractiveLaunch(target.cli)) return undefined;
   if (target.cli === "grok") {
@@ -2096,6 +2106,7 @@ const vibeDelegationHost = createVibeDelegationHost({
   },
   getWorkspaceKey: () => activeWorkspaceKey,
   resolveWriteScope: resolveVibeWriteScope,
+  resolveAutomaticWriteScope: resolveVibeAutomaticWriteScope,
   readRecoverySnapshots: (cli, sessionId, workspaceKey) => {
     if (workspaceKey !== activeWorkspaceKey || isLocalSessionId(sessionId)
       || !sessionStore[cli]?.sessions.some(record => record.id === sessionId)) return [];

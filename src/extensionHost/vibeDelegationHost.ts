@@ -3,7 +3,7 @@ import { isAbsolute } from "node:path";
 import type { CliName } from "../cli/types";
 import type { PromptRunInput } from "../promptRunTypes";
 import type { VibeDelegationRecoverySnapshot } from "../webview/vibeDelegationProtocol";
-import { allowImmediateVibeRead, asVibeObject, buildVibeBridgeInstruction, inferVibeProposalGrant, isVibeCli, looksLikeVibeToolFrame, type VibeToolCall, type VibeGrant, parseVibeGrant, parseVibeToolFrame } from "../vibeDelegationProtocol";
+import { allowImmediateVibeRead, allowImmediateVibeWrite, asVibeObject, buildVibeBridgeInstruction, inferVibeProposalGrant, isVibeCli, looksLikeVibeToolFrame, type VibeToolCall, type VibeGrant, parseVibeGrant, parseVibeToolFrame } from "../vibeDelegationProtocol";
 import { VibeDelegationRuntime, type VibeFailure, type VibeFinal, type VibeRuntimeDeps, type VibeTurn } from "../vibeDelegationRuntime";
 
 type ParentTarget = { cli: CliName; sessionId: string | null; identity: object; configId: string | null; localSession?: boolean };
@@ -19,6 +19,8 @@ type Parent = {
   holdingEnd: boolean;
   expectsDelegation: boolean;
   allowReadExecution: boolean;
+  allowWriteExecution: boolean;
+  autoWriteRoots?: string[];
   comparison?: VibeGrant;
   hostComparison?: boolean;
   configRevision?: string;
@@ -41,6 +43,7 @@ type HostDeps = Omit<VibeRuntimeDeps, "isCurrent" | "publish"> & {
   persistRecoverySnapshot?(snapshot: VibeDelegationRecoverySnapshot): void;
   verifyRecoveredTaskSession?(snapshot: VibeDelegationRecoverySnapshot, task: VibeDelegationRecoverySnapshot["state"]["tasks"][number]): boolean;
   resolveWriteScope?(turn: VibeTurn, roots: string[]): string[] | undefined;
+  resolveAutomaticWriteScope?(turn: VibeTurn, parentBoundary?: VibeFinal["parentWriteBoundary"]): string[] | undefined;
 };
 
 export function createVibeDelegationHost(deps: HostDeps) {
@@ -236,6 +239,17 @@ export function createVibeDelegationHost(deps: HostDeps) {
     }
   }
 
+  function resolveAutomaticWriteScope(
+    turn: VibeTurn,
+    parentBoundary?: VibeFinal["parentWriteBoundary"],
+  ): string[] | undefined {
+    try {
+      return deps.resolveAutomaticWriteScope?.(turn, parentBoundary);
+    } catch {
+      return undefined;
+    }
+  }
+
   function finishHeldRun(parent: Parent, status: "error" | "stopped"): void {
     if (!parent.holdingEnd) return;
     parent.holdingEnd = false;
@@ -386,7 +400,12 @@ export function createVibeDelegationHost(deps: HostDeps) {
         parent.target.sessionId = after!.sessionId;
         parent.target.localSession = false;
         parent.sessionBound = true;
-        if (parent.iterations === 1) parent.writeBoundary = reply.parentWriteBoundary;
+        if (parent.iterations === 1) {
+          parent.writeBoundary = reply.parentWriteBoundary;
+          if (parent.allowWriteExecution) {
+            parent.autoWriteRoots = resolveAutomaticWriteScope(parent.turn, reply.parentWriteBoundary);
+          }
+        }
         if (parent.comparison) {
           const comparison = parent.comparison;
           const querying = calls?.every(call => call.tool === "vibe_get_options" || call.tool === "vibe_list_clis");
@@ -405,7 +424,9 @@ export function createVibeDelegationHost(deps: HostDeps) {
           }
         }
         if (calls) {
-          const responses = await runtime.process(parent.turn, calls, parent.allowReadExecution);
+          const automaticApproval = parent.allowReadExecution ? { permission: "read" as const }
+            : parent.allowWriteExecution ? { permission: "write" as const, writeRoots: parent.autoWriteRoots } : undefined;
+          const responses = await runtime.process(parent.turn, calls, automaticApproval);
           parent.responses = responses;
           trace(parent, "tools", { responses: responses.map(({ tool, error }) => ({ tool, code: error?.code })),
             taskCount: runtime.state(parent.turn.tabId, parent.turn.turnId)?.tasks.length });
@@ -457,13 +478,17 @@ export function createVibeDelegationHost(deps: HostDeps) {
       turn, target, input, inFlight: false, responses: [], iterations: 0,
       sessionBound: Boolean(target.sessionId && !target.localSession), holdingEnd: false,
       allowReadExecution: request.expectedTabId === tabId && !!inferred && allowImmediateVibeRead(inferred),
+      allowWriteExecution: request.expectedTabId === tabId && !!inferred && allowImmediateVibeWrite(inferred),
       expectsDelegation: request.grant !== undefined || Boolean(inferred),
       comparison: inferred?.permission === "read" && inferred.targets !== "auto" && inferred.targets.length > 1
         && /(?:同时|并行|分别|各自|比较|对比)/.test(inferred.scope) ? inferred : undefined,
       closedTaskIds: new Set(), closingTaskIds: new Set(),
     };
     parents.set(tabId, parent);
-    trace(parent, "bound", { authorization: grant ? "granted" : parent.allowReadExecution ? "read" : inferred ? "proposal" : request.grant === undefined ? "none" : "rejected" });
+    trace(parent, "bound", {
+      authorization: grant ? "granted" : parent.allowReadExecution ? "read" : parent.allowWriteExecution ? "write"
+        : inferred ? "proposal" : request.grant === undefined ? "none" : "rejected",
+    });
     if (request.grant !== undefined && !grant) {
       runtime.reportError(turn, { code: "NOT_AUTHORIZED", message: "委派授权与本轮消息或标签不匹配。" });
     } else if (grant) {

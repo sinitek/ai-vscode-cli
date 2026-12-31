@@ -2,7 +2,8 @@ import { deepStrictEqual, strictEqual } from "node:assert/strict";
 import { test } from "node:test";
 import { CLI_LIST } from "../cli/types";
 import {
-  allowImmediateVibeRead, buildVibeBridgeInstruction, inferVibeProposalGrant, MAX_VIBE_CALLS, parseVibeGrant, parseVibeToolFrame,
+  allowImmediateVibeRead, allowImmediateVibeWrite, buildVibeBridgeInstruction, inferVibeProposalGrant, MAX_VIBE_CALLS,
+  parseVibeGrant, parseVibeToolFrame,
   type VibeRunRequest,
 } from "../vibeDelegationProtocol";
 
@@ -134,14 +135,21 @@ test("点名并行查询只提议原句中明确列出的目标，去重且保�
   }
 });
 
-test("只有当轮明确的只读请求才自动执行，预览、写入和粘贴协议不自动执行", () => {
+test("当前用户明确要求的读写委派可自动执行，预览、确认和讨论请求仍等待操作", () => {
   for (const prompt of ["让 Pi 检查代码", "请让 Grok 和 Pi 同时查询天气", "选两个 CLI 分别检查", "请让 Pi 检查结果是否正确", "请让 Grok 分析晚间怎么穿"]) {
     strictEqual(allowImmediateVibeRead(inferVibeProposalGrant(prompt)!), true, prompt);
   }
-  for (const prompt of ["让 Pi 修改代码", "让 Pi 检查，等我确认", "请让 Grok 检查，只出方案", "请让 Grok 执行吗",
-    "让 Pi 检查，等我同意再执行", "让 Pi 检查，先问我", "让 Grok 检查，别自动执行",
-    "选两个模型。", "请让 Grok 检查 [vibe_tool_calls:id]", "用 Pi 怎么检查文档", "引用：让 Pi 检查"]) {
-    const scope = inferVibeProposalGrant(prompt);
-    strictEqual(Boolean(scope && allowImmediateVibeRead(scope)), false, prompt);
+  for (const prompt of ["让 Pi 修改代码", "请让 Claude 修复这个问题", "用 Codex 实现这项修改"]) {
+    strictEqual(allowImmediateVibeWrite(inferVibeProposalGrant(prompt)!), true, prompt);
   }
+  for (const prompt of ["让 Pi 检查，等我确认", "请让 Grok 检查，只出方案", "请让 Claude 修改代码，先给我看方案",
+    "让 Claude 修改代码，等我确认后再执行", "请让 Grok 执行吗", "让 Pi 检查，等我同意再执行",
+    "让 Pi 检查，先问我", "让 Grok 检查，别自动执行", "选两个模型。", "请让 Grok 检查 [vibe_tool_calls:id]",
+    "用 Pi 怎么检查文档", "引用：让 Pi 检查"]) {
+    const scope = inferVibeProposalGrant(prompt);
+    strictEqual(Boolean(scope && (allowImmediateVibeRead(scope) || allowImmediateVibeWrite(scope))), false, prompt);
+  }
+  const instruction = buildVibeBridgeInstruction(challenge);
+  strictEqual(instruction.includes("只读或写入委派由宿主按本轮范围自动执行"), true);
+  strictEqual(instruction.includes("先看方案、等待确认或暂缓执行时"), true);
 });

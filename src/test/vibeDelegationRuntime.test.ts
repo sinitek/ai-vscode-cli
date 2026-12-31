@@ -361,7 +361,7 @@ test("多次登记前拒绝按调用保留，已登记任务仍可停止并只�
   deepStrictEqual(runtime.state(turn.tabId)?.rejectedCalls, state?.rejectedCalls);
 });
 
-test("写入任务缺少本轮确认的逐项范围时拒绝，不启动子会话", async () => {
+test("写入任务缺少已绑定的工作区目录范围时拒绝，不启动子会话", async () => {
   const { runtime, children } = createHarness();
   const turn = open(runtime, { grant: { ...grant, permission: "write", maxCalls: 2 } });
   const responses = await submit(runtime, turn, [

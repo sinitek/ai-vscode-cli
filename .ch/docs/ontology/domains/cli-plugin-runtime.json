@@ -730,7 +730,7 @@
       "id": "plugin.vibe_cli_delegation",
       "name": "普通 Vibe 跨 CLI 委派",
       "kind": "capability",
-      "description": "普通 Vibe 可查询注册 CLI 和目标选项，并在本轮用户授权后提交指定目标或自主分工的子任务。宿主将轮次与工作区、父对话 Tab、父 CLI、父用户消息和已绑定的父会话关联。授权、提案及子任务视图由当前宿主轮次管理，Webview 按父用户消息 ID 绑定卡片并显示于对应请求下方。点名多目标并行只读比较时，父轮未提交完整方案可由宿主按原问题与当前选项补齐。正文与多个助手工具请求按序显示，回放不触发执行。",
+      "description": "普通 Vibe 可查询注册 CLI 和目标选项，并按当前用户本轮明确要求自动执行指定目标或自主分工的子任务。只读和写入委派都须通过目标身份、选项修订、工作区、父轮及目标 CLI 权限核验。写入范围由当前可信工作区与父轮已核验写入边界求交；缺少父轮写入证据或父轮只读时拒绝启动。用户明确要求先看方案或等待确认时保留提案确认流程。宿主将轮次与工作区、父对话 Tab、父 CLI、父用户消息和已绑定的父会话关联。授权、提案及子任务视图由当前宿主轮次管理，Webview 按父用户消息 ID 绑定卡片并显示于对应请求下方。点名多目标并行只读比较时，父轮未提交完整方案可由宿主按原问题与当前选项补齐。正文与多个助手工具请求按序显示，回放不触发执行。",
       "status": "active",
       "aliases": [
         "Vibe 委派",
@@ -771,6 +771,17 @@
         },
         {
           "path": "src/test/webview/vibeDelegation.test.ts"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "allowImmediateVibeWrite"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationWriteScope.ts",
+          "anchor": "resolveAutomaticVibeWriteScope"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationWriteScope.test.ts"
         }
       ]
     },
@@ -1269,9 +1280,9 @@
     },
     {
       "id": "plugin.rule.vibe_delegation_turn_authorization",
-      "name": "Vibe 用户操作授予本轮委派权限",
+      "name": "Vibe 用户消息授予本轮委派权限",
       "kind": "business_rule",
-      "description": "当前用户通过普通发送提交委派要求。输入区没有独立的委派表单，管理按钮只在有可操作子任务时出现。匹配 Tab 中的明确只读请求由宿主校验分工后自动执行。要求先确认或涉及写入时保留提案确认。授权绑定当前父 Tab 与用户消息，限定目标集合或自主选择、最多 8 次、读写级别和指定的模型、思考力度及修订。自动和手动批准均绑定逐项调用参数。宿主只接受匹配本轮挑战的完整最终协议帧作为模型调用。模型、子结果、协议引用和历史消息均不能授予权限。父轮次结束、停止、关闭或被替换时撤销授权。",
+      "description": "当前用户通过普通发送提交委派要求。输入区没有独立的委派表单，管理按钮只在有可操作子任务时出现。匹配 Tab 中明确要求立即执行的只读或写入请求，校验成功后自动批准，不发布临时确认按钮。写入自动范围取当前可信工作区与父轮已核验写入边界的交集；父轮写入证据缺失、父轮只读或目标边界无法强制时拒绝，不弹确认卡片。用户明确要求先确认时保留提案确认流程，写目录仍按 callId 解析。授权绑定当前父 Tab 与用户消息，限定目标集合或自主选择、最多 8 次、读写级别和指定的模型、思考力度及修订。自动和手动批准均绑定逐项调用参数。宿主只接受匹配本轮挑战的完整最终协议帧作为模型调用。模型、子结果、协议引用和历史消息均不能授予权限。父轮次结束、停止、关闭或被替换时撤销授权。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
@@ -1310,6 +1321,14 @@
         },
         {
           "path": "src/test/vibeDelegationRuntime.test.ts"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "allowImmediateVibeWrite"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationWriteScope.ts",
+          "anchor": "resolveAutomaticVibeWriteScope"
         }
       ]
     },
@@ -1317,7 +1336,7 @@
       "id": "plugin.rule.vibe_delegation_child_boundary",
       "name": "Vibe 委派需匹配宿主可强制的权限边界",
       "kind": "business_rule",
-      "description": "宿主以当前工作区、绑定会话的可信父 VibeTurn 与本轮 grant 的权限交集为上限。父轮缺少原生写入证据时按只读处理。只读授权要求目标强制只读，写授权要求可信且有限的共同写入根。登记、启动前和正文发送前复核权限。原生执行权限必须落在计划边界和最新边界内。父轮失效或目标越界时拒绝。缺少可强制执行的目标限制时返回 PERMISSION_UNAVAILABLE。Claude Runner 可在收到 workspace-write 策略时复制并校验可写根快照，先解析工作区路径，并要求每个可写根位于其范围内且为规范目录，并在工具调用时复核路径；已覆盖路径穿越、区外目标、悬空链接及可写根被替换为指向兄弟目录的链接。写授权须按原提案 callId 绑定已确认目录，核心在登记与正文发送前将该目录与工作区和可信父 VibeTurn 的权限求交。目录缺失、无法核验、父轮没有写授权或超出共同上限时返回 NOT_AUTHORIZED；目标不能强制执行所需边界时返回 PERMISSION_UNAVAILABLE。Claude 的 getVibeTargetBoundary 可为通过交集核验的 taskWriteRoots 提供 workspace-write 计划，Runner 与发送策略会复核根快照和工具路径。正式组合根已向 createVibeDelegationHost 注入 resolveWriteScope。解析按绑定父轮的可信工作区、当前父轮写入边界和用户本次确认的相对目录进行，要求目标是存在的工作区内目录且位于父轮写入上限内，再以规范路径传递；无效或无法核验时拒绝。 Codex 组合根的只读计划仍须接受核心门禁。官方 app-server 0.178.0 的 readOnly=true、networkAccess=false 不能在发送正文前锁定并核验全部工具及自动发现来源。真实 DSH→Codex 创建新线程后，核心核对线程身份、空回合、cwd、审批与沙箱及模型和力度字段，再在 beforeSend、turn/start 和模型请求前以 PERMISSION_UNAVAILABLE 拒绝。两次独立探针观察到线程 MCP 清单仅列 read_file 和 grep，模型仍收到三个 MCP 资源工具，skills/list 仍发现工作区 skill；合成请求按夹具预设返回 400，未执行文件读写，不能推断发生区外读取或 skill 注入。策略保留原 Tab 与独立线程身份复核及模型、力度匹配检查，分别使用 STALE_OPTIONS 和 INVALID_OPTION，当前核心的读取边界拒绝先于该回调。普通 Codex 使用自身回合路径。 Grok 只读委派使用无工具的独立模型会话，复核档案、模型、力度与授权后由宿主发送获准文本。Grok 1.0.122 ACP 无法核验沙箱和工具限制，带工具的 ACP 委派仍被拒绝。ZCode CLI 4.2.0-54、runtime 0.18.4 的受测桌面链路已通过 options、run、wait 并登记独立子会话。两项受控工具预览、独占 MCP PID 回执及三次授权复核均到达，但 Protocol 1 仍不能完整核验执行来源，因此子会话在正文发送前以 PERMISSION_UNAVAILABLE 拒绝并关闭。该失败属于已登记任务，失败卡片的 taskId 关联原父消息；session/send、目标模型请求与工具调用均未发生。该结果只证明受测配置到发送前门禁，不证明只读工具可用、模型执行成功或普通 ZCode 会话受限。此前 ZCode 候选阶段曾在登记前以 TARGET_UNAVAILABLE 失败，这是另一阶段的历史观察，不是本次已登记任务的连续拒绝。普通父端能力与委派目标限制分开核验。DSH 原生只读可区外读取。官方 @deepseek-ai/dsh 0.2.2-rc.5 的委派只读计划要求进程专属配置禁用原生文件、搜索及执行入口，并在新 ACP 会话挂接只提供读取与搜索的工作区 MCP。工具核对真实路径，拒绝区外及越界链接。MCP 进程在握手时固定授权根目录的 dev、ino 和 birthtimeNs，并在每次后续 read_file、grep 及递归收集前后复核，根目录消失或同路径指向其他目录时停止操作。适配器发送前复核版本、授权与激活档案绑定、新会话及实际模型和力度。扩展组合根将 DSH 目标档案 ID 传给模型设置，按该 ID 解析模型参数，并在读取档案前后核对共享激活档案和修订。隔离启动准备继续核对激活档案。宿主在启动准备前后复核激活档案与共享修订，DSH 轮次在启动前、新 ACP 会话持久绑定前、应用模型与力度后及正文提交前再次复核。档案或修订漂移时返回 STALE_OPTIONS 并拒绝正文。通过选项校验后缺少可强制边界返回 PERMISSION_UNAVAILABLE，宿主能核对真实工作区时附 DSH 公开原因。当前 OpenCode 专属入口在 managed-server、configured-attach 和 unavailable 三种端点均于正文前拒绝，受管权限回调只覆盖实际发出的询问。Kimi Code 2.8.1 的 ACP initialize 与版本包协议核对没有发现可将原生工具限制到本次工作区读取及搜索的能力；additionalDirectories 扩展访问范围，plan 不执行工具。隔离空白档案 session/new 返回 Authentication required 仅是初始化观察。独立会话、模型和力度匹配的回归确认缺少边界时在正文前返回 PERMISSION_UNAVAILABLE，prompt 与 verifyBeforeSend 均未调用；此回归不说明在途 DSH 查询失败原因，也不改变 Kimi 父端结论。Pi 的只读入口核验 @earendil-works/pi-coding-agent 1.10.0 或 @mariozechner/pi-coding-agent 0.73.1 的真实 bin，专属扩展仅注册 vibe_read_file 与 vibe_search；会话证据绑定原生 sessionId、sessionFile、真实工作区、扩展/helper 哈希及活动工具清单，宿主发送前校验后才接受 read-only 边界。三次本机回环 RPC 中区内读取与搜索成功，区外路径及越界符号链接被拒绝，写入样本未生成。该工具探针的证据限于指定 canonical 包和隔离合成档案下的模型工具。Pi 只读适配不提供写入计划。没有匹配工作区、激活档案及修订的原生快照时，Pi 只投影已激活档案的模型候选并标记 pending_verification，未知力度禁用；匹配快照才提供该模型已公告的力度。候选不构成执行许可，validateRun 保留 requiresSessionVerification，发送前要求独立新会话及真实 read-only 证据，缺失或类型不符返回 PERMISSION_UNAVAILABLE。OpenCode 1.19.6 隔离合成目录的真实 serve、健康检查及 stdio MCP 连接成功；全局 deny 下工具枚举仍列 bash、edit、write，未列 MCP read_file、grep。枚举不能证明模型可调用内置工具或不能调用 MCP，尚无新会话、受控调用或原生权限事件证据，故 OpenCode 仍在正文前返回 PERMISSION_UNAVAILABLE。实际可执行性须结合当前宿主接线和原生会话证据核实。 共享运行时按各写任务绑定的 taskWriteRoots 比较范围。已知目录相同或存在祖先/后代包含关系时串行，路径组件比较不证明文件系统别名或目录身份等价；仅已授权、可证明互斥且各自目标边界可强制的写任务可并行。缺少逐任务范围的写调用在登记前以 NOT_AUTHORIZED 拒绝，范围重叠继续排队，读任务之间可并行且读写互斥。提示词、模型帧和模型自报路径不能补出范围。正式宿主组合已接通 resolveWriteScope，页面确认的相对目录会在绑定父轮的可信工作区内按当前父轮写入边界解析，并以规范路径交给共享调度；路径缺失、越界或无法核验时拒绝。6 项正式目录测试覆盖边界复核，并确认真实目录与指向该目录的 junction 经不同 callId 规范化为同一根后串行。8 项 Chromium 页面到正式宿主测试使用正式解析器，子执行器是替身。原 3 项 Claude 集成中的确认由夹具构造；本机合成 SSE 与官方 Claude Code 2.1.346 下，获准 Write 落盘，兄弟目录及其链接目标被拒绝。另有独立 Chromium 点击用例经正式宿主和解析器到真实 Claude，父端及消息桥为模拟；该用例与隔离副本中的旧 scoped Write 共 2 项通过，不把旧 3 项与新页面用例合计为 4 项完整链路通过。真实桌面 DSH→Claude 确认目录并发出 vibe_run 后，因父回合未传可信写边界而由宿主以 NOT_AUTHORIZED 拒绝，Claude 未启动且无写入回传。模型响应均来自本机合成服务。目标执行能力仍由各 CLI 的独立边界检查决定。 持久化的恢复快照仅供历史展示，剥离 grant、proposal 及写范围；历史记录不构成重新授权。 父轮仅可用本轮 vibe_run、vibe_wait 或控制回执返回的结构化 taskId 管理所属子任务；vibe_control 不增加原 grant，不可控制兄弟父轮、普通会话或失效任务。补充执行绑定原任务、子 Tab、工作区、目标档案及修订，须重新核对原轮授权、原任务权限范围、模型与力度。运行时只为已启动且仍活动的 Pi 子任务尝试原生追加。发送前再次核对原授权、任务和子 Tab 归属、活动 runner 和原生会话、工作区、目标档案及修订、模型、力度和会话只读证据。许可或绑定变化时拒绝追加；同会话追加的实际权限不得超出原任务边界。旧尝试结算后才可重建原生会话，发送前必须核验新会话身份，实际边界须同时符合原任务、续派计划及当前权限。",
+      "description": "宿主以当前工作区、绑定会话的可信父 VibeTurn 与本轮 grant 的权限交集为上限。父轮缺少原生写入证据时按只读处理。只读授权要求目标强制只读，写授权要求可信且有限的共同写入根。登记、启动前和正文发送前复核权限。原生执行权限必须落在计划边界和最新边界内。父轮失效或目标越界时拒绝。缺少可强制执行的目标限制时返回 PERMISSION_UNAVAILABLE。Claude Runner 可在收到 workspace-write 策略时复制并校验可写根快照，先解析工作区路径，并要求每个可写根位于其范围内且为规范目录，并在工具调用时复核路径；已覆盖路径穿越、区外目标、悬空链接及可写根被替换为指向兄弟目录的链接。明确写入请求无需确认卡片，自动范围取当前可信工作区与可信父 VibeTurn 已核验写入边界的交集；父边界缺失、只读或不可核验时拒绝。用户明确要求先确认时，写授权仍按原提案 callId 绑定已确认目录，并在登记与正文发送前将该目录与工作区和可信父 VibeTurn 的权限求交。目录缺失、无法核验、父轮没有写授权或超出共同上限时返回 NOT_AUTHORIZED；目标不能强制执行所需边界时返回 PERMISSION_UNAVAILABLE。Claude 的 getVibeTargetBoundary 可为通过交集核验的 taskWriteRoots 提供 workspace-write 计划，Runner 与发送策略会复核根快照和工具路径。正式组合根已向 createVibeDelegationHost 注入 resolveWriteScope。解析按绑定父轮的可信工作区、当前父轮写入边界和用户本次确认的相对目录进行，要求目标是存在的工作区内目录且位于父轮写入上限内，再以规范路径传递；无效或无法核验时拒绝。 Codex 组合根的只读计划仍须接受核心门禁。官方 app-server 0.178.0 的 readOnly=true、networkAccess=false 不能在发送正文前锁定并核验全部工具及自动发现来源。真实 DSH→Codex 创建新线程后，核心核对线程身份、空回合、cwd、审批与沙箱及模型和力度字段，再在 beforeSend、turn/start 和模型请求前以 PERMISSION_UNAVAILABLE 拒绝。两次独立探针观察到线程 MCP 清单仅列 read_file 和 grep，模型仍收到三个 MCP 资源工具，skills/list 仍发现工作区 skill；合成请求按夹具预设返回 400，未执行文件读写，不能推断发生区外读取或 skill 注入。策略保留原 Tab 与独立线程身份复核及模型、力度匹配检查，分别使用 STALE_OPTIONS 和 INVALID_OPTION，当前核心的读取边界拒绝先于该回调。普通 Codex 使用自身回合路径。 Grok 只读委派使用无工具的独立模型会话，复核档案、模型、力度与授权后由宿主发送获准文本。Grok 1.0.122 ACP 无法核验沙箱和工具限制，带工具的 ACP 委派仍被拒绝。ZCode CLI 4.2.0-54、runtime 0.18.4 的受测桌面链路已通过 options、run、wait 并登记独立子会话。两项受控工具预览、独占 MCP PID 回执及三次授权复核均到达，但 Protocol 1 仍不能完整核验执行来源，因此子会话在正文发送前以 PERMISSION_UNAVAILABLE 拒绝并关闭。该失败属于已登记任务，失败卡片的 taskId 关联原父消息；session/send、目标模型请求与工具调用均未发生。该结果只证明受测配置到发送前门禁，不证明只读工具可用、模型执行成功或普通 ZCode 会话受限。此前 ZCode 候选阶段曾在登记前以 TARGET_UNAVAILABLE 失败，这是另一阶段的历史观察，不是本次已登记任务的连续拒绝。普通父端能力与委派目标限制分开核验。DSH 原生只读可区外读取。官方 @deepseek-ai/dsh 0.2.2-rc.5 的委派只读计划要求进程专属配置禁用原生文件、搜索及执行入口，并在新 ACP 会话挂接只提供读取与搜索的工作区 MCP。工具核对真实路径，拒绝区外及越界链接。MCP 进程在握手时固定授权根目录的 dev、ino 和 birthtimeNs，并在每次后续 read_file、grep 及递归收集前后复核，根目录消失或同路径指向其他目录时停止操作。适配器发送前复核版本、授权与激活档案绑定、新会话及实际模型和力度。扩展组合根将 DSH 目标档案 ID 传给模型设置，按该 ID 解析模型参数，并在读取档案前后核对共享激活档案和修订。隔离启动准备继续核对激活档案。宿主在启动准备前后复核激活档案与共享修订，DSH 轮次在启动前、新 ACP 会话持久绑定前、应用模型与力度后及正文提交前再次复核。档案或修订漂移时返回 STALE_OPTIONS 并拒绝正文。通过选项校验后缺少可强制边界返回 PERMISSION_UNAVAILABLE，宿主能核对真实工作区时附 DSH 公开原因。当前 OpenCode 专属入口在 managed-server、configured-attach 和 unavailable 三种端点均于正文前拒绝，受管权限回调只覆盖实际发出的询问。Kimi Code 2.8.1 的 ACP initialize 与版本包协议核对没有发现可将原生工具限制到本次工作区读取及搜索的能力；additionalDirectories 扩展访问范围，plan 不执行工具。隔离空白档案 session/new 返回 Authentication required 仅是初始化观察。独立会话、模型和力度匹配的回归确认缺少边界时在正文前返回 PERMISSION_UNAVAILABLE，prompt 与 verifyBeforeSend 均未调用；此回归不说明在途 DSH 查询失败原因，也不改变 Kimi 父端结论。Pi 的只读入口核验 @earendil-works/pi-coding-agent 1.10.0 或 @mariozechner/pi-coding-agent 0.73.1 的真实 bin，专属扩展仅注册 vibe_read_file 与 vibe_search；会话证据绑定原生 sessionId、sessionFile、真实工作区、扩展/helper 哈希及活动工具清单，宿主发送前校验后才接受 read-only 边界。三次本机回环 RPC 中区内读取与搜索成功，区外路径及越界符号链接被拒绝，写入样本未生成。该工具探针的证据限于指定 canonical 包和隔离合成档案下的模型工具。Pi 只读适配不提供写入计划。没有匹配工作区、激活档案及修订的原生快照时，Pi 只投影已激活档案的模型候选并标记 pending_verification，未知力度禁用；匹配快照才提供该模型已公告的力度。候选不构成执行许可，validateRun 保留 requiresSessionVerification，发送前要求独立新会话及真实 read-only 证据，缺失或类型不符返回 PERMISSION_UNAVAILABLE。OpenCode 1.19.6 隔离合成目录的真实 serve、健康检查及 stdio MCP 连接成功；全局 deny 下工具枚举仍列 bash、edit、write，未列 MCP read_file、grep。枚举不能证明模型可调用内置工具或不能调用 MCP，尚无新会话、受控调用或原生权限事件证据，故 OpenCode 仍在正文前返回 PERMISSION_UNAVAILABLE。实际可执行性须结合当前宿主接线和原生会话证据核实。 共享运行时按各写任务绑定的 taskWriteRoots 比较范围。已知目录相同或存在祖先/后代包含关系时串行，路径组件比较不证明文件系统别名或目录身份等价；仅已授权、可证明互斥且各自目标边界可强制的写任务可并行。缺少逐任务范围的写调用在登记前以 NOT_AUTHORIZED 拒绝，范围重叠继续排队，读任务之间可并行且读写互斥。提示词、模型帧和模型自报路径不能补出范围。正式宿主组合已接通 resolveWriteScope，页面确认的相对目录会在绑定父轮的可信工作区内按当前父轮写入边界解析，并以规范路径交给共享调度；路径缺失、越界或无法核验时拒绝。6 项正式目录测试覆盖边界复核，并确认真实目录与指向该目录的 junction 经不同 callId 规范化为同一根后串行。8 项 Chromium 页面到正式宿主测试使用正式解析器，子执行器是替身。原 3 项 Claude 集成中的确认由夹具构造；本机合成 SSE 与官方 Claude Code 2.1.346 下，获准 Write 落盘，兄弟目录及其链接目标被拒绝。另有独立 Chromium 点击用例经正式宿主和解析器到真实 Claude，父端及消息桥为模拟；该用例与隔离副本中的旧 scoped Write 共 2 项通过，不把旧 3 项与新页面用例合计为 4 项完整链路通过。真实桌面 DSH→Claude 确认目录并发出 vibe_run 后，因父回合未传可信写边界而由宿主以 NOT_AUTHORIZED 拒绝，Claude 未启动且无写入回传。模型响应均来自本机合成服务。目标执行能力仍由各 CLI 的独立边界检查决定。 持久化的恢复快照仅供历史展示，剥离 grant、proposal 及写范围；历史记录不构成重新授权。 父轮仅可用本轮 vibe_run、vibe_wait 或控制回执返回的结构化 taskId 管理所属子任务；vibe_control 不增加原 grant，不可控制兄弟父轮、普通会话或失效任务。补充执行绑定原任务、子 Tab、工作区、目标档案及修订，须重新核对原轮授权、原任务权限范围、模型与力度。运行时只为已启动且仍活动的 Pi 子任务尝试原生追加。发送前再次核对原授权、任务和子 Tab 归属、活动 runner 和原生会话、工作区、目标档案及修订、模型、力度和会话只读证据。许可或绑定变化时拒绝追加；同会话追加的实际权限不得超出原任务边界。旧尝试结算后才可重建原生会话，发送前必须核验新会话身份，实际边界须同时符合原任务、续派计划及当前权限。",
       "status": "active",
       "applies_to": [
         "plugin.extension_host",
@@ -1640,6 +1659,10 @@
         },
         {
           "path": "src/test/vibeDelegationProtocol.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationWriteScope.ts",
+          "anchor": "resolveAutomaticVibeWriteScope"
         }
       ]
     },
