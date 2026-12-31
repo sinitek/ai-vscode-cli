@@ -3,6 +3,8 @@ import assert = require("node:assert/strict");
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import { runInNewContext } from "node:vm";
+import * as ts from "typescript";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -15,6 +17,9 @@ import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
 import type { InteractiveTabRun } from "../../extensionHost/promptExecutionShared";
 
 const { createPromptInteractiveRuntimeHost } = require("../../extensionHost/promptInteractiveRuntime") as typeof import("../../extensionHost/promptInteractiveRuntime");
+const { createInteractiveLaunchStrategies } = require("../../extensionHost/interactiveLaunchStrategy") as typeof import("../../extensionHost/interactiveLaunchStrategy");
+const { createModelSettingsHost } = require("../../extensionHost/modelSettings") as typeof import("../../extensionHost/modelSettings");
+const configService = require("../../config/configService") as typeof import("../../config/configService");
 const { prepareDshIsolatedLaunch } = require("../../extensionHost/dshInteractiveLaunch") as typeof import("../../extensionHost/dshInteractiveLaunch");
 const { buildDshLaunchArgs, redactDshDiagnostic } = require("../../interactive/dshAppServerProtocol") as typeof import("../../interactive/dshAppServerProtocol");
 const {
@@ -35,6 +40,116 @@ const WIRE = toDshModelWireValue(DSH_VERIFIED_MODEL_ID);
 const ACP_ID = "9a871318-21c4-4603-8e65-693ba8589abe";
 
 type RuntimeDeps = Parameters<typeof createPromptInteractiveRuntimeHost>[0];
+
+async function createDshLaunchFromCompositionRoot(context: test.TestContext) {
+  const source = ts.createSourceFile("extension.ts", await fs.readFile("src/extension.ts", "utf8"), ts.ScriptTarget.Latest, true);
+  const declarations = source.statements.filter(ts.isVariableStatement).flatMap(statement => [...statement.declarationList.declarations]);
+  const settings = declarations.find(declaration => declaration.name.getText(source) === "modelSettingsHost");
+  const launchHost = declarations.find(({ initializer }) => initializer && ts.isCallExpression(initializer)
+    && initializer.expression.getText(source) === "createPromptInteractiveRuntimeHost");
+  const options = launchHost?.initializer && ts.isCallExpression(launchHost.initializer) ? launchHost.initializer.arguments[0] : undefined;
+  assert.ok(settings && options && ts.isObjectLiteralExpression(options));
+  const resolver = options.properties.filter(ts.isPropertyAssignment).find(property => property.name.getText(source) === "resolveDshModelWireForRun");
+  assert.ok(resolver);
+  const script = ts.transpileModule(`const ${settings.getText(source)}; (${resolver.initializer.getText(source)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const configId = "authorized-dsh";
+  const ordinaryConfigId = "ordinary-dsh";
+  let selection = { configId, revision: "r1", ready: true, profileDigest: null };
+  let duringProfileRead = () => {};
+  let profileExists = true;
+  const readSelection = context.mock.method(configService, "readSharedConfigSelection", async (cli: CliName, initialize?: unknown) => {
+    assert.equal(cli, "dsh");
+    assert.equal(initialize, undefined);
+    return selection;
+  });
+  const readProfile = context.mock.method(configService, "getConfigById", async (cli: CliName, id: string) => {
+    assert.equal(cli, "dsh");
+    assert.ok(id === configId || id === ordinaryConfigId);
+    duringProfileRead();
+    if (!profileExists) return null;
+    const profile = JSON.parse(createDshExampleProfileText());
+    profile.models = [{ ...profile.models[0], id, name: id }];
+    profile.acpModel = id;
+    const content = JSON.stringify(profile);
+    return { id, name: id, platform: cli, content, configContent: content };
+  });
+  const resolveDshModelWireForRun: RuntimeDeps["resolveDshModelWireForRun"] = runInNewContext(script, {
+    createModelSettingsHost,
+    readVibeDelegationTargetRestriction: () => undefined,
+    currentCli: "dsh", activeWorkspaceKey: "fixture-workspace",
+    getWorkspacePreferredConfigIdForCli: () => ordinaryConfigId,
+    modelStore: {}, workspaceSettings: {}, promptHistoryStore: { items: [] },
+    openCodeThinkingState: {}, openCodeSmallThinkingState: {}, openCodeModelsState: undefined,
+    openCodeThinkingContextKey: "", openCodeThinkingConfigId: null,
+    openCodeThinkingExactModels: { main: null, subtask: null }, openCodeThinkingRequestId: 0,
+  });
+  const prepareLaunch = context.mock.fn(async (_input: { expectedProfileId?: string | null }) => ({
+    agentArgs: [], env: {}, isolatedHome: "/isolated/dsh-home",
+  }));
+  const launch = createInteractiveLaunchStrategies({
+    getEffectiveCliArgs: () => [],
+    resolveDshModelWireForRun,
+    prepareDshInteractiveLaunch: prepareLaunch,
+  }).dsh;
+  const input = {
+    requestedModel: null, selectedModel: null, thinkingMode: "high" as const,
+    interactiveMode: "coding" as const, tabId: "fixture-tab", sessionId: null,
+  };
+  const child = {
+    ...input,
+    vibeChild: { configId, cwd: process.cwd(), workspaceKey: "fixture-workspace", boundary: { kind: "read-only" as const } },
+  };
+  return {
+    launch, child, input, configId, ordinaryConfigId, readSelection, readProfile, prepareLaunch,
+    setSelection: (next: Partial<typeof selection>) => { selection = { ...selection, ...next }; },
+    onReadProfile: (callback: () => void) => { duringProfileRead = callback; },
+    removeProfile: () => { profileExists = false; },
+  };
+}
+
+test("DSH launch uses the authorized profile through the production resolver, with legacy defaults for ordinary modes", async (context) => {
+  const fixture = await createDshLaunchFromCompositionRoot(context);
+  const { launch, child, input, configId, ordinaryConfigId, readProfile, readSelection, prepareLaunch } = fixture;
+  const delegated = await launch.prepare(child);
+  assert.equal(delegated.dshModelWire, toDshModelWireValue(configId));
+  assert.equal(prepareLaunch.mock.calls[0].arguments[0].expectedProfileId, configId);
+  assert.deepEqual(readProfile.mock.calls.map(({ arguments: args }) => args[1]), [configId]);
+  assert.equal(readSelection.mock.callCount(), 2);
+
+  for (const interactiveMode of ["coding", "loop", "loop_plus"] as const) {
+    const ordinary = await launch.prepare({ ...input, interactiveMode });
+    assert.equal(ordinary.dshModelWire, toDshModelWireValue(ordinaryConfigId), interactiveMode);
+  }
+  assert.deepEqual(readProfile.mock.calls.slice(1).map(({ arguments: args }) => args[1]), Array(3).fill(ordinaryConfigId));
+  assert.ok(prepareLaunch.mock.calls.slice(1).every(({ arguments: args }) => args[0].expectedProfileId === undefined));
+  assert.equal(readSelection.mock.callCount(), 2);
+});
+
+test("DSH delegated model resolution rejects another active profile before reading a model", async (context) => {
+  const fixture = await createDshLaunchFromCompositionRoot(context);
+  fixture.setSelection({ configId: fixture.ordinaryConfigId });
+  await assert.rejects(async () => fixture.launch.prepare(fixture.child), { code: "STALE_OPTIONS" });
+  assert.equal(fixture.readProfile.mock.callCount(), 0);
+  assert.equal(fixture.prepareLaunch.mock.callCount(), 0);
+});
+
+test("DSH delegated model resolution rejects a revision change during the authorized profile read", async (context) => {
+  const fixture = await createDshLaunchFromCompositionRoot(context);
+  fixture.onReadProfile(() => fixture.setSelection({ revision: "r2" }));
+  await assert.rejects(async () => fixture.launch.prepare(fixture.child), { code: "STALE_OPTIONS" });
+  assert.deepEqual(fixture.readProfile.mock.calls.map(({ arguments: args }) => args[1]), [fixture.configId]);
+  assert.equal(fixture.prepareLaunch.mock.callCount(), 0);
+});
+
+test("DSH delegated model resolution rejects a missing authorized profile without a fallback", async (context) => {
+  const fixture = await createDshLaunchFromCompositionRoot(context);
+  fixture.removeProfile();
+  await assert.rejects(async () => fixture.launch.prepare(fixture.child), { code: "STALE_OPTIONS" });
+  assert.deepEqual(fixture.readProfile.mock.calls.map(({ arguments: args }) => args[1]), [fixture.configId]);
+  assert.equal(fixture.prepareLaunch.mock.callCount(), 0);
+});
 
 type FakeRunner = {
   start: (options?: { requireResume?: boolean }) => Promise<{ acpSessionId: string; resumed: boolean; retainedLocalSessionId: string | null }>;
@@ -620,7 +735,11 @@ test("DSH isolated launch copies the patch and keeps the key out of args", async
       content: JSON.stringify(profile),
     });
     assert.equal(activated.ok, true);
-    const launch = await prepareDshIsolatedLaunch({ sessionKey: "local_1" });
+    await assert.rejects(
+      prepareDshIsolatedLaunch({ sessionKey: "local_1", expectedProfileId: "another-profile" }),
+      /does not match the delegated target/,
+    );
+    const launch = await prepareDshIsolatedLaunch({ sessionKey: "local_1", expectedProfileId: "acme" });
     assert.deepEqual(buildDshLaunchArgs(launch.agentArgs), ["--profile", "acp", "--patch", launch.patchPath]);
     assert.equal(launch.env.DSH_HOME, launch.isolatedHome);
     assert.equal(launch.env.DSH_PERMISSION_MODE, "danger-full-access");

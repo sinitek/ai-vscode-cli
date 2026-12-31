@@ -1,6 +1,7 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 import type { InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
+import type { CodexInteractiveRunner, CodexStreamHandlers } from "../../interactive/codexRunner";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -58,4 +59,69 @@ test("recovered Loop+ main turns use the tab session to keep their Codex runner 
 
   await createCodexInteractiveTurnStrategy().runAttempt(port);
   assert.deepEqual(calls, ["managed", "run"]);
+});
+
+test("Codex Vibe commits the new native ID only after authorized dispatch", async t => {
+  for (const change of ["none", "tab-during-check", "model", "effort", "existing-session"] as const) {
+    await t.test(change, async () => {
+      const tab = { cli: "codex" as const, sessionId: change === "existing-session" ? "parent-thread" : null as string | null };
+      let activeTab = tab;
+      const calls: string[] = [];
+      const port = {
+        vibeCodexChild: {
+          async beforeSend(effective: { nativeSessionId?: string }) {
+            assert.equal(tab.sessionId, null);
+            assert.equal(effective.nativeSessionId, "new-thread");
+            calls.push("authorize");
+            if (change === "tab-during-check") activeTab = { ...tab };
+          },
+          onSent() { assert.equal(tab.sessionId, "new-thread"); calls.push("sent"); },
+        },
+        cli: "codex", tabId: "child-tab", runId: "child-run", attemptPrompt: "子任务正文",
+        activeConfigId: "active-profile", selectedModel: "selected-model", thinkingMode: "off", uiSessionId: null,
+        interactiveRunnerManager: { getOrCreateCodexRunner: () => assert.fail("不应复用共享 runner") },
+        getConversationTabById: () => activeTab,
+        resolveInteractiveMappedId: () => null,
+        resolveCodexInteractiveSelection: () => null,
+        updateProcessTitle: () => undefined,
+        updateSessionForNewRun: (id: string) => { tab.sessionId = id; calls.push("adopt"); },
+        syncInteractiveRunEntry: () => undefined,
+        isCurrentRunActive: () => true,
+        canHandleStructuredHumanInteractionRequest: () => false,
+        setStopCurrentTurn: () => undefined,
+        setPromptAppender: (append: unknown) => assert.equal(append, undefined),
+        settleInteractiveAttempt: async () => "return" as const,
+        logInfo: () => undefined,
+      } as unknown as InteractiveTurnAttemptPort;
+      const strategy = createCodexInteractiveTurnStrategy(options => {
+        assert.equal(options.threadId, null);
+        assert.equal(options.model, "selected-model");
+        return {
+          async runStreamed(prompt: string, handlers: CodexStreamHandlers) {
+            assert.equal(prompt, "子任务正文");
+            handlers.onThreadId("new-thread");
+            assert.equal(calls.length, 0);
+            await options.vibeChild!.beforeSend({
+              model: change === "model" ? "other-model" : "selected-model",
+              thinkingMode: change === "effort" ? "low" : "off",
+            });
+            calls.push("dispatch");
+            options.vibeChild!.onSent();
+          },
+          getThreadId: () => "new-thread",
+          disposeVibeChild: async () => { calls.push("dispose"); },
+        } as unknown as CodexInteractiveRunner;
+      });
+
+      if (change === "none") {
+        assert.equal(await strategy.runAttempt(port), "return");
+        assert.deepEqual(calls, ["authorize", "dispatch", "adopt", "sent", "dispose"]);
+      } else {
+        const code = change === "model" || change === "effort" ? "INVALID_OPTION" : "STALE_OPTIONS";
+        await assert.rejects(strategy.runAttempt(port), { code });
+        assert.equal(tab.sessionId, change === "existing-session" ? "parent-thread" : null);
+        assert.ok(!calls.includes("dispatch"));
+      }
+    });
+  }
 });

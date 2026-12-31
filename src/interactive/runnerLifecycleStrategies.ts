@@ -568,6 +568,7 @@ export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
   canReuse(entry, prepared) {
     return entry.command === prepared.options.command && entry.cwd === prepared.options.cwd
       && entry.sessionPath === (prepared.options.sessionPath ?? null)
+      && entry.vibeReadOnlyWorkspaceRoot === prepared.options.vibeReadOnlyWorkspaceRoot
       && entry.configFingerprint === prepared.options.configFingerprint
       && (entry.env?.PI_CODING_AGENT_DIR ?? "") === (prepared.options.env?.PI_CODING_AGENT_DIR ?? "")
       && sameStringList(entry.args, prepared.options.args)
@@ -576,17 +577,20 @@ export const piRunnerLifecycleStrategy: StrategyForCli<"pi"> = {
   applyReuse(entry, prepared) {
     Object.assign(entry, { command: prepared.options.command, args: copyArgs(prepared.options.args), cwd: prepared.options.cwd,
       sessionPath: prepared.options.sessionPath ?? null, configFingerprint: prepared.options.configFingerprint,
+      vibeReadOnlyWorkspaceRoot: prepared.options.vibeReadOnlyWorkspaceRoot,
       thinkingMode: prepared.options.thinkingMode,
       interactiveMode: prepared.options.interactiveMode, model: prepared.options.model, env: prepared.options.env });
   },
   createRunner(prepared) {
     return new PiInteractiveRunner({ command: prepared.options.command, args: prepared.options.args, cwd: prepared.options.cwd,
-      sessionPath: prepared.options.sessionPath, env: prepared.options.env });
+      sessionPath: prepared.options.sessionPath, vibeReadOnlyWorkspaceRoot: prepared.options.vibeReadOnlyWorkspaceRoot,
+      env: prepared.options.env });
   },
   createRegistration(prepared, runner) {
     return { cli: "pi", sessionId: prepared.sessionId, runner, thinkingMode: prepared.options.thinkingMode,
       interactiveMode: prepared.options.interactiveMode, model: prepared.options.model, command: prepared.options.command,
       args: copyArgs(prepared.options.args), cwd: prepared.options.cwd, sessionPath: prepared.options.sessionPath ?? null,
+      vibeReadOnlyWorkspaceRoot: prepared.options.vibeReadOnlyWorkspaceRoot,
       configFingerprint: prepared.options.configFingerprint, env: prepared.options.env };
   },
   applySetMetadata(entry, input) {

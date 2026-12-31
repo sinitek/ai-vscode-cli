@@ -400,6 +400,10 @@ export function readKimiConfigOptions(source: unknown): KimiConfigOption[] {
   return options;
 }
 
+export function hasKimiConfigOptions(source: unknown): boolean {
+  return findConfigOptions(source) !== null;
+}
+
 export function readKimiConfigOption(
   options: readonly KimiConfigOption[],
   id: string,
@@ -640,7 +644,7 @@ export function classifyKimiSessionUpdate(update: Record<string, unknown>): Kimi
   }
   if (kind === "config_option_update") {
     const configOptions = readKimiConfigOptions(update);
-    return configOptions.length > 0 ? { type: "config", configOptions } : { type: "ignored" };
+    return hasKimiConfigOptions(update) ? { type: "config", configOptions } : { type: "ignored" };
   }
   if (kind === "usage_update") {
     return { type: "usage", used: update.used, size: update.size };

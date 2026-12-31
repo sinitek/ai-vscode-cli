@@ -1,5 +1,4 @@
 import { reviewWithEvidence, type BatchEvidenceReader, type EvidenceSlot } from "./loopPlusReviewEvidence";
-import { spawn } from "cross-spawn";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
@@ -7,10 +6,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
 import { mapThinkingModeToGrokEffort } from "../cli/types";
 import { serializeGrokToml } from "../config/grokToml";
-import { requestChildShutdown } from "../interactive/codexRunnerProcess";
 import { readGrokReviewProvider, type GrokReviewIdentity } from "../interactive/grokReviewProvider";
 import type { CloneReviewRoute } from "../loopplusclonereview";
 import type { ReviewDiagnosticReason, TransportStep } from "./loopplusclonereviewdiagnostics";
@@ -19,6 +16,8 @@ import { readBounded, grokResponseText, ReviewProviderReadError, exceptionDiagno
   type ReviewProviderRequest } from "./loopPlusReviewProvider";
 import type { ProviderResponseDiagnostic } from "../loopPlusReviewProviderReasons";
 import { CLONE_REVIEW_READY_PROMPT, CLONE_REVIEW_READY_RESPONSE } from "../loopplusclonereview";
+
+import { isolatedGrokEnvironment, nativeTurn, query, streamText, type GrokProcess } from "./isolatedGrokTurn";
 
 const WIRE_LIMIT = 4 * 1024 * 1024;
 
@@ -39,60 +38,6 @@ export function grokReviewRoute(identity: GrokReviewIdentity, configId: string |
     mainSessionId: identity.mainSessionId, model: identity.model, thinking };
 }
 
-// The CLI also requests session titles and summaries. Answer those locally. Only an
-// exact user turn in the expected seed/fork history may claim the single provider call.
-function query(prompt: string) { return `<user_query>\n${prompt}\n</user_query>`; }
-
-function streamText(model: string, answer: string) {
-  const base = { id: randomUUID(), created: Math.floor(Date.now() / 1000), object: "chat.completion.chunk", model };
-  const chunks = [{ delta: { role: "assistant", content: answer }, finish_reason: null }, { delta: {}, finish_reason: "stop" }];
-  return chunks.map(choice => "data: " + JSON.stringify({ ...base, choices: [{ index: 0, ...choice }] }) + "\n\n").join("") + "data: [DONE]\n\n";
-}
-
-function reviewerEnvironment(root: string, cwd: string): NodeJS.ProcessEnv {
-  const home = join(root, "home");
-  const env: NodeJS.ProcessEnv = { HOME: home, USERPROFILE: home, GROK_HOME: join(home, ".grok"), PWD: cwd,
-    XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_DATA_HOME: home, APPDATA: home, LOCALAPPDATA: home,
-    TMPDIR: root, TEMP: root, TMP: root, NO_PROXY: "127.0.0.1" };
-  for (const key of ["PATH", "SystemRoot", "ComSpec", "PATHEXT", "LANG"]) {
-    if (process.env[key]) env[key] = process.env[key];
-  }
-  return env;
-}
-
-type GrokReviewProcess = { identity: GrokReviewIdentity; cwd: string; env: NodeJS.ProcessEnv; systemPrompt: string; signal: AbortSignal };
-
-async function nativeTurn(process: GrokReviewProcess, args: string[], session: string, prompt: string): Promise<string> {
-  const { identity: { executable, model, wireModel, effort }, cwd, env, systemPrompt, signal } = process;
-  signal.throwIfAborted();
-  const flags = ["--no-auto-update", "--no-memory", "--permission-mode", "dontAsk", "--deny", "*", "--no-subagents",
-    "--disable-web-search", "--system-prompt-override", systemPrompt, "--model", model, "--reasoning-effort", effort, "--output-format", "stream-json", ...args, "-p"];
-  const child = spawn(executable, flags, createCliProcessPolicy().spawnOptions(executable, { cwd, baseEnvironment: env }));
-  const closed = once(child, "close");
-  const stop = () => requestChildShutdown(child, "terminate");
-  signal.addEventListener("abort", stop, { once: true });
-  child.stderr?.resume();
-  child.stdin!.on("error", stop);
-  child.stdin!.end(prompt);
-  try {
-    const [stdout, [code]] = await Promise.all([readBounded(child.stdout!, WIRE_LIMIT), closed]);
-    signal.throwIfAborted();
-    const frames = stdout.trim().split(/\r?\n/u).map(line => JSON.parse(line));
-    const init = frames[0];
-    const result = frames[frames.length - 1];
-    if (code !== 0 || frames.some(frame => frame.session_id !== session) || init?.type !== "system" || init.subtype !== "init"
-      || init.cwd !== cwd || (init.model !== model && init.model !== wireModel) || result?.type !== "result"
-      || result.subtype !== "success" || result.is_error !== false || typeof result.result !== "string") {
-      throw new Error("Grok 未确认验收会话或回执。");
-    }
-    return result.result;
-  } finally {
-    signal.removeEventListener("abort", stop);
-    if (child.exitCode === null && child.signalCode === null) stop();
-    await closed.catch(() => undefined);
-  }
-}
-
 export function createGrokReviewTransport(identity: GrokReviewIdentity, expected: CloneReviewRoute, readEvidence?: BatchEvidenceReader,
   providerRequest?: ReviewProviderRequest): VerifiedCloneReviewTransport {
   return {
@@ -108,7 +53,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
 
       const root = await mkdtemp(join(await realpath(tmpdir()), "loopplus-grok-review-"));
       const cwd = join(root, "workspace");
-      const env = reviewerEnvironment(root, cwd);
+      const env = isolatedGrokEnvironment(root, cwd);
       const seed = randomUUID();
       const sessionId = randomUUID();
       const seedPrompt = `Initialize empty Loop+ seed ${seed}.`;
@@ -117,7 +62,7 @@ export function createGrokReviewTransport(identity: GrokReviewIdentity, expected
       const systemPrompt = `Review frozen Loop+ evidence in isolation. Reviewer ${sessionId}.`;
       const lifetime = new AbortController();
       const closed = lifetime.signal;
-      const process: GrokReviewProcess = { identity, cwd, env, systemPrompt, signal: closed };
+      const process: GrokProcess = { identity, cwd, env, systemPrompt, signal: closed };
       let turn: { prompt: string; history: string[]; phase: "local" | "ready" | "review"; reportCount: number; claimed: boolean;
         slot?: EvidenceSlot; answer?: string } | undefined;
       const server = createServer(async (request, response) => {

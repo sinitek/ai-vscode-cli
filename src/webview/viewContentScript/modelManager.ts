@@ -104,6 +104,7 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           vscode.postMessage({ type: "setPiSessionModel", tabId, sessionId, configId, model });
           return;
         }
+        const modelChanged = (state.selectedModel || "") !== model;
         state.selectedModel = model;
         if (state.selectedModelsByCli) {
           state.selectedModelsByCli[state.currentCli] = model;
@@ -115,6 +116,19 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           configId: getCurrentModelConfigId(),
           tabId: getActiveConversationTabId(),
         });
+        if (modelChanged && state.interactiveMode === "coding") {
+          if (state.currentCli === "dsh") {
+            state.dshReasoningOptions = getDshReasoningOptionsForModel(model);
+          } else if (state.currentCli === "zcode") {
+            state.zcodeThinkingOptions = null;
+          } else if (state.currentCli === "kimi-code") {
+            state.kimiThinkingOptions = [];
+            state.kimiThinkingOptionsAdvertised = false;
+          }
+          // The reply publishes the new model's own preference. Applying a
+          // fallback now could overwrite it using the previous model's value.
+          syncGenericThinkingOptions(false);
+        }
       }
 
       function reportModelManagerInspection(cli, configId) {
@@ -276,57 +290,41 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
       }
 
       function updateModelSelectOptions() {
-        if (!elements.modelSelect) {
-          return;
-        }
-        elements.modelSelect.innerHTML = "";
-        if (state.currentCli === "pi") {
-          const options = getCurrentPiSessionOptions();
-          const models = options?.models || [];
-          if (!models.length) {
-            const placeholder = document.createElement("option");
-            placeholder.value = "";
-            placeholder.textContent = options?.error || (options ? "当前 Pi 配置无可用模型"
-              : getPiSessionBinding()?.configId ? "正在读取 Pi 模型…" : "请选择 Pi 配置");
-            elements.modelSelect.appendChild(placeholder);
-          }
-          models.forEach((model) => {
-            const option = document.createElement("option");
-            option.value = model.value;
-            option.textContent = model.label;
-            elements.modelSelect.appendChild(option);
-          });
-          elements.modelSelect.value = options?.currentModel || "";
-          syncPiModelControls();
-          return;
-        }
-        const availableModels = getModelsForCurrentCli();
-        elements.modelSelect.disabled = false;
+        const select = elements.modelSelect;
+        if (!select) return;
 
-        if (!cliUsesConfigDeclaredModels() || availableModels.length === 0) {
-          const configDeclared = cliUsesConfigDeclaredModels();
-          const defaultOption = document.createElement("option");
-          defaultOption.value = "";
-          defaultOption.textContent = getNoConfiguredModelLabel(state.currentCli);
-          defaultOption.disabled = configDeclared;
-          elements.modelSelect.appendChild(defaultOption);
+        const cli = state.currentCli;
+        const piOptions = cli === "pi" ? getCurrentPiSessionOptions() : null;
+        const projection = cli === "pi"
+          ? projectVibePiModelSelection(piOptions?.models || [], piOptions?.currentModel || null)
+          : projectVibeModelSelection(
+            cli,
+            getModelsForCurrentCli(cli),
+            state.modelLabelsByCli?.[cli],
+            state.selectedModel ?? null,
+            state.configuredDefaultModelsByCli?.[cli],
+          );
+        select.innerHTML = "";
+        if (projection.options.length === 0 && getWebviewCliModelStrategy(cli).describeModelOptions().supportsModelSelection) {
+          const placeholder = document.createElement("option");
+          placeholder.value = "";
+          placeholder.disabled = true;
+          placeholder.textContent = cli === "pi"
+            ? piOptions?.error || (piOptions ? getNoConfiguredModelLabel(cli)
+              : getPiSessionBinding()?.configId ? "正在读取 Pi 模型…" : "请选择 Pi 配置")
+            : getNoConfiguredModelLabel(cli);
+          select.appendChild(placeholder);
         }
-
-        availableModels.forEach((modelName) => {
+        projection.options.forEach(({ value, label, enabled }) => {
           const option = document.createElement("option");
-          option.value = modelName;
-          option.textContent = getModelOptionLabel(state.currentCli, modelName);
-          elements.modelSelect.appendChild(option);
+          option.value = value;
+          option.textContent = label;
+          option.disabled = !enabled;
+          select.appendChild(option);
         });
-
-        appendModelManageOption(elements.modelSelect, state.currentCli);
-
-        const nextValue = typeof state.selectedModel === "string" ? state.selectedModel : "";
-        if (nextValue && availableModels.includes(nextValue)) {
-          elements.modelSelect.value = nextValue;
-          return;
-        }
-        elements.modelSelect.value = cliUsesConfigDeclaredModels() ? availableModels[0] || "" : "";
+        appendModelManageOption(select, cli);
+        select.value = projection.selected ?? "";
+        if (cli === "pi") syncPiModelControls();
       }
 
       function cliSupportsLoopRoleModelSelection(cli = state.currentCli) {
@@ -440,29 +438,6 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         return t(i18nKeyByIssue[issueKey] || i18nKeyByIssue[issue.code] || "openCodeModelIssueGeneric");
       }
 
-      function getOpenCodeModelOptionLabel(model) {
-        const ref = model && typeof model.ref === "string" ? model.ref.trim() : "";
-        const rawLabel = model && typeof model.label === "string" ? model.label : "";
-        const label = rawLabel.trim();
-        const legacyRefSuffix = ref ? " (" + ref + ")" : "";
-        const legacyRefOnlyLabel = legacyRefSuffix.trim();
-        const suffixCandidate = rawLabel.trimEnd();
-        const normalizedLabel = label === legacyRefOnlyLabel
-          ? ""
-          : legacyRefSuffix && suffixCandidate.endsWith(legacyRefSuffix)
-            ? suffixCandidate.slice(0, -legacyRefSuffix.length).trim()
-            : label;
-        if (normalizedLabel && normalizedLabel !== ref) {
-          return normalizedLabel;
-        }
-        const modelId = model && typeof model.modelId === "string" ? model.modelId.trim() : "";
-        if (modelId) {
-          return modelId;
-        }
-        const separatorIndex = ref.lastIndexOf("/");
-        return separatorIndex >= 0 ? ref.slice(separatorIndex + 1) : ref;
-      }
-
       function updateOpenCodeRoleModelSelect(selectElement, role) {
         if (!selectElement || (typeof isSelectFocused === "function" && isSelectFocused(selectElement))) {
           return;
@@ -470,8 +445,10 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
         const payload = state.openCodeModels || normalizeOpenCodeModelsPayload(null);
         const models = Array.isArray(payload.models) ? payload.models : [];
         const selectedRef = role === "subtask" ? payload.selectedSubtaskRef : payload.selectedMainRef;
-        const validRefs = new Set(models.map((model) => model.ref));
-        const nextValue = selectedRef && validRefs.has(selectedRef) ? selectedRef : "";
+        const projection = projectVibeOpenCodeModelSelection(
+          models, selectedRef, role === "subtask" ? payload.configSmallRef : payload.configPrimaryRef,
+        );
+        const nextValue = projection.selected ?? "";
         if (role === "subtask") {
           payload.selectedSubtaskRef = nextValue || null;
           payload.selectedSmallRef = payload.selectedSubtaskRef;
@@ -480,17 +457,18 @@ export const VIEW_CONTENT_SCRIPT_MODEL_MANAGER = `      let modelManagerTarget =
           payload.selectedPrimaryRef = payload.selectedMainRef;
         }
         selectElement.innerHTML = "";
-        if (models.length === 0) {
+        if (projection.options.length === 0) {
           const placeholderOption = document.createElement("option");
           placeholderOption.value = "";
           placeholderOption.textContent = t("openCodeNoConfiguredModel");
           placeholderOption.disabled = true;
           selectElement.appendChild(placeholderOption);
         } else {
-          models.forEach((model) => {
+          projection.options.forEach(({ value, label, enabled }) => {
             const option = document.createElement("option");
-            option.value = model.ref;
-            option.textContent = getOpenCodeModelOptionLabel(model);
+            option.value = value;
+            option.textContent = label;
+            option.disabled = !enabled;
             selectElement.appendChild(option);
           });
         }

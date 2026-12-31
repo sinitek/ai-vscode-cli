@@ -621,7 +621,16 @@ async function executeSendPromptMessage(
       ...(loopPlusSchedulingMode ? { schedulingMode: loopPlusSchedulingMode } : {}),
     });
   } else {
-    await deps.runPrompt(preparedPromptInput, { targetTabId: promptTargetTabId, performanceMode: "vibe" });
+    if (deps.runVibePrompt && promptTargetTabId && !loopSubtaskContext) {
+      await deps.runVibePrompt(preparedPromptInput, promptTargetTabId, {
+        originalPrompt: trimmed,
+        expectedTabId: requestedTabId ?? undefined,
+        grant: message.vibeDelegationGrant,
+        isAppend: Boolean(message.pauseBeforeSend),
+      });
+    } else {
+      await deps.runPrompt(preparedPromptInput, { targetTabId: promptTargetTabId, performanceMode: "vibe" });
+    }
     if (loopSubtaskContext && promptTargetTabId) {
       const wakeOptions = {
         tabId: promptTargetTabId,

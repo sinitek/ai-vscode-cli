@@ -51,7 +51,7 @@ import {
   isHiddenRetryEligibleAttempt,
   waitForHiddenRetryDelay,
 } from "../promptRetry";
-import { buildHiddenRetryPrompt, buildThinkingPrompt, redactPromptArg } from "../promptRuntime";
+import { buildHiddenRetryPrompt, buildThinkingPrompt, readVibeFinalText, redactPromptArg } from "../promptRuntime";
 import type { LoopTaskRole, RunActivity, TaskRunDraft, TaskRunStatus } from "../promptRunState";
 import { extractSessionId } from "../sessionLifecycle";
 import { createSubagentProgressController, type SubagentProgressLabels } from "../subagentProgress";
@@ -83,7 +83,7 @@ type PromptOneShotRuntimeHostDeps = {
     loopTaskId: string;
   }) => ChatMessage[];
   appendAssistantChunk: (chunk: string, kind?: ChatMessage["kind"]) => ChatMessage | void;
-  appendCompletionMessage: (status: TaskRunStatus, failureDetail?: string) => void;
+  appendCompletionMessage: (status: TaskRunStatus, options?: { failureDetail?: string; holdVibeTurn?: boolean }) => void;
   appendMessageToStore: (target: ChatMessage[], message: ChatMessage) => void;
   appendSystemMessage: (content: string) => void;
   appendTraceLines: (chunk: string) => void;
@@ -1082,6 +1082,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         void logError("runPrompt-one-shot-missing-final-conclusion", payload);
       },
       finalizeMissingFinalConclusion: async ({ missingConclusionMessage, hiddenRetryCount }) => {
+        input.onVibeFinal?.({ status: "error", sessionId: activeSessionId });
         const userMessageText = buildHiddenRetryFailureMessage({
           hiddenRetryCount,
           maxRetries: HIDDEN_RETRY_MAX_RETRIES,
@@ -1092,15 +1093,20 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         });
         sendRunStatus("error", userMessageText);
         appendSystemMessage(userMessageText);
-        appendCompletionMessage("error", missingConclusionMessage);
+        appendCompletionMessage("error", { failureDetail: missingConclusionMessage });
         persistActiveMessages();
         clearActiveRun();
         if (input.throwOnError) {
           throw new Error(userMessageText);
         }
       },
-      finalizeSuccessfulExit: async ({ finalMessageTarget }) => {
-        appendCompletionMessage("end");
+      finalizeSuccessfulExit: async ({ finalMessageTarget, currentAttemptHasAssistantAnswer, openCodeOutput }) => {
+        const holdVibeTurn = input.onVibeFinal?.({
+          status: "end", sessionId: successfulSessionId,
+          content: currentAttemptHasAssistantAnswer && !openCodeOutput.errorText
+            ? openCodeOutput.finalText ?? readVibeFinalText(finalMessageTarget, userMessageId) : undefined,
+        }) === true;
+        appendCompletionMessage("end", { holdVibeTurn });
         persistActiveMessages();
         if (input.onClassicLoopMainReply) {
           const replyId = classicMainReply?.message.id;
@@ -1121,6 +1127,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         const completion = {
           sessionId: successfulSessionId,
           durationMs: successfulDurationMs,
+          holdVibeTurn,
         };
         clearActiveRun();
         return completion;
@@ -1141,6 +1148,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         appendSystemMessage(buildHiddenRetryQueuedMessage(context.hiddenRetryCount));
       },
       finalizeFailedAttempt: async ({ attemptResult, failureMessage, hiddenRetryCount, openCodeOutput, stdoutLength, stderrLength }) => {
+        input.onVibeFinal?.({ status: "error", sessionId: activeSessionId });
         const isNotFound = attemptResult.type === "error" && (attemptResult.error as NodeJS.ErrnoException).code === "ENOENT";
         const rawUserMessage = isNotFound
           ? buildCliCommandNotFoundMessage(runCli, startupCommand, process.platform, t)
@@ -1177,7 +1185,9 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         appendSystemMessage(userMessage);
         flushOpenCodeJsonlBuffer(appendOpenCodeAssistantChunk);
         flushTraceBuffer();
-        appendCompletionMessage("error", attemptResult.type === "error" ? failureMessage : userMessage);
+        appendCompletionMessage("error", {
+          failureDetail: attemptResult.type === "error" ? failureMessage : userMessage,
+        });
         persistActiveMessages();
         clearActiveRun();
         if (attemptResult.type === "error" && isCliCommandRepairableError(attemptResult.error)) {

@@ -222,10 +222,13 @@ export function buildDshInitializeParams(): Record<string, unknown> {
   };
 }
 
-export function buildDshSessionNewParams(cwd: string): Record<string, unknown> {
+export function buildDshSessionNewParams(
+  cwd: string,
+  mcpServers: readonly Record<string, unknown>[] = [],
+): Record<string, unknown> {
   return {
     cwd,
-    mcpServers: [],
+    mcpServers: [...mcpServers],
   };
 }
 

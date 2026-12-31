@@ -20,6 +20,7 @@ import { SYSTEM_TRACE_STYLES } from "../../webview/viewContentStyles/systemTrace
 import { TASKLIST_STYLES } from "../../webview/viewContentStyles/tasklist";
 import { TOAST_MISC_STYLES } from "../../webview/viewContentStyles/toastMisc";
 import { TYPING_STATUS_STYLES } from "../../webview/viewContentStyles/typingStatus";
+import { VIBE_DELEGATION_STYLES } from "../../webview/viewContentStyles/vibeDelegation";
 
 type StaticHtmlInput = Parameters<typeof buildWebviewStaticHtml>[0];
 
@@ -532,6 +533,7 @@ test("concatenates all static style modules and keeps key selectors available", 
     OVERLAYS_MODALS_STYLES,
     TOAST_MISC_STYLES,
     TASKLIST_STYLES,
+    VIBE_DELEGATION_STYLES,
     DISABLED_BUTTON_STYLES,
   ].join("");
   const html = buildHtml({ webviewStyles: WEBVIEW_STYLES });

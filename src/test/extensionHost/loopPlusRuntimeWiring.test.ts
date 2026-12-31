@@ -508,6 +508,7 @@ test("production stop closures keep internal cancel off the parent gate", async 
 
     harness.cancelInvocation(fixture.target.tabId);
     harness.cancelInvocation(fixture.target.tabId);
+    assert.deepEqual(harness.delegationStopTabIds, [subtaskA.tabId]);
     assert.deepEqual(harness.parentStopIds, []);
     assert.deepEqual(harness.fallbackTaskIds, []);
     assert.equal(fixture.parkedSubtaskIds().includes("B"), true);
@@ -555,6 +556,7 @@ test("production stop closures keep internal cancel off the parent gate", async 
 
     harness.stopLoopRunsForTask(taskId);
     await waitForLoopPlus(() => fixture.readTask(taskId)?.status === "stopped", "group stop");
+    assert.deepEqual(harness.delegationStopTabIds, [subtaskA.tabId, "classic-tab"]);
     assert.deepEqual(harness.parentStopIds, [taskId]);
     assert.equal(fixture.parkedSubtaskIds().includes("B"), false);
     assert.equal((fixture.readTask(taskId)?.loopPlus as { parentStopped?: boolean }).parentStopped, true);
@@ -686,12 +688,15 @@ test("user main-tab stop closes the gate before aborting every Loop+ runner", as
       taskRole: "main",
       onStop: () => undefined,
     });
-    for (const parked of fixture.parkedAttempts()) {
+    const parkedAttempts = fixture.parkedAttempts();
+    for (const parked of parkedAttempts) {
       harness.noteTab(parked.tabId, { taskRole: "subtask", loopTaskId: taskId });
       harness.attachParallel(parked.tabId, {
         loopTaskId: taskId,
         taskRole: "subtask",
         onStop: () => {
+          assert.deepEqual(harness.parentStopIds, [taskId]);
+          assert.deepEqual(harness.delegationStopTabIds, [fixture.target.tabId]);
           if (fixture.parkedSubtaskIds().includes(parked.subtaskId)) {
             fixture.releaseParked(parked.subtaskId);
           }
@@ -705,10 +710,12 @@ test("user main-tab stop closes the gate before aborting every Loop+ runner", as
     fixture.adapter.host().checkWaitingMainTasks();
     assert.deepEqual(fixture.readTask(taskId)?.supplementalRequirements, stopped.supplementalRequirements);
     assert.equal(fixture.mainCalls.length, mainCalls);
+    assert.deepEqual(harness.delegationStopTabIds, [fixture.target.tabId]);
     assert.deepEqual(harness.parentStopIds, [taskId]);
     assert.deepEqual(harness.userStopSources, ["ai-panel"]);
     assert.equal((fixture.readTask(taskId)?.loopPlus as { parentStopped?: boolean }).parentStopped, true);
     assert.deepEqual(fixture.parkedSubtaskIds(), []);
+    assert.deepEqual([...harness.stoppedTabs].sort(), parkedAttempts.map(attempt => attempt.tabId).sort());
     assert.equal(harness.stoppedTabs.includes("classic-tab"), false);
     assert.equal(fixture.hostMessages.includes("loop-plus-stopped"), true);
     harness.stopRunForTab(fixture.target.tabId);

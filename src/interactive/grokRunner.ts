@@ -1,7 +1,7 @@
 import type { ChildProcess } from "child_process";
 import type { Readable } from "stream";
 import { spawn } from "cross-spawn";
-import { buildGrokAgentStdioArgs, getGrokAgentArgs, getGrokCommand } from "../cli/config";
+import { buildGrokAgentStdioArgs, getGrokAgentArgs, getGrokCommand, type GrokSandboxProfile } from "../cli/config";
 import { mapThinkingModeToGrokEffort } from "../cli/types";
 import { readGrokActiveModelHasOwnCredential } from "../config/grokConfig";
 import { ensureGrokReasoningConfig } from "../config/grokReasoningConfig";
@@ -104,13 +104,25 @@ export type GrokRunnerOptions = {
   thinkingMode?: unknown;
   model?: string | null;
   localSessionId?: string | null;
+  sandboxProfile?: GrokSandboxProfile;
   spawnImpl?: GrokSpawn;
+};
+
+/** Records the requested launch profile and ACP handshake, not runtime sandbox enforcement. */
+export type GrokSandboxLaunchRecord = {
+  profile: GrokSandboxProfile;
+  cwd: string;
+  command: string;
+  acpHandshakeComplete: boolean;
 };
 
 export type GrokSessionInfo = {
   acpSessionId: string;
   resumed: boolean;
   retainedLocalSessionId: string | null;
+  model?: string | null;
+  thinkingMode?: string | null;
+  sandboxLaunch?: GrokSandboxLaunchRecord;
 };
 
 export type GrokCompactionResult = {
@@ -143,6 +155,9 @@ export class GrokInteractiveRunner {
   private streamFailure: string | null = null;
   private activeReplay: GrokReplayStream | null = null;
   private reasoningNotice: string | null = null;
+  private effectiveModel: string | null = null;
+  private effectiveThinkingMode: string | null = null;
+  private sandboxLaunchRecord?: GrokSandboxLaunchRecord;
   private stderrText = "";
   private reviewIdentity?: GrokReviewIdentity;
   private readonly acpClient: GrokAcpClient;
@@ -162,7 +177,7 @@ export class GrokInteractiveRunner {
         throw new GrokAcpClientError("Invalid user question response", -32603);
       }
       return response;
-    });
+    }, Boolean(options.sandboxProfile));
   }
 
   public isReusable(): boolean {
@@ -180,6 +195,9 @@ export class GrokInteractiveRunner {
         acpSessionId: this.sessionId,
         resumed: true,
         retainedLocalSessionId: String(this.options.localSessionId ?? "").trim() || null,
+        model: this.effectiveModel,
+        thinkingMode: this.effectiveThinkingMode,
+        ...(this.sandboxLaunchRecord ? { sandboxLaunch: this.sandboxLaunchRecord } : {}),
       };
     }
     if (this.closed) {
@@ -190,7 +208,7 @@ export class GrokInteractiveRunner {
       throw new Error(t("grok.emptyCommand"));
     }
     const agentArgs = this.options.agentArgs ?? getGrokAgentArgs();
-    const launchArgs = buildGrokAgentStdioArgs(agentArgs, this.options.model);
+    const launchArgs = buildGrokAgentStdioArgs(agentArgs, this.options.model, this.options.sandboxProfile);
     if (this.options.textOnly) {
       launchArgs[launchArgs.indexOf("--permission-mode") + 1] = "dontAsk";
       launchArgs.splice(3, 0, "--deny", "*", "--disable-web-search", "--no-subagents");
@@ -201,14 +219,19 @@ export class GrokInteractiveRunner {
     } catch (error) {
       throw error instanceof Error ? error : new Error(String(error));
     }
-    try {
-      await ensureGrokReasoningConfig({
-        env: this.options.env,
-        model: this.options.model,
-        thinkingMode: this.options.thinkingMode,
-      });
-    } catch {
-      throw new Error(t("grok.reasoningConfigFailed"));
+    if (this.options.sandboxProfile && resolved.usesShell) {
+      throw Object.assign(new Error("Grok 委派不能通过 shell 包装命令启动，无法核实原生沙箱参数。"), { code: "PERMISSION_UNAVAILABLE" });
+    }
+    if (!this.options.sandboxProfile) {
+      try {
+        await ensureGrokReasoningConfig({
+          env: this.options.env,
+          model: this.options.model,
+          thinkingMode: this.options.thinkingMode,
+        });
+      } catch {
+        throw new Error(t("grok.reasoningConfigFailed"));
+      }
     }
     if (this.closed) {
       throw new Error(t("grok.exited", { detail: "closed", stderr: "" }));
@@ -233,6 +256,14 @@ export class GrokInteractiveRunner {
       throw spawnError;
     }
     this.child = child;
+    if (this.options.sandboxProfile) {
+      this.sandboxLaunchRecord = Object.freeze({
+        profile: this.options.sandboxProfile,
+        cwd: this.options.cwd,
+        command: resolved.command,
+        acpHandshakeComplete: false,
+      });
+    }
     this.childClose = new Promise<void>((resolve) => child.once("close", () => resolve()));
     child.stderr?.on("data", (chunk: Buffer | string) => {
       this.stderrText = appendBoundedUtf8Text(
@@ -260,7 +291,11 @@ export class GrokInteractiveRunner {
     this.reader = createCodexAppServerNdjsonReader(child.stdout);
     void this.readLoop();
     try {
-      return await this.handshake(options.requireResume === true, resolved.command, reviewProvider);
+      const started = await this.handshake(options.requireResume === true, resolved.command, reviewProvider);
+      if (this.sandboxLaunchRecord) {
+        this.sandboxLaunchRecord = Object.freeze({ ...this.sandboxLaunchRecord, acpHandshakeComplete: true });
+      }
+      return { ...started, ...(this.sandboxLaunchRecord ? { sandboxLaunch: this.sandboxLaunchRecord } : {}) };
     } catch (error) {
       if (!this.closed) {
         this.fail(error instanceof Error ? error : new Error(String(error)));
@@ -433,6 +468,8 @@ export class GrokInteractiveRunner {
         : t("grok.reasoningUnavailable");
     }
     const nativeModel = readGrokCurrentModel(created);
+    this.effectiveModel = typeof nativeModel === "string" && nativeModel.trim() ? nativeModel.trim() : null;
+    this.effectiveThinkingMode = effort ?? null;
     if (provider && modelId && (resumed || nativeModel === modelId || nativeModel === provider.wireModel) && effort) {
       this.reviewIdentity = Object.freeze({ executable, providerIdentity: provider.providerIdentity, apiKey: provider.apiKey, model: modelId,
         wireModel: provider.wireModel, responseModel: provider.wireModel, effort, mainSessionId: acpSessionId });
@@ -441,6 +478,21 @@ export class GrokInteractiveRunner {
       acpSessionId,
       resumed,
       retainedLocalSessionId: localSessionId || null,
+      model: this.effectiveModel,
+      thinkingMode: this.effectiveThinkingMode,
+      ...(this.sandboxLaunchRecord ? { sandboxLaunch: this.sandboxLaunchRecord } : {}),
+    };
+  }
+
+  public readSessionEvidence(): GrokSessionInfo | undefined {
+    if (!this.sessionId || this.closed || !this.sandboxLaunchRecord) return undefined;
+    return {
+      acpSessionId: this.sessionId,
+      resumed: Boolean(this.options.localSessionId),
+      retainedLocalSessionId: String(this.options.localSessionId ?? "").trim() || null,
+      model: this.effectiveModel,
+      thinkingMode: this.effectiveThinkingMode,
+      sandboxLaunch: this.sandboxLaunchRecord,
     };
   }
 

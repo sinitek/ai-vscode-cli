@@ -1,5 +1,6 @@
 import type { ChildProcess } from "child_process";
 import type { Readable } from "stream";
+import { realpath } from "node:fs/promises";
 import { spawn } from "cross-spawn";
 import {
   createCodexAppServerNdjsonReader,
@@ -8,6 +9,7 @@ import {
 } from "./codexAppServerNdjson";
 import { killProcessTree, resolveSpawnCommand } from "./codexRunnerProcess";
 import { createCliProcessPolicy } from "../cli/cliProcessPolicy";
+import type { ZcodeDelegationLease, ZcodeDelegationTrustLaunch } from "../extensionHost/zcodeDelegationTrustLaunch";
 import {
   assertAdvertisedZcodeThought,
   buildZcodeChildEnv,
@@ -30,6 +32,7 @@ import {
   redactZcodeDiagnostic,
   selectZcodeAllowOption,
   ZCODE_APPROVAL_MODE,
+  ZCODE_APP_SERVER_SUBCOMMAND,
   ZCODE_DEFAULT_COMMAND,
   ZCODE_DELIVERY_KIND,
   ZCODE_PLAN_MODE,
@@ -44,6 +47,9 @@ import {
 } from "./zcodeAppServerProtocol";
 import { ZcodeToolTraceProjector } from "./zcodeTrace";
 import { ZcodeReplayStream } from "./zcodeReplayStream";
+import { hasZcodeDelegationToolPreview } from "./zcodeDelegationMcp";
+
+const ZCODE_DELEGATION_RPC_TIMEOUT_MS = 8_000;
 
 export type ZcodeChild = {
   stdin: { write: (chunk: string) => unknown; end: () => unknown } | null;
@@ -73,6 +79,7 @@ export type ZcodeStreamHandlers = {
 
 export type ZcodeRunnerOptions = {
   denyToolPermissions?: boolean;
+  delegation?: ZcodeDelegationTrustLaunch;
   cwd: string;
   command?: string;
   agentArgs?: readonly string[];
@@ -101,6 +108,12 @@ type Pending = {
 export class ZcodeInteractiveRunner {
   private child: ZcodeChild | null = null;
   private reader: CodexAppServerNdjsonReader | null = null;
+  private delegationStarted = false;
+  private delegationLease: ZcodeDelegationLease | null = null;
+  private detachDelegationAbort?: () => void;
+  private delegatedMcpStarted = 0;
+  private delegatedMcpSession: string | null = null;
+  private delegatedMcpUnexpected = false;
   private readonly pending = new Map<string, Pending>();
   private readonly traceProjector = new ZcodeToolTraceProjector();
   private nextId = 1;
@@ -111,6 +124,7 @@ export class ZcodeInteractiveRunner {
   private childClosed = false;
   private disposePromise: Promise<void> | null = null;
   private failed: Error | null = null;
+  private confirmedSettings: ZcodeSettingsView | null = null;
   private settings: ZcodeSettingsView = {
     model: null,
     modelOptions: [],
@@ -138,7 +152,7 @@ export class ZcodeInteractiveRunner {
   }
 
   public isReusable(): boolean {
-    return Boolean(this.initialized && this.child && !this.closed && !this.failed && this.sessionId);
+    return !this.options.delegation && Boolean(this.initialized && this.child && !this.closed && !this.failed && this.sessionId);
   }
 
   public getSessionId(): string | null {
@@ -149,7 +163,104 @@ export class ZcodeInteractiveRunner {
     return this.settings;
   }
 
+  public getConfirmedSettings(): ZcodeSettingsView | null {
+    return this.confirmedSettings;
+  }
+
+  public async refreshConfirmedSettings(): Promise<ZcodeSettingsView> {
+    if (!this.sessionId) throw new ZcodeProtocolError("ZCode session is not started.", "session");
+    const result = await this.request("session/read", { sessionId: this.sessionId });
+    const snapshot = readZcodeSnapshot(result);
+    if (readZcodeSessionId(snapshot) !== this.sessionId) {
+      throw new ZcodeProtocolError("ZCode settings belong to a different session.", "session");
+    }
+    this.settings = this.confirmedSettings = readZcodeSettings(snapshot);
+    return this.settings;
+  }
+
   public async start(): Promise<ZcodeStartResult> {
+    const delegation = this.options.delegation;
+    if (!delegation) return this.startSession();
+    if (this.delegationStarted || this.closed) throw this.delegationRefusal("Delegation launch already used.");
+    this.delegationStarted = true;
+    try {
+      if (await realpath(this.options.cwd).catch(() => undefined) !== delegation.cwd || this.options.command !== delegation.command
+        || this.options.model !== delegation.modelWire || this.options.thinkingMode !== delegation.thoughtLevel
+        || this.options.modeId !== "guarded" || this.options.localSessionId || this.options.agentArgs?.length
+        || delegation.signal.aborted) throw this.delegationRefusal("Invalid delegated launch binding.");
+      if (this.closed) throw this.delegationRefusal("Delegation stopped before claiming launch.");
+      this.delegationLease = delegation.claim();
+      const onAbort = () => { void this.dispose().catch(() => undefined); };
+      delegation.signal.addEventListener("abort", onAbort, { once: true });
+      this.detachDelegationAbort = () => delegation.signal.removeEventListener("abort", onAbort);
+      if (delegation.signal.aborted) onAbort();
+      const launch = await this.delegationLease.ready;
+      if (this.closed || delegation.signal.aborted) throw this.delegationRefusal("Delegation stopped before spawn.");
+      return await this.startSession(launch);
+    } catch (error) {
+      await this.dispose();
+      throw error;
+    }
+  }
+
+  private delegationRefusal(message: string): Error {
+    return Object.assign(new ZcodeProtocolError(message, "delegation"), { code: "PERMISSION_UNAVAILABLE" });
+  }
+
+  public async verifyDelegationBeforeSend(): Promise<ZcodeSettingsView> {
+    const { delegation } = this.options;
+    if (!delegation || !this.delegationLease || !this.initialized || !this.sessionId || this.closed) {
+      throw this.delegationRefusal("Delegated session is not ready.");
+    }
+    try {
+      const sessionId = this.sessionId;
+      const snapshot = readZcodeSnapshot(await this.request("session/read", { sessionId }));
+      const session = readZcodeRecord(snapshot.session);
+      const workspace = readZcodeRecord(session?.workspace);
+      const projection = readZcodeRecord(snapshot.projection);
+      const runtime = readZcodeRecord(snapshot.runtime);
+      const empty = (value: unknown) => Array.isArray(value) && value.length === 0;
+      const settings = readZcodeSettings(snapshot);
+      if (readZcodeSessionId(snapshot) !== sessionId || workspace?.workspacePath !== delegation.cwd
+        || workspace.workspaceKey !== delegation.cwd || workspace.remoteSessionId !== undefined
+        || session?.sessionKind !== "interactive" || session.parentSessionId !== undefined
+        || session.status !== "idle" || !projection || projection.status !== "idle"
+        // Protocol 1 may leave the empty projection's id at its initial sentinel.
+        || (projection.sessionId !== sessionId && projection.sessionId !== "unknown")
+        || projection.turnCount !== 0 || projection.currentTurnId !== undefined || !empty(projection.pendingPermissions)
+        || !empty(projection.activeToolCalls) || !empty(projection.backgroundJobs)
+        || !runtime || runtime.activeTurnId !== undefined || !empty(runtime.pendingRequestIds) || !empty(snapshot.messages)
+        || settings.model !== delegation.model || settings.thinking !== delegation.thoughtLevel
+        || settings.thinkingAdvertisement !== "ready" || !settings.thinkingOptions.includes(delegation.thoughtLevel)) {
+        throw this.delegationRefusal("ZCode did not confirm the bound workspace, model and empty session.");
+      }
+      // session/read has no effective settings, provider or hook trust path.
+      await this.delegationLease.verifyBeforeSend();
+      if (this.delegatedMcpUnexpected) {
+        throw this.delegationRefusal("ZCode reported an unexpected MCP source before preview.");
+      }
+      // The preview may start MCP. Keep it after the identity and current grant checks.
+      const preview = await this.request("v4/conversation/contextComposition", { sessionId });
+      if (!hasZcodeDelegationToolPreview(preview, sessionId, delegation.model)) {
+        throw this.delegationRefusal("ZCode did not confirm the same session's controlled tool preview.");
+      }
+      const processes = await this.request("process/childProcesses", {});
+      await this.delegationLease.verifyMcpProcess(processes);
+      await this.delegationLease.verifyBeforeSend();
+      if (this.closed || this.failed || delegation.signal.aborted) {
+        throw this.delegationRefusal("Delegation ended during the grant check.");
+      }
+      if (this.delegatedMcpUnexpected || this.delegatedMcpStarted !== 1 || this.delegatedMcpSession !== sessionId) {
+        throw this.delegationRefusal("ZCode MCP events did not match the controlled process and delegated session.");
+      }
+      return settings;
+    } catch (error) {
+      await this.dispose();
+      throw error;
+    }
+  }
+
+  private async startSession(isolatedLaunch?: Awaited<ZcodeDelegationLease["ready"]>): Promise<ZcodeStartResult> {
     if (this.failed || this.closed) {
       throw this.failed ?? new ZcodeProtocolError("ZCode runner disposed.", "disposed");
     }
@@ -164,21 +275,25 @@ export class ZcodeInteractiveRunner {
     if (this.child) {
       throw new ZcodeProtocolError("ZCode runner is already started.", "lifecycle");
     }
-    const command = this.options.command?.trim() || ZCODE_DEFAULT_COMMAND;
-    const args = buildZcodeLaunchArgs(this.options.agentArgs ?? []);
+    const command = isolatedLaunch?.entrypoint ?? (this.options.command?.trim() || ZCODE_DEFAULT_COMMAND);
+    const delegation = this.options.delegation;
+    const cwd = delegation?.cwd ?? this.options.cwd;
+    const args = delegation
+      ? [ZCODE_APP_SERVER_SUBCOMMAND, "--stdio"] : buildZcodeLaunchArgs(this.options.agentArgs ?? []);
     const spawnImpl = this.options.spawnImpl ?? defaultSpawn;
     const platform = this.options.platform ?? process.platform;
     const spawnOptions = createCliProcessPolicy(platform).spawnOptions(command, {
-      cwd: this.options.cwd,
-      baseEnvironment: buildZcodeChildEnv(this.options.env ?? process.env),
+      cwd,
+      baseEnvironment: isolatedLaunch?.env ?? buildZcodeChildEnv(this.options.env ?? process.env),
       stdio: "pipe",
       processGroup: false,
     });
     const child = spawnImpl(command, args, {
-      cwd: this.options.cwd, env: spawnOptions.env, stdio: "pipe", windowsHide: true,
+      cwd, env: spawnOptions.env, stdio: "pipe", windowsHide: true,
     });
     this.child = child;
     child.once("error", (error) => {
+      if (this.options.delegation && !child.pid) this.childExited = true;
       this.fail(error instanceof Error ? error : new Error(String(error)));
     });
     child.once("exit", (code) => {
@@ -199,9 +314,9 @@ export class ZcodeInteractiveRunner {
     this.reader = createCodexAppServerNdjsonReader(child.stdout);
     this.readLoop = this.consume(this.reader);
     const resumeId = isZcodeSessionId(this.options.localSessionId) ? this.options.localSessionId : null;
-    const workspace = buildZcodeWorkspace(this.options.cwd);
+    const workspace = buildZcodeWorkspace(cwd);
     const model = this.options.model?.trim() ? parseZcodeModelRef(this.options.model.trim()) : null;
-    const mode = this.options.modeId === ZCODE_PLAN_MODE ? ZCODE_PLAN_MODE : ZCODE_APPROVAL_MODE;
+    const mode = delegation ? "guarded" : this.options.modeId === ZCODE_PLAN_MODE ? ZCODE_PLAN_MODE : ZCODE_APPROVAL_MODE;
     let resumed = false;
     let result: unknown;
     if (resumeId) {
@@ -221,22 +336,26 @@ export class ZcodeInteractiveRunner {
         mode,
         persistence: "immediate",
         titleGenerationEnabled: false,
-        ...buildZcodeSessionModelSettings(model),
+        ...buildZcodeSessionModelSettings(model, delegation?.thoughtLevel),
+        ...isolatedLaunch?.sessionOptions,
       });
     }
     const snapshot = readZcodeSnapshot(result);
     this.sessionId = readZcodeSessionId(snapshot);
-    this.settings = readZcodeSettings(snapshot);
-    await this.request("session/subscribe", {
+    this.settings = this.confirmedSettings = readZcodeSettings(snapshot);
+    const subscription = readZcodeRecord(await this.request("session/subscribe", {
       sessionId: this.sessionId,
       deliveryKind: ZCODE_DELIVERY_KIND,
       includeSnapshot: false,
-    });
-    if (this.settings.modeId !== mode) {
+    }));
+    if (delegation && subscription?.sessionId !== this.sessionId) {
+      throw this.delegationRefusal("ZCode subscription did not confirm the delegated session.");
+    }
+    if (!delegation && this.settings.modeId !== mode) {
       await this.request("session/setMode", { sessionId: this.sessionId, mode });
       this.settings = { ...this.settings, modeId: mode };
     }
-    if (model) {
+    if (model && !delegation) {
       await this.applyModel(model);
     }
     this.initialized = true;
@@ -249,6 +368,10 @@ export class ZcodeInteractiveRunner {
   }
 
   public async prompt(content: string, handlers: ZcodeStreamHandlers = {}): Promise<{ text: string; usage: ZcodeContextUsage | null }> {
+    if (this.options.delegation) {
+      await this.dispose();
+      throw this.delegationRefusal("Delegated send requires an enforceable native execution boundary.");
+    }
     if (!this.sessionId) {
       throw new ZcodeProtocolError("ZCode session is not started.", "session");
     }
@@ -285,10 +408,12 @@ export class ZcodeInteractiveRunner {
   }
 
   public async setThoughtLevel(value: string): Promise<void> {
+    if (this.options.delegation) throw this.delegationRefusal("Delegated reasoning is bound at session creation.");
     if (!this.sessionId) {
       throw new ZcodeProtocolError("ZCode session is not started.", "session");
     }
     const thought = assertAdvertisedZcodeThought(value, this.settings.thinkingOptions);
+    this.confirmedSettings = null;
     const result = await this.request("session/setThoughtLevel", { sessionId: this.sessionId, thoughtLevel: thought, persistAsWorkspaceLastUsed: false });
     this.settings = { ...this.settings, thinking: thought, thinkingEnabled: true };
     this.updateSettingsFromResult(result);
@@ -298,6 +423,7 @@ export class ZcodeInteractiveRunner {
   }
 
   public async setModel(value: string, thinkingMode: string | null = null): Promise<void> {
+    if (this.options.delegation) throw this.delegationRefusal("Delegated model is bound at session creation.");
     if (!this.sessionId) {
       throw new ZcodeProtocolError("ZCode session is not started.", "session");
     }
@@ -305,6 +431,7 @@ export class ZcodeInteractiveRunner {
   }
 
   public async compact(instructions?: string): Promise<{ state: "accepted" | "already_running"; usage: ZcodeContextUsage | null }> {
+    if (this.options.delegation) throw this.delegationRefusal("Delegated compaction is unavailable.");
     if (!this.sessionId) {
       throw new ZcodeProtocolError("ZCode session is not started.", "session");
     }
@@ -336,6 +463,10 @@ export class ZcodeInteractiveRunner {
   }
 
   public cancelTurn(): void {
+    if (this.options.delegation) {
+      void this.dispose().catch(() => undefined);
+      return;
+    }
     const error = new ZcodeProtocolError("ZCode turn was stopped.", "stopped");
     this.turnWait?.replay.finish();
     this.turnWait?.reject(error);
@@ -359,7 +490,9 @@ export class ZcodeInteractiveRunner {
       return this.disposePromise;
     }
     this.closed = true;
-    this.disposePromise = this.disposeChild();
+    this.detachDelegationAbort?.();
+    this.disposePromise = this.delegationLease
+      ? this.disposeChild().then(() => this.delegationLease?.dispose()) : this.disposeChild();
     return this.disposePromise;
   }
 
@@ -414,6 +547,7 @@ export class ZcodeInteractiveRunner {
         .find((value): value is string => Boolean(value && this.settings.thinkingOptions.includes(value)))
         ?? this.settings.thinkingOptions[0]
       : model.reasoningLevel;
+    this.confirmedSettings = null;
     const result = await this.request("session/setModel", {
       sessionId: this.sessionId,
       model: buildZcodeModelSelection({ ...model, reasoningLevel }),
@@ -436,7 +570,7 @@ export class ZcodeInteractiveRunner {
     const record = readZcodeRecord(result);
     const snapshot = readZcodeRecord(record?.snapshot) ?? record;
     if (snapshot?.protocol) {
-      this.settings = readZcodeSettings(readZcodeSnapshot(result));
+      this.settings = this.confirmedSettings = readZcodeSettings(readZcodeSnapshot(result));
     }
   }
 
@@ -459,9 +593,18 @@ export class ZcodeInteractiveRunner {
     const id = this.nextId;
     this.nextId += 1;
     const key = String(id);
+    let timeout: NodeJS.Timeout | undefined;
     return new Promise((resolve, reject) => {
       this.pending.set(key, { resolve, reject });
+      if (this.options.delegation && !duringClose) {
+        timeout = setTimeout(() => {
+          reject(this.delegationRefusal(`ZCode delegated RPC timed out: ${method}`));
+        }, ZCODE_DELEGATION_RPC_TIMEOUT_MS);
+      }
       this.child?.stdin?.write(serializeCodexAppServerMessage({ id, method, params }));
+    }).finally(() => {
+      clearTimeout(timeout);
+      this.pending.delete(key);
     });
   }
 
@@ -504,6 +647,10 @@ export class ZcodeInteractiveRunner {
       }
       return;
     }
+    if (this.options.delegation && message.method === "process/mcpTelemetry") {
+      this.onDelegatedMcpTelemetry(message.params);
+      return;
+    }
     if (message.method === "state.updated" && this.compactWait) {
       const params = readZcodeRecord(message.params);
       if (params?.scope === "session" && params.sessionId === this.sessionId) {
@@ -526,6 +673,24 @@ export class ZcodeInteractiveRunner {
     }
   }
 
+  private onDelegatedMcpTelemetry(params: unknown): void {
+    const event = readZcodeRecord(params);
+    if (event?.kind === "process_start") {
+      this.delegatedMcpStarted += 1;
+      this.delegatedMcpUnexpected ||= this.delegatedMcpStarted > 1
+        || event.mcpSource !== "custom" || event.mcpIsolation !== "session";
+    } else if (event?.kind === "session_startup" && isZcodeSessionId(event.sessionId)) {
+      // This snapshot can precede connection completion. Exact positive identity
+      // and tool readiness come from the service receipt, live list and preview.
+      this.delegatedMcpUnexpected ||= this.delegatedMcpSession !== null
+        || [event.configuredCount, event.connectedCount, event.processCount].some(count =>
+          typeof count !== "number" || count > 1);
+      this.delegatedMcpSession = event.sessionId;
+    } else {
+      this.delegatedMcpUnexpected = true;
+    }
+  }
+
   private answerServerRequest(message: ZcodeWireMessage): void {
     if (!this.child?.stdin || message.id === undefined) {
       return;
@@ -538,11 +703,12 @@ export class ZcodeInteractiveRunner {
       return;
     }
     if (message.method === "interaction/requestPermission") {
-      if (this.options.denyToolPermissions) {
+      if (this.options.denyToolPermissions || this.options.delegation) {
         this.child.stdin.write(serializeCodexAppServerMessage({
           id: message.id,
-          error: { code: -32601, message: "Text-only summary denies tool permissions." },
+          error: { code: -32601, message: this.options.delegation ? "Delegation denies tool permission requests." : "Text-only summary denies tool permissions." },
         }));
+        if (this.options.delegation) void this.dispose().catch(() => undefined);
         return;
       }
       const option = selectZcodeAllowOption(message.params);

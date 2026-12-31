@@ -85,6 +85,20 @@ export function hasNonEmptyAssistantText(message: ChatMessage | undefined): bool
   return Boolean(message && message.role === "assistant" && String(message.content ?? "").trim());
 }
 
+export function readVibeFinalText(messages: readonly ChatMessage[], userMessageId: string): string | undefined {
+  const start = messages.findIndex(message => message.id === userMessageId && message.role === "user");
+  if (start < 0) return;
+  let content: string | undefined;
+  for (let index = start + 1; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role === "user") return;
+    if (message.role === "assistant" && message.kind !== "thinking" && !message.subagentId && message.content.trim()) {
+      content = message.content;
+    }
+  }
+  return content;
+}
+
 export function mergePromptSections(prefix: string, prompt: string, suffix: string): string {
   const sections: string[] = [];
   if (prefix.trim()) {
@@ -103,6 +117,8 @@ export type ThinkingPromptOptions = {
   includeFinalAnswerInstruction?: boolean;
   includeTaskListInstruction?: boolean;
   includeHumanInteractionInstruction?: boolean;
+  /** Delegated calls have no second rule-delivery turn and may lack filesystem tools. */
+  vibeChild?: boolean;
 };
 
 export const CODEX_TASK_LIST_PROMPT_INSTRUCTION = [
@@ -153,14 +169,15 @@ export function buildThinkingPrompt(
   const includeSuffix = options.includeSuffix !== false;
   const prefix = includePrefix ? getThinkingPromptPrefix(cli, mode) : "";
   const suffix = includeSuffix ? getThinkingPromptSuffix(cli, mode) : "";
+  const track = options.includeTaskListInstruction !== false
+    && (cli === "codex" || (cli === "grok" && !options.vibeChild));
   const promptWithThinkingInstructions = mergePromptSections(prefix, prompt, suffix);
   const promptWithRuntimeHistoryInstruction = mergePromptSections("", promptWithThinkingInstructions, RUNTIME_HISTORY_PROMPT_INSTRUCTION);
   if (options.includeFinalAnswerInstruction !== false) {
-    const track = options.includeTaskListInstruction !== false && (cli === "codex" || cli === "grok");
     const interact = options.includeHumanInteractionInstruction === true;
     const index = renderPromptRuleIndex("Vibe", [], [
       ...(track ? ["vibe/progress"] : []), ...(interact ? ["vibe/interaction"] : []), "topics/ui-handoff", "topics/summary-svg",
-    ]);
+    ], options.vibeChild);
     if (index) return [promptWithRuntimeHistoryInstruction, index,
       ...(track ? [cli === "codex"
         ? "任务状态有实质变化时用独立的 Tasklist: 标题，每项单行 - [pending]、- [in_progress] 或 - [completed] 加空格和简体中文事项，保留代码名。"
@@ -171,9 +188,7 @@ export function buildThinkingPrompt(
   }
   const taskListInstruction = cli === "codex" ? CODEX_TASK_LIST_PROMPT_INSTRUCTION
     : cli === "grok" ? GROK_TASK_LIST_PROMPT_INSTRUCTION : "";
-  const includeTaskListInstruction = Boolean(taskListInstruction)
-    && options.includeTaskListInstruction !== false
-    && options.includeFinalAnswerInstruction !== false;
+  const includeTaskListInstruction = track && options.includeFinalAnswerInstruction !== false;
   const promptWithTaskListInstruction = includeTaskListInstruction
     ? mergePromptSections("", promptWithRuntimeHistoryInstruction, taskListInstruction)
     : promptWithRuntimeHistoryInstruction;
@@ -191,7 +206,7 @@ export function buildThinkingPrompt(
 export function buildHiddenRetryPrompt(
   cli: CliName,
   thinkingMode: ThinkingMode,
-  options: Pick<ThinkingPromptOptions, "includeFinalAnswerInstruction"> = {},
+  options: Pick<ThinkingPromptOptions, "includeFinalAnswerInstruction" | "vibeChild"> = {},
 ): string {
   return buildThinkingPrompt(cli, thinkingMode, t("run.hiddenContinuePrompt"), {
     ...options,

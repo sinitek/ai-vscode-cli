@@ -1,5 +1,6 @@
 import assert = require("node:assert/strict");
 import { EventEmitter } from "node:events";
+import * as fs from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import test = require("node:test");
 import { DshProtocolError } from "../../interactive/dshAppServerProtocol";
@@ -299,6 +300,10 @@ test("DSH ACP handshake and prompt complete only from stopReason", async () => {
   assert.equal(started.acpSessionId, SESSION_ID);
   assert.deepEqual(spawnArgs, ["--profile", "acp", "--patch", "/tmp/dsh-extra.yml"]);
   assert.equal(runner.isReusable(), true);
+  const regularSessionNew = fake.lines
+    .map(line => JSON.parse(line) as { method?: string; params?: { mcpServers?: unknown[] } })
+    .find(message => message.method === "session/new");
+  assert.deepEqual(regularSessionNew?.params?.mcpServers, []);
   assert.deepEqual(runner.getConfigSnapshot(), {
     model: FLASH,
     reasoningEffort: "low",
@@ -308,8 +313,10 @@ test("DSH ACP handshake and prompt complete only from stopReason", async () => {
 
   const deltas: string[] = [];
   const traces: string[] = [];
+  let sent = false;
   let completed = "";
   const result = await runner.prompt("reply with ok", {
+    onPromptSent: () => { sent = true; },
     onAssistantDelta: (text) => deltas.push(text),
     onTrace: (text, kind) => traces.push(`${kind}:${text}`),
     onComplete: (meta) => {
@@ -317,6 +324,7 @@ test("DSH ACP handshake and prompt complete only from stopReason", async () => {
     },
   });
   assert.equal(result.stopReason, "end_turn");
+  assert.equal(sent, true);
   assert.equal(completed, "end_turn");
   assert.deepEqual(deltas, ["hello"]);
   assert.equal(traces.filter((trace) => trace.startsWith("tool-use:")).length, 2);
@@ -329,6 +337,36 @@ test("DSH ACP handshake and prompt complete only from stopReason", async () => {
     .find((message) => message.method === "session/set_config_option" && message.params?.configId === "reasoning_effort");
   assert.equal(reasoning?.params?.value, "low");
   runner.dispose();
+});
+
+test("DSH delegated session owns its read-only profile patch and workspace MCP server", async () => {
+  const fake = new FakeDsh();
+  const { runner, spawnArgs } = createRunner(fake, {
+    delegatedReadOnlyWorkspace: "/tmp/dsh-delegation-work",
+  });
+  await runner.start();
+
+  const sessionNew = fake.lines
+    .map(line => JSON.parse(line) as { method?: string; params?: { mcpServers?: unknown[] } })
+    .find(message => message.method === "session/new");
+  assert.equal(sessionNew?.params?.mcpServers?.length, 1);
+  const server = sessionNew?.params?.mcpServers?.[0] as { command?: string; args?: string[] } | undefined;
+  assert.equal(server?.command, process.execPath);
+  assert.equal(server?.args?.includes("--sinitek-vibe-readonly-mcp"), true);
+  assert.equal(server?.args?.at(-1), "/tmp/dsh-delegation-work");
+
+  const patchIndex = spawnArgs.lastIndexOf("--patch");
+  assert.ok(patchIndex >= 0);
+  const patchPath = spawnArgs[patchIndex + 1];
+  assert.ok(patchPath);
+  const patch = await fs.readFile(patchPath, "utf8");
+  assert.match(patch, /id: tool-fs-search\n  disabled: true/u);
+  assert.match(patch, /id: tool-executor-ptc\n  disabled: true/u);
+
+  const closing = runner.disposeAndWait();
+  fake.emit("close", 0, null);
+  await closing;
+  await assert.rejects(fs.access(patchPath));
 });
 
 test("DSH adapter routes concurrent replies and leaves no pending request after write or process failure", async () => {

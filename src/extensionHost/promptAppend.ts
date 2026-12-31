@@ -10,6 +10,7 @@ type PromptAppendDeps = {
   getTab: (tabId: string) => Pick<ConversationTabRecord, "cli" | "sessionId" | "loopReview"> | null | undefined;
   buildContext: (prompt: string, options?: PromptContextOptions) => { modelPrompt: string; contextTags: string[] };
   resolveImages: (prompt: string) => Promise<string[]>;
+  beforeAppend?: () => void;
 };
 
 export async function appendPromptToRunningTab(message: AppendPromptMessage, deps: PromptAppendDeps): Promise<void> {
@@ -35,6 +36,7 @@ export async function appendPromptToRunningTab(message: AppendPromptMessage, dep
   const context = deps.buildContext(prompt, message.contextOptions);
   const imagePaths = await deps.resolveImages(prompt);
   checkCurrent();
+  deps.beforeAppend?.();
   void logPromptAppendDiagnostic("prepared", diagnostic).catch(() => undefined);
   await append!({ displayPrompt: prompt, modelPrompt: context.modelPrompt, contextTags: context.contextTags,
     ...(imagePaths.length ? { imagePaths } : {}) }, message.requestId);

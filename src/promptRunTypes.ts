@@ -24,6 +24,27 @@ export type LoopPlusInteractiveStartupStage = "take-over-target" | "read-config"
   | "resolve-session" | "prepare-launch" | "take-over-session" | "register-run" | "run-registered";
 
 export type PromptRunInput = {
+  /** Returning true keeps the parent turn open for a host-owned continuation. */
+  onVibeFinal?: (final: import("./vibeDelegationRuntime").VibeFinal) => boolean | void;
+  isVibeFinalFrame?: (content: string) => boolean;
+  vibeParentConfig?: { configId: string | null; verifyConfig: () => Promise<boolean> };
+  vibeParentTrace?: (phase: "summary-start" | "interactive-attempt", fields?: Record<string, unknown>) => void;
+  vibeContinuation?: { sessionId: string; configId: string | null; verifyConfig?: () => Promise<boolean> };
+  vibeChild?: {
+    workspaceKey: string;
+    configId: string;
+    profileRevision?: string | null;
+    permission: "read" | "write";
+    model?: string | null;
+    thinkingMode?: string | null;
+    boundary: import("./extensionHost/vibeDelegationPermissions").VibeChildBoundary;
+    requiresSessionVerification: boolean;
+    recheckGrant: () => Promise<void>;
+    verifyBeforeSend: (actual?: import("./extensionHost/vibeDelegationChild").VibeChildSendBinding) => Promise<void>;
+    registerAppend?: (append?: import("./extensionHost/vibeDelegationChild").VibeChildNativeAppender) => void;
+    onWaitingUser: (question: string | undefined) => void;
+    onStarted: () => void;
+  };
   onClassicLoopMainReply?: (reply: ClassicLoopMainReply | null) => void;
   onLoopPlusInteractiveStage?: (stage: LoopPlusInteractiveStartupStage) => void;
   onLoopPlusAssistantReply?: (text: string) => void;

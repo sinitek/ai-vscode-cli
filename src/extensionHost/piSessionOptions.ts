@@ -1,5 +1,6 @@
-import type { PiInteractiveRunner } from "../interactive/piRunner";
+import type { PiInteractiveRunner, PiState } from "../interactive/piRunner";
 import { PI_THINKING_LEVELS, type PiThinkingLevel } from "../config/piConfig";
+import type { VibeNativeOptions } from "./vibeDelegationNativeOptions";
 export { resolvePiProfileOptions } from "../config/piConfig";
 
 export type PiSessionBinding = {
@@ -15,14 +16,24 @@ export type PiPendingSelection = PiLaunchSelection & { applied: () => void };
 type RunnerSession = {
   configId: string | null;
   pending: Promise<unknown>;
+  captureNative: boolean;
+  nativeOptions: VibeNativeOptions | null;
 };
 
 const sessions = new WeakMap<PiInteractiveRunner, RunnerSession>();
 
-export function bindPiSessionOptions(runner: PiInteractiveRunner, configId: string | null): void {
-  if (sessions.get(runner)?.configId !== configId) {
-    sessions.set(runner, { configId, pending: Promise.resolve() });
+export function bindPiSessionOptions(runner: PiInteractiveRunner, configId: string | null, captureNative = false): void {
+  const session = sessions.get(runner);
+  if (!session || session.configId !== configId) {
+    sessions.set(runner, { configId, pending: Promise.resolve(), captureNative, nativeOptions: null });
+  } else if (captureNative) {
+    session.captureNative = true;
   }
+}
+
+export function readPiNativeOptions(runner: PiInteractiveRunner, configId: string | null): VibeNativeOptions | null {
+  const session = sessions.get(runner);
+  return session?.configId === configId && runner.status.kind === "ready" ? session.nativeOptions : null;
 }
 
 export function hasPiSessionOptions(runner: PiInteractiveRunner, configId: string | null): boolean {
@@ -58,6 +69,39 @@ export async function applyPiPendingSelection(
   selection.applied();
 }
 
+export async function applyVibePiSessionSelection(
+  runner: PiInteractiveRunner,
+  initial: PiState,
+  model: string | null,
+  thinking: string | null,
+  isCurrent: () => boolean,
+): Promise<void> {
+  const assertCurrent = () => {
+    if (!isCurrent()) throw Object.assign(new Error("Pi 委派的目标会话已变化。"), { code: "STALE_OPTIONS" });
+  };
+  assertCurrent();
+  if (model !== null && (!initial.model || modelRef(initial.model) !== model)) {
+    const candidate = (await runner.getAvailableModels()).find((value) => modelRef(value) === model);
+    assertCurrent();
+    if (!candidate) throw Object.assign(new Error("Pi 原生会话未公告所选模型。"), { code: "INVALID_OPTION" });
+    await runner.setModel(candidate);
+  }
+  const state = await runner.getState();
+  assertCurrent();
+  if (state.sessionId !== initial.sessionId) {
+    throw Object.assign(new Error("Pi 委派的原生会话已变化。"), { code: "STALE_OPTIONS" });
+  }
+  if (thinking !== null) {
+    const values = await runner.getAvailableThinkingLevels().catch(() => null);
+    assertCurrent();
+    if (!values?.includes(thinking)) {
+      throw Object.assign(new Error("Pi 原生会话未公告所选思考力度。"), { code: "INVALID_OPTION" });
+    }
+    if (state.thinkingLevel !== thinking) await runner.setThinkingLevel(thinking);
+  }
+  assertCurrent();
+}
+
 export function syncPiSessionOptions(
   runner: PiInteractiveRunner,
   binding: PiSessionBinding,
@@ -72,18 +116,30 @@ export function syncPiSessionOptions(
     if (!isCurrent()) throw new Error("Pi 会话已变化，请在当前会话重试。");
   };
   const snapshot = async (): Promise<void> => {
+    session.nativeOptions = null;
     const state = await runner.getState();
     const models = await runner.getAvailableModels();
     const currentModel = state.model ? modelRef(state.model) : null;
     const available = models.some((model) => modelRef(model) === currentModel);
+    const modelOptions = models.map((model) => ({ value: modelRef(model), provider: model.provider, id: model.id, label: model.name || model.id }));
+    const nativeLevels = session.captureNative && currentModel
+      ? await runner.getAvailableThinkingLevels().catch(() => null) : null;
     // Pi versions differ in whether they implement the discovery RPC. Keep the
     // extension's stable native levels instead of making the model panel depend
     // on get_available_thinking_levels completing.
     const thinkingLevels = available ? [...PI_THINKING_LEVELS] : [];
-    if (!isCurrent()) return;
+    if (!isCurrent() || sessions.get(runner) !== session
+      || (typeof state.sessionId === "string" && state.sessionId !== binding.sessionId)) return;
+    if (session.captureNative && state.sessionId === binding.sessionId) {
+      session.nativeOptions = {
+        model: currentModel, modelOptions, thinkingMode: state.thinkingLevel || null,
+        thinkingLevels: nativeLevels ?? [],
+        thinkingStatus: nativeLevels !== null ? "ready" : state.model?.reasoning === false ? "unsupported" : "unknown",
+      };
+    }
     publish({
       type: "piSessionOptions", ...binding,
-      models: models.map((model) => ({ value: modelRef(model), provider: model.provider, id: model.id, label: model.name || model.id })),
+      models: modelOptions,
       currentModel: available ? currentModel : null,
       thinkingLevels, currentThinking: state.thinkingLevel,
     });
@@ -94,6 +150,7 @@ export function syncPiSessionOptions(
       return;
     }
     assertCurrent();
+    session.nativeOptions = null;
     try {
       if ("model" in change) {
         await selectPiModel(runner, change.model, assertCurrent);

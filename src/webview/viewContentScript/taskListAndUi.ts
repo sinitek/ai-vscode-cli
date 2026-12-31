@@ -643,7 +643,6 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
         syncResetSessionAvailability();
         renderConversationTabs();
         elements.stopRun.disabled = !isRunning;
-        if (state.currentCli !== "pi") elements.thinkingMode.disabled = false;
         if (elements.openCodePrimaryThinkingMode) {
           elements.openCodePrimaryThinkingMode.disabled = false;
         }
@@ -736,6 +735,7 @@ export const VIEW_CONTENT_SCRIPT_TASK_LIST_AND_UI = `      function updateTaskLi
       }
 
       function updateRunWait() {
+        if (typeof syncVibeDelegation === "function") syncVibeDelegation();
         syncPromptSubmissionWait();
         if (!elements.runWait) {
           return;

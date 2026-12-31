@@ -754,6 +754,7 @@ export type LoopPlusExtensionStopHarness = {
   attachParallel: (tabId: string, spec: { loopTaskId?: string; taskRole?: "main" | "subtask"; onStop?: () => void }) => void;
   attachPrimary: (tabId: string, spec: { loopTaskId?: string; taskRole?: "main" | "subtask"; onStop?: () => void }) => void;
   stoppedTabs: string[];
+  delegationStopTabIds: string[];
   fallbackTaskIds: string[];
   userStopSources: unknown[];
   parentStopIds: string[];
@@ -860,6 +861,7 @@ export function createLoopPlusExtensionStopHarness(options: {
   const contexts = new Map<string, LoopPlusStopContext>();
   const extraTasks = new Map<string, LoopPlusNotedTask>();
   const stoppedTabs: string[] = [];
+  const delegationStopTabIds: string[] = [];
   const fallbackTaskIds: string[] = [];
   const userStopSources: unknown[] = [];
   const parentStopIds: string[] = [];
@@ -932,6 +934,11 @@ export function createLoopPlusExtensionStopHarness(options: {
   const sandbox = {
     isLoopPlusWakeEnabled,
     shouldCloseLoopPlusParentGateBeforeAbort,
+    vibeDelegationHost: {
+      stop(tabId: string) {
+        delegationStopTabIds.push(tabId);
+      },
+    },
     loopMainQuestionQueue: createLoopMainQuestionQueue(),
     piAutoCompactionRuns: new Map(),
     normalizeLoopTaskId,
@@ -1024,6 +1031,7 @@ export function createLoopPlusExtensionStopHarness(options: {
       };
     },
     stoppedTabs,
+    delegationStopTabIds,
     fallbackTaskIds,
     userStopSources,
     parentStopIds,

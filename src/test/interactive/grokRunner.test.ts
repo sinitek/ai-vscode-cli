@@ -38,6 +38,7 @@ class FakeGrok extends EventEmitter {
   public promptResponse: ((message: Record<string, unknown>) => void) | null = null;
   public advertiseReasoning = true;
   public reasoningInInitialize = false;
+  public currentModelId: string | null = null;
   public reasoningOptions: string[] | null = ["none", "low", "medium", "high", "xhigh", "max"];
 
   public constructor() {
@@ -96,7 +97,11 @@ class FakeGrok extends EventEmitter {
       return;
     }
     if (method === "session/new") {
-      this.send({ jsonrpc: "2.0", id, result: { sessionId: "grok-session", configOptions: this.reasoningInInitialize ? undefined : configOptions } });
+      this.send({ jsonrpc: "2.0", id, result: {
+        sessionId: "grok-session",
+        configOptions: this.reasoningInInitialize ? undefined : configOptions,
+        ...(this.currentModelId ? { models: { currentModelId: this.currentModelId } } : {}),
+      } });
       return;
     }
     if (method === "session/set_model") {
@@ -241,6 +246,42 @@ test("runs Grok ACP over stdio without treating prompt completion as text", asyn
   assert.equal(fake.stdin.writableEnded, true);
   await new Promise((resolve) => setTimeout(resolve, 700));
   assert.deepEqual(fake.signals, ["SIGTERM", "SIGKILL"]);
+});
+
+test("Grok start records the requested profile and reports new session options", async () => {
+  const fake = new FakeGrok();
+  fake.currentModelId = "grok-4.1";
+  let launchArgs: readonly string[] = [];
+  const home = await emptyGrokHome();
+  const runner = new GrokInteractiveRunner({
+    cwd: process.cwd(),
+    command: process.execPath,
+    agentArgs: ["--sandbox", "disabled", "--always-approve"],
+    env: { ...process.env, XAI_API_KEY: "set", GROK_HOME: home },
+    thinkingMode: "on",
+    model: "grok-4.1",
+    localSessionId: null,
+    sandboxProfile: "read-only",
+    spawnImpl: (_command, args) => {
+      launchArgs = args;
+      return fake as unknown as GrokChild;
+    },
+  });
+
+  const started = await runner.start();
+  assert.deepEqual(launchArgs.slice(0, 7), [
+    "--no-auto-update", "--permission-mode", "bypassPermissions", "--sandbox", "read-only", "agent", "--model",
+  ]);
+  assert.equal(launchArgs.includes("disabled"), false);
+  assert.equal(started.resumed, false);
+  assert.equal(started.acpSessionId, "grok-session");
+  assert.equal(started.model, "grok-4.1");
+  assert.equal(started.thinkingMode, "medium");
+  assert.deepEqual(started.sandboxLaunch, {
+    profile: "read-only", cwd: process.cwd(), command: process.execPath, acpHandshakeComplete: true,
+  });
+  assert.deepEqual(await fs.readdir(home), []);
+  runner.dispose();
 });
 
 test("bounds Grok stderr retained for a failed interactive run", async () => {

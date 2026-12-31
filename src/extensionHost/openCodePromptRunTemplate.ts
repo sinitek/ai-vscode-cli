@@ -1,6 +1,7 @@
 import type { RunProcess } from "../cli/commandRunner";
 import { promptRuleSupplement } from "../promptRuleIndex";
 import { runOpenCodeManagedPrompt } from "../cli/openCodeManagedPrompt";
+import { assertOpenCodeVibeEndpoint, evaluateOpenCodePermission, verifyOpenCodeVibeSend } from "./vibeDelegationOpenCode";
 import { buildConversationExecutionProfile } from "../conversationTabConfiguration";
 import type { OpenCodeSubagentMonitor } from "../cli/openCodeSubagentMonitor";
 import type { CliName, ThinkingMode } from "../cli/types";
@@ -30,6 +31,7 @@ export type OpenCodePromptStreamState = {
   rawStderr: string;
   sessionBuffer: string;
   attemptHadNormalReply: boolean;
+  vibeManagedPromptSubmitted?: boolean;
 };
 
 export type OpenCodePromptRunGuard =
@@ -170,6 +172,7 @@ type OpenCodePromptFailureAttempt = {
 };
 
 export type OpenCodePromptSuccessCompletion = {
+  holdVibeTurn?: boolean;
   sessionId: string | null;
   durationMs: number | null;
 };
@@ -453,36 +456,41 @@ export async function runOpenCodePromptTemplate(
       runtime: runtimePreparation,
       isolateProjectInstructions: executionOptions.isolateProjectInstructions,
     });
-    if (executionOptions.isAborted?.()) {
-      subagentRuntime.dispose();
-      return;
+    let attemptResult: OpenCodePromptAttemptResult;
+    try {
+      if (executionOptions.isAborted?.()) {
+        return;
+      }
+      if (ports.shouldAnnounceSubagentMonitorUnavailable(subagentRuntime.error, monitorUnavailableNoticeShown)) {
+        monitorUnavailableNoticeShown = true;
+        ports.prepareSubagentMonitorUnavailableNotice();
+        ports.publishSystem(ports.t("run.openCodeSubagentMonitorUnavailable"));
+      }
+      ports.logSubagentMonitorStart({
+        subagentRuntime,
+        runtimeSessionId,
+        attemptNumber,
+        hiddenRetryCount,
+      });
+      attemptResult = await runOpenCodePromptAttemptStream({
+        ports,
+        input,
+        stream,
+        runCli,
+        attemptPrompt,
+        cwd,
+        runtimeSessionId,
+        thinkingMode,
+        runtimePreparation,
+        executionOptions,
+        subagentRuntime,
+        attemptNumber,
+        hiddenRetryCount,
+        useManagedPrompt: isLoopMainRun || Boolean(input.vibeParentConfig || input.vibeContinuation),
+      });
+    } finally {
+      await releasePreparedOpenCodeSubagentRuntime(subagentRuntime);
     }
-    if (ports.shouldAnnounceSubagentMonitorUnavailable(subagentRuntime.error, monitorUnavailableNoticeShown)) {
-      monitorUnavailableNoticeShown = true;
-      ports.prepareSubagentMonitorUnavailableNotice();
-      ports.publishSystem(ports.t("run.openCodeSubagentMonitorUnavailable"));
-    }
-    ports.logSubagentMonitorStart({
-      subagentRuntime,
-      runtimeSessionId,
-      attemptNumber,
-      hiddenRetryCount,
-    });
-    const attemptResult = await runOpenCodePromptAttemptStream({
-      ports,
-      stream,
-      runCli,
-      attemptPrompt,
-      cwd,
-      runtimeSessionId,
-      thinkingMode,
-      runtimePreparation,
-      executionOptions,
-      subagentRuntime,
-      attemptNumber,
-      hiddenRetryCount,
-      useManagedPrompt: isLoopMainRun,
-    });
     if (!await ports.finishStreamAttempt({
       attemptPrompt,
       attemptResult,
@@ -554,7 +562,7 @@ export async function runOpenCodePromptTemplate(
         currentAttemptHasAssistantAnswer,
         conversationHasFinalConclusion,
         hiddenRetryCount,
-        maxHiddenRetries,
+        maxHiddenRetries: stream.vibeManagedPromptSubmitted ? 0 : maxHiddenRetries,
       });
       if (successfulExitOutcome !== "complete") {
         const missingConclusionMessage = ports.buildOpenCodeMissingFinalConclusionMessage(openCodeOutput);
@@ -623,6 +631,7 @@ export async function runOpenCodePromptTemplate(
         currentAttemptHasAssistantAnswer,
         conversationHasFinalConclusion,
       });
+      if (completion.holdVibeTurn) return;
       const deferEndStatus = shouldAutoCompactAfterRun && !input.loopTaskId;
       if (!deferEndStatus) {
         ports.publishSuccessfulCompletion();
@@ -655,7 +664,8 @@ export async function runOpenCodePromptTemplate(
       stdoutLength: stream.rawStdout.length,
       stderrLength: stream.rawStderr.length,
     };
-    if (hiddenRetryCount < maxHiddenRetries && ports.isHiddenRetryEligibleAttempt(attemptResult, retryEvidence)) {
+    if (!stream.vibeManagedPromptSubmitted && hiddenRetryCount < maxHiddenRetries
+      && ports.isHiddenRetryEligibleAttempt(attemptResult, retryEvidence)) {
       ports.recordFailedAttemptRetry(failure);
       hiddenRetryCount += 1;
       continue;
@@ -666,6 +676,7 @@ export async function runOpenCodePromptTemplate(
 }
 
 async function runOpenCodePromptAttemptStream(options: {
+  input: PromptRunInput;
   useManagedPrompt: boolean;
   ports: OpenCodePromptRunPorts;
   stream: OpenCodePromptStreamState;
@@ -682,6 +693,7 @@ async function runOpenCodePromptAttemptStream(options: {
 }): Promise<OpenCodePromptAttemptResult> {
   const {
     ports,
+    input,
     stream,
     runCli,
     attemptPrompt,
@@ -695,6 +707,9 @@ async function runOpenCodePromptAttemptStream(options: {
     hiddenRetryCount,
   } = options;
   return await new Promise<OpenCodePromptAttemptResult>((resolve) => {
+    const delegated = Boolean(input.vibeChild);
+    const vibeParentTurn = Boolean(input.vibeParentConfig || input.vibeContinuation);
+    if (delegated) assertOpenCodeVibeEndpoint(options.subagentRuntime.endpointSource);
     let settled = false;
     let runProcess: RunProcess | undefined;
     let settleAttempt: (result: OpenCodePromptAttemptResult) => void = () => {};
@@ -710,26 +725,34 @@ async function runOpenCodePromptAttemptStream(options: {
         settleAttempt(result);
       },
     });
-    const subagentMonitor = ports.createSubagentMonitor({
-      subagentRuntime,
-      attemptNumber,
-      directory: cwd ?? process.cwd(),
-    });
+    let subagentMonitor: OpenCodeSubagentMonitor;
+    try {
+      subagentMonitor = ports.createSubagentMonitor({
+        subagentRuntime,
+        attemptNumber,
+        directory: cwd ?? process.cwd(),
+      });
+    } catch (error) {
+      watchdog.dispose();
+      throw error;
+    }
     const settle = (result: OpenCodePromptAttemptResult): void => {
       if (settled) {
         return;
       }
       settled = true;
-      subagentMonitor.finish(result.type === "exit" && result.code === 0 ? "completed" : "failed");
-      subagentRuntime.dispose();
-      watchdog.dispose();
-      if (runProcess) recordLoopSubtaskProcessResult(runProcess);
-      resolve(result);
+      try {
+        subagentMonitor.finish(result.type === "exit" && result.code === 0 ? "completed" : "failed");
+      } finally {
+        watchdog.dispose();
+        if (runProcess) recordLoopSubtaskProcessResult(runProcess);
+        resolve(result);
+      }
     };
     settleAttempt = settle;
     watchdog.arm();
     const managed = options.subagentRuntime.endpointSource === "managed-server"
-      && options.subagentRuntime.connection && options.useManagedPrompt;
+      && options.subagentRuntime.connection && (options.useManagedPrompt || delegated);
     let managedArgs: readonly string[];
     try { managedArgs = managed ? ports.getManagedPromptArgs?.(runtimePreparation, executionOptions) ?? [] : []; }
     catch (error) { settle({ type: "error", error: error instanceof Error ? error : new Error(String(error)) }); return; }
@@ -756,8 +779,8 @@ async function runOpenCodePromptAttemptStream(options: {
           settle({ type: "error", error });
         },
       };
-    // Only classic main runs use this managed-server compatibility transport.
-    // Owner streams, configured attach and other roles retain their existing ports.
+    // Consume the exact native reply for Classic main and Vibe turns.
+    // The managed attach CLI can exit before consuming its SSE response.
     runProcess = managed
       ? runOpenCodeManagedPrompt({
         connection: options.subagentRuntime.connection!,
@@ -768,6 +791,38 @@ async function runOpenCodePromptAttemptStream(options: {
         isCurrent: () => !settled && ports.isRunActive() && !executionOptions.isAborted?.()
           && JSON.stringify(ports.getManagedPromptArgs?.(runtimePreparation, executionOptions) ?? []) === JSON.stringify(managedArgs),
         onSession: sessionId => subagentMonitor.setParentSessionId(sessionId),
+        onPromptSubmission: () => {
+          // A lost response cannot establish whether the server processed the turn.
+          if (vibeParentTurn) stream.vibeManagedPromptSubmitted = true;
+        },
+        ...(delegated ? {
+          beforeSend: async (evidence: { sessionId: string; directory: string; model: string; variant: string | null }) => {
+            const child = input.vibeChild!;
+            const actual = {
+              cli: "opencode" as const,
+              workspaceKey: child.workspaceKey,
+              configId: child.configId,
+              freshSession: true as const,
+              sessionVerified: Boolean(evidence.sessionId),
+              model: evidence.model,
+              thinkingMode: evidence.variant,
+              boundary: child.boundary,
+            };
+            verifyOpenCodeVibeSend({
+              workspaceKey: child.workspaceKey,
+              configId: child.configId,
+              model: child.model ?? evidence.model,
+              thinkingMode: child.thinkingMode ?? evidence.variant,
+              boundary: child.boundary,
+            }, actual);
+            await child.verifyBeforeSend(actual);
+          },
+          checkPermission: ({ permission, patterns, directory }: { permission: string; patterns: readonly string[]; directory: string }) => {
+            const decision = evaluateOpenCodePermission({ cwd: directory, permission, patterns, boundary: input.vibeChild!.boundary });
+            if (!decision.ok) throw Object.assign(new Error(decision.reason), { code: "PERMISSION_UNAVAILABLE" });
+          },
+          onAccepted: () => input.vibeChild!.onStarted(),
+        } : {}),
       }, handlers)
       : ports.runCliStream(runCli, attemptPrompt, handlers, {
         cwd,
@@ -781,6 +836,9 @@ async function runOpenCodePromptAttemptStream(options: {
         envOverrides: runtimePreparation.envOverrides,
         isolateProjectInstructions: executionOptions.isolateProjectInstructions,
         openCodeServerUrl: subagentRuntime.connection?.serverUrl,
+        openCodeManagedAuthorization: subagentRuntime.endpointSource === "managed-server"
+          ? subagentRuntime.connection?.authorization : undefined,
+        openCodePromptViaStdin: vibeParentTurn,
         processLabel: ports.buildProcessLabel(runCli, runtimeSessionId ?? ports.getRunId()),
       },
     );
@@ -792,4 +850,16 @@ async function runOpenCodePromptAttemptStream(options: {
     }
     ports.onAttemptProcessStarted(runProcess, runtimeSessionId);
   });
+}
+
+async function releasePreparedOpenCodeSubagentRuntime(
+  runtime: PreparedOpenCodeSubagentRuntime,
+): Promise<void> {
+  if (runtime.release) {
+    if (!await runtime.release()) {
+      throw new Error("OpenCode managed subagent runtime release was not confirmed.");
+    }
+    return;
+  }
+  runtime.dispose();
 }

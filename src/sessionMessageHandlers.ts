@@ -200,6 +200,8 @@ export type PanelMessageHandlerDeps = {
   preloadUserMessageForPrompt: (input: PromptRunInputForPanel, target: PromptRunTargetForPanel, options?: { messageId?: string }) => PromptRunInputForPanel;
   runLoopPrompt: (input: PromptRunInputForPanel, options: { targetTabId?: string | null; resumeTaskId?: string | null; resumeCandidate?: LoopTaskRecord | null; resumeRequested?: boolean; resumeUserMessage?: string; schedulingMode?: "classic" | "event_driven" }) => Promise<void>;
   runPrompt: (input: PromptRunInputForPanel, options?: { targetTabId?: string | null; performanceMode?: "vibe" | "loop" | "loop_plus" }) => Promise<void>;
+  runVibePrompt?: (input: PromptRunInputForPanel, tabId: string,
+    submission: import("./extensionHost/vibeDelegationHost").VibeUserSubmission) => Promise<void>;
   isRetiredDepartmentTab?: (tabId: string | null) => boolean;
   maybeWakeLoopMainAfterSubtaskContinuation: (
     context: LoopSubtaskConversationContextForPanel,

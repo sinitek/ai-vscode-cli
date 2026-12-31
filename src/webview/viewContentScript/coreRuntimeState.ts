@@ -257,6 +257,7 @@ export const VIEW_CONTENT_SCRIPT_CORE_RUNTIME_STATE = `      ${buildFinalAnswerM
         if (!Array.isArray(state.messages) || messageIndex < 0 || messageIndex >= state.messages.length) {
           return false;
         }
+        if (typeof vibeRequestParts === "function" && vibeRequestParts(state.messages[messageIndex])) return false;
         return isFinalAnswerMessage(state.messages[messageIndex], "\${FINAL_ANSWER_TEXT_MARKER}");
       }
 

@@ -19,7 +19,9 @@ import {
 } from "../../extensionHost/openCodeSubagentRuntime";
 import { createPromptParallelRuntimeHost } from "../../extensionHost/promptParallelRuntime";
 import { shouldCloseLoopPlusParentGateBeforeAbort } from "../../extensionHost/promptRunRuntime";
+import { createInteractiveTurnStrategies, runInteractiveTurn, type InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
 import type { OpenCodeRuntimePreparation } from "../../extensionHost/promptExecutionShared";
+import type { CodexStreamHandlers } from "../../interactive/codexRunner";
 import type { LoopTaskUserStopSource } from "../../loopTaskStore";
 import { attachConversationTabLoopSchedulingMode } from "../../sessionTabs";
 import type { ConversationTabSummary } from "../../webview/types";
@@ -276,6 +278,7 @@ test("keeps a persisted running Loop main task stoppable without a direct runner
     const effects: string[] = [];
     const stop = vm.runInNewContext(javascript, {
       isLoopPlusWakeEnabled,
+      vibeDelegationHost: { stop: (tabId: string) => { effects.push(`stop-delegation:${tabId}`); } },
       getConversationTabById: (tabId: string) => tabId === tab.id ? tab : null,
       activeWorkspaceKey: "workspace",
       getConversationTabSessionIdForCli: () => tab.sessionId,
@@ -308,6 +311,7 @@ test("keeps a persisted running Loop main task stoppable without a direct runner
     if (schedulingMode === "event_driven") {
       stop(tab.id, "group-chat");
       assert.deepEqual(effects, [
+        `stop-delegation:${tab.id}`,
         `close-parent:${taskId}`,
         `cancel-repair:${tab.id}`,
         `try-stop-runner:${tab.id}`,
@@ -317,6 +321,7 @@ test("keeps a persisted running Loop main task stoppable without a direct runner
     } else {
       stop(tab.id);
       assert.deepEqual(effects, [
+        `stop-delegation:${tab.id}`,
         `cancel-repair:${tab.id}`,
         `stop-task-runs:${taskId}`,
         `stopped-by-user:${taskId}:ai-panel`,
@@ -433,6 +438,7 @@ test("OpenCode subagent runtime starts, configures, and idempotently disposes a 
       waitForServerReady: async (_connection, directory) => {
         readyDirectory = directory;
       },
+      verifyOwnership: async () => true,
       buildServerProcessLabel: (runId) => `server-for-${runId}`,
       logDebug: (event, payload) => logs.push({ event, payload }),
       logInfo: (event, payload) => logs.push({ event, payload }),
@@ -453,11 +459,12 @@ test("OpenCode subagent runtime starts, configures, and idempotently disposes a 
   assert.equal(startedModel, "provider/main");
   assert.equal(startedSmallModel, "provider/subtask");
   assert.equal(startedProcessLabel, "server-for-managed-run");
-  assert.deepEqual(startedEnvOverrides, {
-    EXISTING: "value",
-    OPENCODE_SERVER_USERNAME: "user",
-    OPENCODE_SERVER_PASSWORD: "pass",
-  });
+  const authOverrides = startedEnvOverrides as Record<string, string> | null;
+  assert.ok(authOverrides);
+  assert.equal(authOverrides.EXISTING, "value");
+  assert.match(authOverrides.OPENCODE_SERVER_USERNAME ?? "", /^vibe-[a-f0-9]{24}$/u);
+  assert.match(authOverrides.OPENCODE_SERVER_PASSWORD ?? "", /^[a-f0-9]{64}$/u);
+  assert.notEqual(authOverrides.OPENCODE_SERVER_PASSWORD, "pass");
   assert.equal(readyDirectory, "/tmp/opencode-workspace");
   assert.ok(logs.some(({ event }) => event === "opencode-subagent-server-ready"));
 
@@ -576,7 +583,7 @@ test("one-shot prompt runtime source contract lives in extensionHost/promptOneSh
   assert.doesNotMatch(oneShotRuntimeSource, /clearActiveRun:\s*clearActiveRun/);
 });
 
-test("interactive prompt runtime source contract lives in extensionHost/promptInteractiveRuntime", () => {
+test("interactive prompt runtime source contract lives in extensionHost/promptInteractiveRuntime", async (context) => {
   const interactiveRuntimeSource = readSource("src", "extensionHost", "promptInteractiveRuntime.ts");
   const codexTurnSource = readSource("src", "extensionHost", "interactiveTurnCodex.ts");
   const claudeTurnSource = readSource("src", "extensionHost", "interactiveTurnClaude.ts");
@@ -596,8 +603,57 @@ test("interactive prompt runtime source contract lives in extensionHost/promptIn
   assert.match(codexTurnSource, /onEvent: \(event\) => \{[\s\S]*type: "rawStreamDelta"[\s\S]*extractTaskListItemsFromForwardedCodexEvent/);
   assert.match(codexTurnSource, /onTaskListUpdate: \(items\) => \{[\s\S]*type: "taskListUpdate"/);
   assert.match(codexTurnSource, /onTokenUsageUpdate: \(update\) => \{[\s\S]*type: "contextTokenUsage"/);
-  assert.match(codexTurnSource, /onThreadId: \(threadId\) => \{[\s\S]*updateSessionForNewRun\(threadId/);
   assert.match(claudeTurnSource, /onSessionId: \(newSessionId: string\) => \{[\s\S]*updateSessionForNewRun\(newSessionId\)/);
+
+  const tab = { id: "codex-tab", cli: "codex" as const, sessionId: "tab-session" };
+  const threadId = "new-native-thread";
+  const selection = { configId: "active-config", model: "active-model" };
+  const updateSessionForNewRun = context.mock.fn<InteractiveTurnAttemptPort["updateSessionForNewRun"]>();
+  const setRunner = context.mock.fn<InteractiveTurnAttemptPort["interactiveRunnerManager"]["setRunner"]>();
+  let active = true;
+  const runner = {
+    async runStreamed(_prompt: string, handlers: CodexStreamHandlers) {
+      handlers.onThreadId(threadId);
+      active = false;
+      handlers.onThreadId("late-native-thread");
+    },
+  };
+  const port = {
+    cli: tab.cli,
+    tabId: tab.id,
+    uiSessionId: tab.sessionId,
+    originalSessionId: tab.sessionId,
+    attemptPrompt: "continue",
+    command: "codex",
+    args: [],
+    thinkingMode: "medium",
+    interactiveMode: "coding",
+    activeConfigId: selection.configId,
+    selectedModel: selection.model,
+    getConversationTabById: (id: string) => id === tab.id ? tab : undefined,
+    resolveInteractiveMappedId: () => "previous-native-thread",
+    interactiveRunnerManager: {
+      getCodexRunnerSelection: () => selection,
+      getOrCreateCodexRunner: () => runner,
+      setRunner,
+    },
+    canHandleStructuredHumanInteractionRequest: () => false,
+    isCurrentRunActive: () => active,
+    setStopCurrentTurn: () => undefined,
+    syncInteractiveRunEntry: () => undefined,
+    updateProcessTitle: () => undefined,
+    updateSessionForNewRun,
+    logInfo: () => undefined,
+    settleInteractiveAttempt: async () => "return" as const,
+  } as unknown as InteractiveTurnAttemptPort;
+
+  await runInteractiveTurn(createInteractiveTurnStrategies(), port);
+  assert.deepEqual(updateSessionForNewRun.mock.calls.map(call => call.arguments), [
+    [threadId, { freezePrevious: null, codexSelection: selection }],
+  ]);
+  assert.deepEqual(setRunner.mock.calls.map(call => call.arguments.slice(0, 3)), [
+    [tab.cli, tab.sessionId, runner],
+  ]);
 });
 
 test("conversation tab summaries carry the persisted Loop scheduling mode", () => {

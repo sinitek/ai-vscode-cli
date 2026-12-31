@@ -38,6 +38,7 @@ import {
   formatKimiRpcError,
   isKimiCompletedStopReason,
   isKimiResumableSessionId,
+  hasKimiConfigOptions,
   parseKimiJsonRpcLine,
   projectKimiToolUpdate,
   readKimiConfigOption,
@@ -166,6 +167,7 @@ export class KimiInteractiveRunner {
   private settledReplayStream: KimiReplayStream | null = null;
   private turnOpen = false;
   private configOptions: KimiConfigOption[] = [];
+  private configOptionsAdvertised = false;
   private modeOptions: string[] = [];
   private currentModeId: string | null = null;
   private requestedThinkingMode: string | null = null;
@@ -227,6 +229,12 @@ export class KimiInteractiveRunner {
     };
   }
 
+  public getThinkingAdvertisement(): "unknown" | "ready" | "unsupported" {
+    const option = readKimiConfigOption(this.configOptions, KIMI_THINKING_CONFIG_ID);
+    if (option) return Array.isArray(option.raw.options) ? "ready" : "unknown";
+    return this.configOptionsAdvertised ? "unsupported" : "unknown";
+  }
+
   public async start(options: KimiStartOptions = {}): Promise<KimiSessionInfo> {
     if (this.hasConfigRevisionChanged()) {
       throw new KimiProtocolError(
@@ -267,7 +275,7 @@ export class KimiInteractiveRunner {
       this.sessionId = acpSessionId;
       this.retainedLocalSessionId = String(this.options.localSessionId ?? "").trim() || null;
       this.lastResumed = mappedSessionId !== null && acpSessionId === mappedSessionId;
-      this.replaceConfigOptions(readKimiConfigOptions(opened));
+      this.applyConfigOptions(opened, true);
       this.applyModeState(opened);
       if (this.options.model) {
         await this.setModel(this.options.model);
@@ -457,7 +465,7 @@ export class KimiInteractiveRunner {
         "session/set_config_option",
         buildKimiSetConfigOptionParams(sessionId, KIMI_MODEL_CONFIG_ID, advertised),
       ),
-      applyResponse: (result) => this.replaceConfigOptions(readKimiConfigOptions(result)),
+      applyResponse: (result) => this.applyConfigOptions(result),
       readConfirmedValue: () => this.getConfigSnapshot().model,
       formatRequestError: (error) => this.configApplyError(error, "model", advertised, this.getConfigSnapshot().model),
       createUnconfirmedError: (confirmed) => new KimiProtocolError(
@@ -484,7 +492,7 @@ export class KimiInteractiveRunner {
         "session/set_config_option",
         buildKimiSetConfigOptionParams(sessionId, KIMI_THINKING_CONFIG_ID, advertised),
       ),
-      applyResponse: (result) => this.replaceConfigOptions(readKimiConfigOptions(result)),
+      applyResponse: (result) => this.applyConfigOptions(result),
       readConfirmedValue: () => this.getConfigSnapshot().thinking,
       formatRequestError: (error) => this.configApplyError(error, "thinking", advertised, this.getConfigSnapshot().thinking),
       createUnconfirmedError: (confirmed) => new KimiProtocolError(
@@ -518,7 +526,7 @@ export class KimiInteractiveRunner {
     } catch (error) {
       throw this.configApplyError(error, "mode", requested, this.getConfigSnapshot().modeId);
     }
-    this.replaceConfigOptions(readKimiConfigOptions(result));
+    this.applyConfigOptions(result);
     this.applyModeState(result);
     const confirmed = this.getConfigSnapshot().modeId;
     if (confirmed !== null && confirmed !== requested) {
@@ -738,7 +746,7 @@ export class KimiInteractiveRunner {
       return;
     }
     if (update.type === "config") {
-      this.replaceConfigOptions(update.configOptions);
+      this.replaceConfigOptions(update.configOptions, true);
     }
     if (update.type === "mode") {
       this.currentModeId = update.modeId || this.currentModeId;
@@ -886,10 +894,16 @@ export class KimiInteractiveRunner {
     return this.transport.canWrite(this.closed);
   }
 
-  private replaceConfigOptions(options: KimiConfigOption[]): void {
-    if (options.length === 0) {
-      return;
+  private applyConfigOptions(source: unknown, replaceEmpty = false): void {
+    const options = readKimiConfigOptions(source);
+    if (hasKimiConfigOptions(source) && (replaceEmpty || options.length > 0)) {
+      this.replaceConfigOptions(options, replaceEmpty);
     }
+  }
+
+  private replaceConfigOptions(options: KimiConfigOption[], replaceEmpty = false): void {
+    if (options.length === 0 && !replaceEmpty) return;
+    this.configOptionsAdvertised = true;
     this.configOptions = options;
     const mode = readKimiConfigOption(options, KIMI_MODE_CONFIG_ID);
     if (mode?.currentValue) {

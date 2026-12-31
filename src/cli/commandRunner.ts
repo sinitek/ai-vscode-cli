@@ -3,7 +3,8 @@ import { CliName, ThinkingMode } from "./types";
 import type { MacTaskShell } from "./types";
 import { getCliCommand, getMacTaskShell } from "./config";
 import { normalizeCommandInput, resolveCliCommand, splitConfiguredCliCommand } from "./commandResolution";
-import { applyOpenCodeVariantArg, buildCliArgs } from "./cliRunArgStrategies";
+import { applyOpenCodeVariantArg, buildCliArgs, buildOpenCodeRunArgs } from "./cliRunArgStrategies";
+import { applyOpenCodeServerAuthEnvironment, usesOpenCodeAttachEndpoint } from "./openCodeRunArgs";
 import { createOpenCodeRuntimeConfigOverlay } from "./opencoderuntimeconfig";
 import {
   captureCliProcessOutput,
@@ -111,6 +112,8 @@ type StreamHandlers = {
 };
 
 type RunStreamOptions = RunCliOptions & {
+  openCodePromptViaStdin?: boolean;
+  openCodeManagedAuthorization?: string;
   environment?: NodeJS.ProcessEnv;
   commandOverride?: string;
   argsOverride?: string[];
@@ -245,7 +248,12 @@ export function runCliStream(
   options: RunStreamOptions = {}
 ): RunProcess {
   const configuredCommand = options.commandOverride ?? getCliCommand(cli);
-  const fullArgs = options.argsOverride ?? buildCliArgs(cli, options, prompt);
+  const useStdin = cli === "opencode" && options.openCodePromptViaStdin === true;
+  // OpenCode re-quotes positional messages containing quotes or trailing
+  // backslashes. Run with the same flags and send the message exactly once.
+  const fullArgs = options.argsOverride ?? (useStdin
+    ? buildOpenCodeRunArgs(buildCliArgs(cli, options), options.sessionId ?? null, undefined, options.openCodeServerUrl)
+    : buildCliArgs(cli, options, prompt));
   const processLabel = options.processLabel;
   const runtimeOverlay = cli === "opencode"
     ? createOpenCodeRuntimeOverlayForOptions(options)
@@ -262,15 +270,21 @@ export function runCliStream(
   }
   const overlay = runtimeOverlay?.overlay ?? null;
   const commandParts = splitConfiguredCliCommand(configuredCommand);
+  const args = [...commandParts.slice(1), ...fullArgs];
+  const envOverrides = cli === "opencode" && options.openCodeManagedAuthorization && options.openCodeServerUrl
+    && usesOpenCodeAttachEndpoint(args, options.openCodeServerUrl)
+    ? applyOpenCodeServerAuthEnvironment(options.envOverrides, options.openCodeManagedAuthorization)
+    : options.envOverrides;
   return runCliProcess({
     command: commandParts[0] ?? configuredCommand,
-    args: [...commandParts.slice(1), ...fullArgs],
+    args,
     cwd: options.cwd,
     baseEnvironment: options.environment,
-    envOverrides: options.envOverrides,
+    envOverrides,
     processLabel,
     macTaskShell: getMacTaskShellSnapshot(commandParts[0] ?? configuredCommand),
     overlay,
+    stdinText: useStdin ? prompt : undefined,
   }, handlers);
 }
 

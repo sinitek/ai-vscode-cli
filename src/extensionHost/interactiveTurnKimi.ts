@@ -7,6 +7,7 @@ import { KimiInteractiveRunner } from "../interactive/kimiRunner";
 import type { KimiInteractiveLaunch } from "./kimiInteractiveLaunch";
 import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
+import { assertVibeNativeTargetCurrent, assertVibeNativeThinkingAvailable, publishVibeDelegationNativeOptions, requestedVibeNativeThinking, verifyVibeDelegationNativeSend, type VibeNativeOptions } from "./vibeDelegationNativeOptions";
 
 function isRealTokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -29,6 +30,10 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
       const requireResume = resumeSessionId !== null;
       port.observedKimiFinalAnswer = false;
       const model = port.kimiModelWire ?? launch.modelAlias;
+      const nativeTurn = port.vibeNativeTurn;
+      const child = nativeTurn?.child;
+      assertVibeNativeTargetCurrent(nativeTurn, !port.originalSessionId && !previousSessionId && !requireResume);
+      const thinkingValue = child ? null : launch.thinkingValue;
       const runner = uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateKimiCodeRunner({
           sessionId: uiSessionIdAtStart,
@@ -37,7 +42,7 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
           agentArgs: launch.agentArgs,
           cwd,
           thinkingMode: port.thinkingMode,
-          thinkingValue: launch.thinkingValue,
+          thinkingValue,
           interactiveMode: port.interactiveMode,
           model,
           modeId: launch.modeId,
@@ -49,7 +54,7 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
           agentArgs: launch.agentArgs,
           cwd,
           model,
-          thinkingMode: launch.thinkingValue,
+          thinkingMode: thinkingValue,
           modeId: launch.modeId,
           localSessionId: null,
           env: launch.env,
@@ -84,12 +89,25 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
         });
         port.syncInteractiveRunEntry(port.stopFn);
         const started = await runner.start({ requireResume });
+        assertVibeNativeTargetCurrent(nativeTurn, !started.resumed && port.isCurrentRunActive());
         if (model) {
           await runner.setModel(model);
         }
-        if (launch.thinkingValue) {
-          await runner.setThinkingMode(launch.thinkingValue);
+        const readOptions = (): VibeNativeOptions => {
+          const current = runner.getConfigSnapshot();
+          return {
+            model: current.model, modelOptions: current.modelOptions.map((value) => ({ value, label: value })),
+            thinkingMode: current.thinking, thinkingLevels: current.thinkingOptions,
+            thinkingStatus: runner.getThinkingAdvertisement(), modeId: current.modeId,
+          };
+        };
+        const requestedThinking = nativeTurn && child ? requestedVibeNativeThinking(nativeTurn) : thinkingValue;
+        assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
+        if (requestedThinking !== null) {
+          if (child) assertVibeNativeThinkingAvailable(readOptions(), requestedThinking);
+          await runner.setThinkingMode(requestedThinking);
         }
+        assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
         port.updateSessionForNewRun(started.acpSessionId);
         confirmedSessionId.value = started.acpSessionId;
         const uiSessionId = port.uiSessionId;
@@ -129,6 +147,21 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
         let kimiStopReason: string | null = null;
         let lastKimiActivityAt = 0;
         const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitKimiPresentation);
+        if (nativeTurn) {
+          const session = { tabId: port.tabId, sessionId: started.acpSessionId, freshSession: !previousSessionId && !started.resumed };
+          const tab = port.getConversationTabById(port.tabId);
+          const isLive = () => Boolean(tab && port.getConversationTabById(port.tabId) === tab && tab.cli === "kimi-code"
+            && tab.sessionId === uiSessionId && uiSessionId && runner.isReusable()
+            && runner.getSessionInfo()?.acpSessionId === session.sessionId
+            && port.interactiveRunnerManager.hasKimiCodeRunner(uiSessionId, runner));
+          if (child) {
+            // ACP request handlers see approval requests, while Kimi's own policy can allow writes.
+            await verifyVibeDelegationNativeSend(nativeTurn, session,
+              () => isLive() && port.isCurrentRunActive() ? readOptions() : null, undefined);
+          } else if (port.isCurrentRunActive()) {
+            publishVibeDelegationNativeOptions(nativeTurn, session, runner, isLive, readOptions);
+          }
+        }
         await runner.prompt(port.attemptPrompt, {
           onRequest: async () => null,
           onTaskListUpdate: (items) => {

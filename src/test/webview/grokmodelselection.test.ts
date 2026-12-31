@@ -1,6 +1,7 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
 
+import type { CliName } from "../../cli/types";
 import { VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE } from "../../webview/viewContentScript/modelAndPanelState";
 import { VIEW_CONTENT_SCRIPT_MODEL_MANAGER } from "../../webview/viewContentScript/modelManager";
 import { VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING } from "../../webview/viewContentScript/messageRendering";
@@ -263,12 +264,11 @@ test("Grok config keys remain case-sensitive while Codex keeps case-insensitive 
   assert.deepEqual(normalize(["Sol", "sol", "Sol"]), ["Sol"]);
 });
 
-function buildThinkingSync(cli: string, thinkingMode: string, interactiveMode = "coding") {
+function buildThinkingSync(cli: CliName, thinkingMode: string, interactiveMode = "coding") {
   const functionNames = [
     "normalizeThinkingModeSelection",
     "normalizeOpenCodeThinkingPayload",
     "appendThinkingOption",
-    "isOpenCodeThinkingEffort",
     "syncOpenCodeThinkingSelect",
     "getSelectedLoopRoleThinkingModeForCli",
     "getLoopRoleThinkingOptionsForCli",
@@ -345,19 +345,16 @@ const GROK_THINKING_OPTIONS: Array<[string, string]> = [
 const CODEX_ROLE_THINKING_OPTIONS = GROK_THINKING_OPTIONS.slice(1);
 
 test("Grok thinking options keep xhigh, max, ultra, and saved off", () => {
-  const coding = buildThinkingSync("grok", "max", "coding");
-  coding.syncThinkingOptions();
-  assert.deepEqual(optionPairs(coding.thinking), GROK_THINKING_OPTIONS);
-  assert.equal(coding.thinking.value, "max");
-  assert.equal(coding.thinking.style.display, "");
-  assert.equal(coding.elements.codexLoopMainThinkingMode.style.display, "none");
-  assert.deepEqual(coding.messages, []);
-
-  const codingOff = buildThinkingSync("grok", "off", "coding");
-  codingOff.syncThinkingOptions();
-  assert.equal(codingOff.thinking.value, "off");
-  assert.equal(codingOff.state.thinkingMode, "off");
-  assert.deepEqual(codingOff.messages, []);
+  for (const saved of ["xhigh", "max", "ultra", "off"]) {
+    const coding = buildThinkingSync("grok", saved);
+    coding.syncThinkingOptions();
+    assert.deepEqual(optionPairs(coding.thinking), GROK_THINKING_OPTIONS);
+    assert.equal(coding.thinking.value, saved);
+    assert.equal(coding.state.thinkingMode, saved);
+    assert.equal(coding.thinking.style.display, "");
+    assert.equal(coding.elements.codexLoopMainThinkingMode.style.display, "none");
+    assert.deepEqual(coding.messages, []);
+  }
 
   for (const mode of ["loop", "loop_plus"]) {
     const savedMax = buildThinkingSync("grok", "max", mode);
@@ -401,14 +398,6 @@ test("Grok thinking options keep xhigh, max, ultra, and saved off", () => {
   assert.deepEqual(optionPairs(claude.thinking), GROK_THINKING_OPTIONS);
   assert.equal(claude.thinking.value, "max");
   assert.deepEqual(claude.messages, []);
-
-  const other = buildThinkingSync("gemini", "xhigh");
-  other.syncThinkingOptions();
-  assert.deepEqual(optionPairs(other.thinking), GROK_THINKING_OPTIONS.slice(0, 4));
-  assert.equal(other.state.thinkingMode, "high");
-  const otherMax = buildThinkingSync("gemini", "max");
-  otherMax.syncThinkingOptions();
-  assert.equal(otherMax.state.thinkingMode, "high");
 });
 
 function styleTarget() {

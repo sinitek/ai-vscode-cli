@@ -1,3 +1,4 @@
+import type { VibeDelegationGrantInput, VibeDelegationPanelRequest, VibeDelegationRecoverySnapshot } from "./vibeDelegationProtocol";
 import {
   CliName,
   InteractiveMode,
@@ -27,6 +28,7 @@ export type WebviewOpenCodeThinkingState = OpenCodeThinkingState & {
 };
 
 export type PanelMessage =
+  | VibeDelegationPanelRequest
   | import("./chatLinkHost").ChatLinkMessage
   | { type: "requestState" }
   | { type: "refreshToolSettings" }
@@ -87,6 +89,7 @@ export type PanelMessage =
       type: "sendPrompt";
       requestId?: string;
       pauseBeforeSend?: boolean;
+      vibeDelegationGrant?: VibeDelegationGrantInput;
       prompt: string;
       interactiveMode?: InteractiveMode;
       contextOptions?: PromptContextOptions;
@@ -295,6 +298,7 @@ export type ConversationTabSummary = {
   loopMainRunActive?: boolean;
   loopSubtaskRunning?: boolean;
   loopReview?: true;
+  vibeDelegationChild?: true;
   loopSubtaskId?: string;
   loopTaskStatus?: LoopTaskStatus;
   loopSchedulingMode?: "classic" | "event_driven";
@@ -331,6 +335,7 @@ export type ChatMessage = {
   role: "user" | "assistant" | "system" | "trace";
   content: string;
   vibeTaskCompleted?: true;
+  vibeDelegationRecovery?: VibeDelegationRecoverySnapshot;
   createdAt?: number;
   sequence?: number;
   kind?: "thinking" | "normal" | "tool-use";

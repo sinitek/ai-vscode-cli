@@ -22,7 +22,7 @@ export type SessionMetaStore = {
   byCli?: {
     codex?: Record<string, CodexSessionMeta>;
     claude?: Record<string, ClaudeSessionMeta>;
-    pi?: Record<string, { sessionFile: string; updatedAt: number }>;
+    pi?: Record<string, { sessionFile: string; conversationId?: string; updatedAt: number }>;
   };
 };
 
@@ -66,6 +66,11 @@ export function getPiMappedSessionFile(meta: SessionMetaStore, sessionId: string
   return meta.byCli?.pi?.[sessionId]?.sessionFile ?? null;
 }
 
+export function getPiMappedConversationId(meta: SessionMetaStore, sessionId: string): string | undefined {
+  const id = meta.byCli?.pi?.[sessionId]?.conversationId;
+  return typeof id === "string" && id.trim() ? id : undefined;
+}
+
 export function getCodexMappedSelection(meta: SessionMetaStore, sessionId: string): CodexRunSelection | null {
   const existing = meta.byCli?.codex?.[sessionId];
   if (!existing) {
@@ -86,7 +91,7 @@ export function upsertMapping(
   cli: CliName,
   sessionId: string,
   mappedId: string,
-  options: { freezePrevious?: string; maxFrozen?: number; codexSelection?: CodexRunSelection | null } = {}
+  options: { freezePrevious?: string; maxFrozen?: number; codexSelection?: CodexRunSelection | null; piConversationId?: string } = {}
 ): SessionMetaStore {
   const now = Date.now();
   const maxFrozen = options.maxFrozen ?? 5;
@@ -150,8 +155,9 @@ export function upsertMapping(
   }
 
   if (cli === "pi") {
+    const conversationId = options.piConversationId ?? getPiMappedConversationId(next, sessionId);
     next.byCli.pi = next.byCli.pi ?? {};
-    next.byCli.pi[sessionId] = { sessionFile: mappedId, updatedAt: now };
+    next.byCli.pi[sessionId] = { sessionFile: mappedId, ...(conversationId ? { conversationId } : {}), updatedAt: now };
   }
 
   return next;

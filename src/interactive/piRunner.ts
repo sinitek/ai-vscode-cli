@@ -1,8 +1,14 @@
+import { readPiDelegationEntrypoint } from "./piDelegationEntrypoint";
 import { spawn } from "cross-spawn";
 import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import * as os from "node:os";
 import { performance } from "node:perf_hooks";
 import type { PiPromptLifecycleEvent, PiPromptRequestTrace, PiRpcRecord } from "./piRpcClient";
 import { PiRpcClient, PiRpcTimeoutError, readPiPromptDisposition, type PiRpcChild } from "./piRpcClient";
+import { PI_VIBE_READONLY_EVIDENCE_ENV, PI_VIBE_READONLY_TOOL_NAMES, PI_VIBE_READONLY_WORKSPACE_ENV,
+  readPiVibeDelegationReadOnlyEvidence } from "./piVibeDelegationReadOnlyExtension";
 
 const PI_STOP_TIMEOUT_MS = 10000;
 const PI_FORCE_EXIT_TIMEOUT_MS = 1000;
@@ -20,6 +26,8 @@ export type PiRunnerOptions = {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   sessionPath?: string | null;
+  /** Enables the Vibe-only read/search tool boundary for a fresh child session. */
+  vibeReadOnlyWorkspaceRoot?: string;
   spawnImpl?: PiSpawn;
   startupTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -31,6 +39,38 @@ export type PiRunnerOptions = {
   setTimer?: typeof setTimeout;
   clearTimer?: typeof clearTimeout;
 };
+
+const PI_VIBE_READONLY_ARGUMENTS_WITH_VALUES = new Set([
+  "--extension", "-e", "--tools", "-t", "--exclude-tools", "-xt", "--skill", "--prompt-template", "--theme",
+  "--system-prompt", "--append-system-prompt",
+]);
+const PI_VIBE_READONLY_ARGUMENTS_WITHOUT_VALUES = new Set([
+  "--no-tools", "-nt", "--no-builtin-tools", "-nbt", "--no-extensions", "-ne", "--no-skills", "-ns",
+  "--no-prompt-templates", "-np", "--no-themes", "--no-context-files", "-nc", "--no-mcp",
+]);
+
+export function buildPiVibeDelegationReadOnlyArgs(args: readonly string[], extensionPath: string, supportsNoMcp = true): string[] {
+  const retained: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? "";
+    const equalsIndex = argument.indexOf("=");
+    const option = equalsIndex >= 0 ? argument.slice(0, equalsIndex) : argument;
+    if (PI_VIBE_READONLY_ARGUMENTS_WITH_VALUES.has(option)) {
+      if (equalsIndex < 0) index += 1;
+      continue;
+    }
+    if (PI_VIBE_READONLY_ARGUMENTS_WITHOUT_VALUES.has(argument)) continue;
+    retained.push(argument);
+  }
+  return [
+    ...retained,
+    "--no-extensions", "--extension", extensionPath,
+    "--no-tools", "--tools", PI_VIBE_READONLY_TOOL_NAMES.join(","),
+    "--no-skills", "--no-prompt-templates", "--no-context-files",
+    // Pi 0.73.1 predates built-in MCP and exits on the newer switch.
+    ...(supportsNoMcp ? ["--no-mcp"] : []),
+  ];
+}
 
 export type PiModel = {
   provider: string;
@@ -185,6 +225,8 @@ export class PiInteractiveRunner {
   private readonly clearTimer: typeof clearTimeout;
   private retiringPromptTrace?: PromptTrace;
   private teardownStarted = false;
+  private vibeReadOnlyEvidenceDirectory: string | undefined;
+  private vibeReadOnlyEvidencePath: string | undefined;
 
   constructor(private readonly options: PiRunnerOptions) {
     this.setTimer = options.setTimer ?? setTimeout;
@@ -222,10 +264,26 @@ export class PiInteractiveRunner {
 
   private async startChild(): Promise<PiState> {
     try {
-      const args = [...this.options.args, "--mode", "rpc"];
+      let args = [...this.options.args];
+      let env = this.options.env;
+      if (this.options.vibeReadOnlyWorkspaceRoot) {
+        if (this.options.sessionPath) throw new Error("Pi 委派只读会话必须使用独立的新原生会话。");
+        this.vibeReadOnlyEvidenceDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-pi-vibe-"));
+        fs.chmodSync(this.vibeReadOnlyEvidenceDirectory, 0o700);
+        this.vibeReadOnlyEvidencePath = path.join(this.vibeReadOnlyEvidenceDirectory, "boundary.json");
+        const entry = readPiDelegationEntrypoint(this.options.command);
+        args = buildPiVibeDelegationReadOnlyArgs(args, path.join(__dirname, "piVibeDelegationReadOnlyExtension.js"),
+          entry?.supportsNoMcp);
+        env = {
+          ...env,
+          [PI_VIBE_READONLY_WORKSPACE_ENV]: this.options.vibeReadOnlyWorkspaceRoot,
+          [PI_VIBE_READONLY_EVIDENCE_ENV]: this.vibeReadOnlyEvidencePath,
+        };
+      }
+      args.push("--mode", "rpc");
       if (this.options.sessionPath) args.push("--session", this.options.sessionPath);
       const child = (this.options.spawnImpl ?? (spawn as unknown as PiSpawn))(
-        this.options.command, args, { cwd: this.options.cwd, env: this.options.env, stdio: "pipe", windowsHide: true },
+        this.options.command, args, { cwd: this.options.cwd, env, stdio: "pipe", windowsHide: true },
       );
       this.child = child;
       this.client = new PiRpcClient({
@@ -240,6 +298,9 @@ export class PiInteractiveRunner {
       const response = await this.client.request("get_state");
       const state = asState(dataOf(response));
       if (this.statusValue.kind !== "starting") throw new Error(this.statusValue.error ?? "Pi process stopped during startup.");
+      if (this.options.vibeReadOnlyWorkspaceRoot && !await this.readPiVibeDelegationReadOnlyEvidence(state)) {
+        throw new Error("Pi 委派只读工具和新会话身份无法核验，已在发送正文前拒绝。");
+      }
       this.statusValue = { kind: "ready" };
       return state;
     } catch (error) {
@@ -248,6 +309,22 @@ export class PiInteractiveRunner {
       await this.stopChild().catch(() => undefined);
       throw failure;
     }
+  }
+
+  async getVibeDelegationReadOnlyBoundary(session: Pick<PiState, "sessionId" | "sessionFile">): Promise<{ kind: "read-only" } | undefined> {
+    if (!this.options.vibeReadOnlyWorkspaceRoot || !await this.readPiVibeDelegationReadOnlyEvidence(session)) return undefined;
+    return { kind: "read-only" };
+  }
+
+  private async readPiVibeDelegationReadOnlyEvidence(
+    session: Pick<PiState, "sessionId" | "sessionFile">,
+  ) {
+    if (!this.vibeReadOnlyEvidencePath || !session.sessionFile) return undefined;
+    return readPiVibeDelegationReadOnlyEvidence(this.vibeReadOnlyEvidencePath, {
+      sessionId: session.sessionId,
+      sessionFile: session.sessionFile,
+      workspaceRoot: this.options.vibeReadOnlyWorkspaceRoot ?? "",
+    });
   }
 
   async getState(): Promise<PiState> {
@@ -293,6 +370,11 @@ export class PiInteractiveRunner {
   async getAvailableModels(): Promise<PiModel[]> {
     const data = dataOf(await this.request("get_available_models"));
     return Array.isArray(data.models) ? data.models as PiModel[] : [];
+  }
+
+  async getAvailableThinkingLevels(): Promise<string[] | null> {
+    const { levels } = dataOf(await this.request("get_available_thinking_levels"));
+    return Array.isArray(levels) && levels.every((level) => typeof level === "string") ? levels : null;
   }
 
   async setModel(model: Pick<PiModel, "provider" | "id">): Promise<PiModel> {
@@ -618,9 +700,16 @@ export class PiInteractiveRunner {
 
   private async stopChildProcess(): Promise<void> {
     const child = this.child;
-    if (!child) return;
+    if (!child) {
+      this.removeVibeReadOnlyEvidenceDirectory();
+      return;
+    }
     const exited = () => child.exitCode !== null || child.signalCode != null;
-    if (exited()) return;
+    if (exited()) {
+      this.child = null;
+      this.removeVibeReadOnlyEvidenceDirectory();
+      return;
+    }
     const close = deferred();
     child.once("close", close.resolve);
     let term: ReturnType<typeof setTimeout> | undefined;
@@ -649,6 +738,14 @@ export class PiInteractiveRunner {
       if (term) this.clearTimer(term);
       if (force) this.clearTimer(force);
       if (deadline) this.clearTimer(deadline);
+      if (exited()) this.removeVibeReadOnlyEvidenceDirectory();
     }
+  }
+
+  private removeVibeReadOnlyEvidenceDirectory(): void {
+    if (!this.vibeReadOnlyEvidenceDirectory) return;
+    fs.rmSync(this.vibeReadOnlyEvidenceDirectory, { recursive: true, force: true });
+    this.vibeReadOnlyEvidenceDirectory = undefined;
+    this.vibeReadOnlyEvidencePath = undefined;
   }
 }

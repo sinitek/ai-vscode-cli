@@ -420,6 +420,73 @@ test("reuses one Claude query across turns, interrupts without aborting, and clo
   assert.equal(inputFinished, 2);
 });
 
+test("reports Claude prompt acceptance after enqueue and does not report a failed enqueue", async t => {
+  const originalDynamicImport = dynamicImportModule.dynamicImport;
+  const received: string[] = [];
+  const callbacks: string[] = [];
+  dynamicImportModule.dynamicImport = (async () => ({
+    query: ({ prompt }: { prompt: AsyncIterable<any> }) => (async function* stream() {
+      for await (const message of prompt) {
+        received.push(message.message.content[0].text);
+        yield { type: "result", subtype: "success", session_id: "claude-prompt-accepted" };
+      }
+    })(),
+  })) as typeof dynamicImportModule.dynamicImport;
+  t.after(() => { dynamicImportModule.dynamicImport = originalDynamicImport; });
+
+  const runner = new ClaudeInteractiveRunner({
+    command: "claude",
+    args: [],
+    thinkingMode: "off",
+    interactiveMode: "coding",
+    sessionId: null,
+    env: {},
+  });
+  try {
+    await runner.runStreamed("正文", {
+      onPromptSent: () => callbacks.push("started"),
+      onAssistantDelta: () => {},
+      onTrace: () => {},
+      onTaskListUpdate: () => {},
+      onSessionId: () => {},
+    });
+    assert.deepEqual(received, ["正文"]);
+    assert.deepEqual(callbacks, ["started"]);
+
+    await assert.rejects(runner.runStreamed("不会发送", {
+      beforeSessionStart: async () => { throw new Error("admission rejected"); },
+      onPromptSent: () => callbacks.push("unexpected"),
+      onAssistantDelta: () => {},
+      onTrace: () => {},
+      onTaskListUpdate: () => {},
+      onSessionId: () => {},
+    }), /admission rejected/);
+    assert.deepEqual(callbacks, ["started"]);
+
+    let entered = false;
+    let releaseAdmission!: () => void;
+    const admission = new Promise<void>(resolve => { releaseAdmission = resolve; });
+    const cancelled = runner.runStreamed("取消后不发送", {
+      beforeSessionStart: async () => {
+        entered = true;
+        await admission;
+      },
+      onPromptSent: () => callbacks.push("unexpected-cancel"),
+      onAssistantDelta: () => {},
+      onTrace: () => {},
+      onTaskListUpdate: () => {},
+      onSessionId: () => {},
+    });
+    while (!entered) await new Promise<void>(resolve => setImmediate(resolve));
+    runner.stopAndRebuild();
+    releaseAdmission();
+    await assert.rejects(cancelled, { name: "AbortError" });
+    assert.deepEqual(callbacks, ["started"]);
+  } finally {
+    runner.dispose();
+  }
+});
+
 test("reads Claude native completion signals from assistant and result events", () => {
   const endTurn = {
     type: "assistant",
@@ -1214,4 +1281,43 @@ test("rejected department Claude admission never starts the SDK or delivers a pr
   await assert.rejects(runner.runStreamed("执行", { beforeSessionStart: async id => { assert.equal(id, "native-resumed"); throw new Error("sealed"); },
     onAssistantDelta() {}, onTrace() {}, onTaskListUpdate() {}, onSessionId() {} }), /sealed/);
   await runner.disposeAndWait();
+});
+
+test("Claude Vibe reports a native session announced during preparation before delivering the child prompt", async t => {
+  let nativeSessionId = "";
+  const initYielded = new Promise<void>(resolve => {
+    t.mock.method(dynamicImportModule, "dynamicImport", async () => ({
+      query: ({ prompt, options }: { prompt: AsyncIterable<unknown>; options: { extraArgs: Record<string, string> } }) => {
+        nativeSessionId = options.extraArgs["session-id"];
+        assert.match(nativeSessionId, /^[0-9a-f-]{36}$/i);
+        return (async function* stream() {
+          yield { type: "system", subtype: "init", session_id: nativeSessionId };
+          resolve();
+          for await (const _message of prompt) {
+            yield { type: "result", subtype: "success", session_id: nativeSessionId };
+          }
+        })();
+      },
+    }) as any);
+  });
+  const runner = new ClaudeInteractiveRunner({
+    command: "claude", args: [], thinkingMode: "high", interactiveMode: "coding", sessionId: null, env: {},
+    vibeChild: { kind: "read-only", workspaceRoot: process.cwd() },
+  });
+  t.after(() => runner.dispose());
+
+  const prepared = await runner.prepareVibeChildSession();
+  assert.equal(prepared.sessionId, nativeSessionId);
+  await initYielded;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(runner.getSessionId(), nativeSessionId);
+
+  const order: string[] = [];
+  await runner.runStreamed("child prompt", {
+    onAssistantDelta() {}, onTrace() {}, onTaskListUpdate() {},
+    onSessionId(sessionId) { order.push(`session:${sessionId}`); },
+    onPromptSent() { order.push("prompt-sent"); },
+  });
+
+  assert.deepEqual(order, [`session:${nativeSessionId}`, "prompt-sent"]);
 });

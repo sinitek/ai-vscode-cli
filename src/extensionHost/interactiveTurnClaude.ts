@@ -7,7 +7,9 @@ import {
 } from "../interactive/claudeRunner";
 import { getErrorInfo, type ErrorInfo } from "../promptRetry";
 import { normalizeRawStreamContent } from "../promptRunState";
+import { isLocalSessionId } from "../interactive/sessionHistoryRepair";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
+import { verifyClaudeVibeDelegationSend, createClaudeVibePermissionPolicy, type ClaudeVibeDelegationTurn } from "./vibeDelegationClaude";
 
 function isClaudeSessionNotFoundErrorInfo(info: ErrorInfo): boolean {
   const combined = `${String(info.code ?? "")} ${String(info.message ?? "")}`.toLowerCase();
@@ -18,6 +20,14 @@ function isClaudeSessionNotFoundErrorInfo(info: ErrorInfo): boolean {
 export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
     async runAttempt(port: InteractiveTurnAttemptPort) {
+      const claudePort = port as InteractiveTurnAttemptPort & { vibeClaudeTurn?: ClaudeVibeDelegationTurn };
+      const vibeClaudeTurn = claudePort.vibeClaudeTurn;
+      const vibeChild = vibeClaudeTurn?.child;
+      const vibePolicy = vibeClaudeTurn && vibeClaudeTurn.getBoundary()
+        ? createClaudeVibePermissionPolicy(vibeClaudeTurn.getBoundary()!, port.cwd ?? process.cwd()) : undefined;
+      if (vibeChild && !vibePolicy) {
+        throw Object.assign(new Error("Claude 委派缺少可核实的原生权限边界。"), { code: "PERMISSION_UNAVAILABLE" });
+      }
       const uiSessionIdAtStart = port.uiSessionId;
       const mappedSessionId = resolveInteractiveTurnMappedSessionId(port);
       const runnerWasManaged = Boolean(uiSessionIdAtStart);
@@ -45,9 +55,17 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
             entrypoint: port.claudeEntrypoint,
             sessionId: null,
             isolateProjectInstructions: port.isolateProjectInstructions,
+            vibeChild: vibePolicy,
           });
 
+      let vibeStarted = false;
       const runStreamHandlers = {
+        onPromptSent: () => {
+          if (vibeClaudeTurn && vibeChild && !vibeStarted) {
+            vibeStarted = true;
+            vibeChild.onStarted?.();
+          }
+        },
         onAssistantDelta: (chunk: string) => {
           if (!port.isCurrentRunActive()) {
             return;
@@ -107,12 +125,18 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           port.updateProcessTitle(port.cli, newSessionId);
           port.updateSessionForNewRun(newSessionId);
           const uiSessionId = port.uiSessionId;
+          const mappedSessionId = uiSessionId ? port.resolveInteractiveMappedId("claude", uiSessionId) : null;
           void port.logInfo("runPrompt-interactive-claude-session", {
             cli: port.cli,
             sessionId: uiSessionId,
             newSessionId,
             originalSessionId: port.originalSessionId,
             tabId: port.tabId,
+            callbackSessionIsLocal: newSessionId.startsWith("local_"),
+            uiSessionIsLocal: uiSessionId?.startsWith("local_") === true,
+            uiSessionMatchesCallback: uiSessionId === newSessionId,
+            mappedSessionMatchesCallback: mappedSessionId === newSessionId,
+            tabSessionMatchesUi: port.getConversationTabById(port.tabId)?.sessionId === uiSessionId,
           });
           retainClaudeRunner();
           port.syncInteractiveRunEntry();
@@ -141,12 +165,22 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
         let boundTabSessionId = port.getConversationTabById(port.tabId)?.sessionId;
         const isBound = (): boolean => {
           const tab = port.getConversationTabById(port.tabId);
+          const bindingMatchesSnapshot = tab?.sessionId === boundTabSessionId
+            && port.uiSessionId === boundUiSessionId;
+          const currentTabSessionId = tab?.sessionId;
+          const activeRun = port.interactiveRunsByTabId.get(port.tabId);
+          const isLocalDraftPromotion = boundUiSessionId === null
+            && boundTabSessionId === null
+            && typeof currentTabSessionId === "string"
+            && isLocalSessionId(currentTabSessionId)
+            && port.uiSessionId === currentTabSessionId
+            && activeRun?.runId === port.runId
+            && activeRun.sessionId === currentTabSessionId;
           return acceptingEvents
             && runner === turnRunner
             && port.isCurrentRunActive()
             && Boolean(tab && (tab.cli === undefined || tab.cli === "claude"))
-            && tab?.sessionId === boundTabSessionId
-            && port.uiSessionId === boundUiSessionId;
+            && (bindingMatchesSnapshot || isLocalDraftPromotion);
         };
         try {
           await turnRunner.runStreamed(port.attemptPrompt, {
@@ -182,12 +216,19 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
       try {
         port.setStopCurrentTurn(() => runner.stopAndRebuild());
         port.syncInteractiveRunEntry(port.stopFn);
+        if (vibeClaudeTurn && vibeChild) {
+          const prepared = await runner.prepareVibeChildSession();
+          await verifyClaudeVibeDelegationSend(vibeClaudeTurn, runner, {
+            sessionId: prepared.sessionId,
+            freshSession: true,
+          });
+        }
         try {
           await runClaudeTurn();
         } catch (error) {
           const info = getErrorInfo(error);
           const uiSessionId = port.uiSessionId;
-          if (uiSessionId && isClaudeSessionNotFoundErrorInfo(info)) {
+          if (!vibeChild && uiSessionId && isClaudeSessionNotFoundErrorInfo(info)) {
             port.appendSystemMessageForTab(port.t("claude.sessionResetRetry"));
             void port.logInfo("runPrompt-interactive-claude-session-reset-retry", {
               cli: port.cli,
@@ -208,6 +249,7 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
               entrypoint: port.claudeEntrypoint,
               sessionId: null,
               isolateProjectInstructions: port.isolateProjectInstructions,
+              vibeChild: vibePolicy,
             });
             retainClaudeRunner();
             port.setStopCurrentTurn(() => runner.stopAndRebuild());
@@ -232,7 +274,11 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
         }
         return await port.settleInteractiveAttempt("claude");
       } finally {
-        if (!runnerWasManaged) {
+        if (vibeChild) {
+          await runner.disposeAndWait().catch(() => {
+            throw Object.assign(new Error("无法确认 Claude 委派进程已退出。"), { code: "CHILD_RELEASE_FAILED" });
+          });
+        } else if (!runnerWasManaged) {
           const sessionId = runner.getSessionId();
           const retained = Boolean(
             sessionId

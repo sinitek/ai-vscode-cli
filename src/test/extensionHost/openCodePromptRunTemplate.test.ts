@@ -252,6 +252,9 @@ test("cancelling during OpenCode configuration preparation prevents run activati
 test("cancelling during OpenCode subagent preparation disposes resources without spawning", async () => {
   const events: string[] = [];
   let aborted = false;
+  let finishRelease!: () => void;
+  const releaseGate = new Promise<void>((resolve) => { finishRelease = resolve; });
+  let completed = false;
   const ports = createRecordingPorts(events, {
     prepareOpenCodeSubagentRuntime: async () => {
       aborted = true;
@@ -260,13 +263,118 @@ test("cancelling during OpenCode subagent preparation disposes resources without
         endpointSource: "unavailable",
         error: null,
         dispose: () => { events.push("disposed"); },
+        release: async () => {
+          events.push("release.start");
+          await releaseGate;
+          events.push("release.end");
+          return true;
+        },
       };
     },
   });
-  await runOpenCodePromptTemplate(createInput(), createTarget(), { isAborted: () => aborted }, ports);
-  assert.equal(events.includes("disposed"), true);
+  const run = runOpenCodePromptTemplate(createInput(), createTarget(), { isAborted: () => aborted }, ports)
+    .then(() => { completed = true; });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(completed, false);
+  assert.equal(events.filter((event) => event === "release.start").length, 1);
+  assert.equal(events.includes("disposed"), false);
+  finishRelease();
+  await run;
+  assert.deepEqual(events.filter((event) => event.startsWith("release.")), ["release.start", "release.end"]);
   assert.equal(events.includes("runCliStream"), false);
   assert.equal(events.includes("finalizeSuccessfulExit"), false);
+});
+
+test("OpenCode runtime is released and awaited when subagent monitor initialization throws", async () => {
+  const events: string[] = [];
+  let finishRelease!: () => void;
+  const releaseGate = new Promise<void>((resolve) => { finishRelease = resolve; });
+  let completed = false;
+  const ports = createRecordingPorts(events, {
+    prepareOpenCodeSubagentRuntime: async () => ({
+      connection: null,
+      endpointSource: "unavailable",
+      error: null,
+      dispose: () => { events.push("disposed"); },
+      release: async () => {
+        events.push("release.start");
+        await releaseGate;
+        events.push("release.end");
+        return true;
+      },
+    }),
+    createSubagentMonitor: () => {
+      events.push("createSubagentMonitor");
+      throw new Error("monitor-init-failed");
+    },
+  });
+  const run = assert.rejects(
+    runOpenCodePromptTemplate(createInput(), createTarget(), { cwd: "/workspace" }, ports),
+    /monitor-init-failed/u,
+  ).then(() => { completed = true; });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(completed, false);
+  assert.ok(events.includes("watchdog.dispose"));
+  assert.equal(events.filter((event) => event === "release.start").length, 1);
+  finishRelease();
+  await run;
+  assert.deepEqual(events.filter((event) => event.startsWith("release.")), ["release.start", "release.end"]);
+  assert.equal(events.includes("runCliStream"), false);
+  assert.equal(events.includes("disposed"), false);
+});
+
+test("OpenCode endpoint refusal releases the prepared runtime before rejecting", async () => {
+  const events: string[] = [];
+  let finishRelease!: () => void;
+  const releaseGate = new Promise<void>((resolve) => { finishRelease = resolve; });
+  let completed = false;
+  const ports = createRecordingPorts(events, {
+    prepareOpenCodeSubagentRuntime: async () => ({
+      connection: { serverUrl: "http://127.0.0.1:41321" },
+      endpointSource: "managed-server",
+      error: null,
+      dispose: () => { events.push("disposed"); },
+      release: async () => {
+        events.push("release.start");
+        await releaseGate;
+        events.push("release.end");
+        return true;
+      },
+    }),
+    createSubagentMonitor: () => {
+      events.push("createSubagentMonitor");
+      return {
+        setParentSessionId: () => undefined,
+        pollNow: async () => undefined,
+        finish: () => undefined,
+        dispose: () => undefined,
+      };
+    },
+  });
+  const child = {
+    workspaceKey: "/workspace",
+    configId: "open-config",
+    permission: "read" as const,
+    boundary: { kind: "read-only" as const },
+    requiresSessionVerification: true,
+    recheckGrant: async () => undefined,
+    verifyBeforeSend: async () => undefined,
+    onWaitingUser: () => undefined,
+    onStarted: () => undefined,
+  };
+  const run = assert.rejects(
+    runOpenCodePromptTemplate(createInput({ vibeChild: child }), createTarget(), { cwd: "/workspace" }, ports),
+    (error: NodeJS.ErrnoException) => error.code === "PERMISSION_UNAVAILABLE",
+  ).then(() => { completed = true; });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(completed, false);
+  assert.equal(events.includes("createSubagentMonitor"), false);
+  assert.equal(events.includes("runCliStream"), false);
+  assert.equal(events.filter((event) => event === "release.start").length, 1);
+  finishRelease();
+  await run;
+  assert.deepEqual(events.filter((event) => event.startsWith("release.")), ["release.start", "release.end"]);
+  assert.equal(events.includes("disposed"), false);
 });
 
 test("recovers an empty OpenCode stdout before judging the final answer", async () => {
@@ -311,6 +419,61 @@ function createInput(overrides: Partial<PromptRunInput> = {}): PromptRunInput {
 function createTarget(): PromptRunTarget {
   return { tabId: "tab-1", cli: "opencode", sessionId: null };
 }
+
+test("OpenCode Vibe parent on configured attach sends multiline text once via stdin and preserves CLI options", async (context) => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { installVscodeMock } = await import("../vscodeMock");
+  installVscodeMock();
+  const { runCliStream } = await import("../../cli/commandRunner");
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-parent-stdin-"));
+  context.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const fixture = path.join(cwd, "read-stdin.cjs");
+  fs.writeFileSync(fixture, [
+    'const fs = require("node:fs");',
+    'process.stdout.write(JSON.stringify({ argv: process.argv.slice(2), stdin: fs.readFileSync(0, "utf8") }));',
+  ].join("\n"));
+  const prompt = '首行 "引用"\n字面 \\n 与真实换行\r\n' + "中间内容\n".repeat(600) + "尾部\\";
+  const serverUrl = "http://127.0.0.1:12345";
+  for (const mode of ["initial", "continuation", "ordinary"] as const) {
+    const sessionId = mode === "initial" ? null : "ses_existing";
+    let stdout = "";
+    let handle: ReturnType<typeof runCliStream> | undefined;
+    const ports = createRecordingPorts([], {
+      buildThinkingPrompt: () => prompt,
+      getSessionId: () => sessionId,
+      prepareOpenCodeRuntime: async () => ({
+        ...createRuntimePreparation(),
+        configContent: JSON.stringify({ model: "fixture/model", provider: { fixture: { models: { model: { name: "Model" } } } } }),
+        effectiveModel: "fixture/model", effectiveVariant: "high",
+      }),
+      prepareOpenCodeSubagentRuntime: async () => ({
+        connection: { serverUrl, authorization: "Basic configured-fixture" },
+        endpointSource: mode === "ordinary" ? "managed-server" : "configured-attach",
+        error: null,
+        dispose: () => undefined,
+      }),
+      onStdoutChunk: (chunk) => { stdout += chunk; },
+      runCliStream: (cli, text, handlers, options) => {
+        assert.equal(handle, undefined);
+        if (mode !== "ordinary") assert.equal(options?.openCodeManagedAuthorization, undefined);
+        handle = runCliStream(cli, text, handlers, {
+          ...options, commandOverride: '"' + process.execPath + '" "' + fixture + '"',
+        });
+        return handle;
+      },
+    });
+    const binding = mode === "initial" ? { vibeParentConfig: { configId: "fixture", verifyConfig: async () => true } }
+      : mode === "continuation" ? { vibeContinuation: { sessionId: "ses_existing", configId: "fixture" } } : {};
+    await runOpenCodePromptTemplate(createInput(binding), { ...createTarget(), sessionId }, { cwd }, ports);
+    assert.equal((await handle?.lifecycle)?.processTerminal.status, "confirmed");
+    const expected = ["run", "--auto", "--format", "json", "--print-logs", "--model", "fixture/model",
+      "--variant", "high", "--attach", serverUrl, ...(sessionId ? ["--session", sessionId] : [])];
+    assert.deepEqual(JSON.parse(stdout), mode === "ordinary"
+      ? { argv: [...expected, prompt], stdin: "" }
+      : { argv: expected, stdin: prompt });
+  }
+});
 
 test("OpenCode reads the selected rule inline on a single continuation", async (context) => {
   const root = path.resolve(__dirname, "../../..");
@@ -433,9 +596,9 @@ test("runs the shared OpenCode attempt steps and calls explicit ports in order",
     "appendBoundedUtf8Text",
     "onStderrChunk",
     "monitor.finish",
-    "disposeSubagentRuntime",
     "watchdog.dispose",
     "onAttemptProcessStarted",
+    "disposeSubagentRuntime",
     "finishStreamAttempt",
     "adoptSession",
     "beginSuccessfulExit",
@@ -726,7 +889,7 @@ test("classic managed main consumes its exact native response before monitor/ser
   const ports = createRecordingPorts(events, {
     getSessionId: () => "ses_fixed",
     prepareOpenCodeRuntime: async () => ({ ...createRuntimePreparation(), effectiveModel: "local/model" }),
-    prepareOpenCodeSubagentRuntime: async () => ({ connection: { serverUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, endpointSource: "managed-server", error: null, dispose: () => { events.push("server.dispose"); } }),
+    prepareOpenCodeSubagentRuntime: async () => ({ connection: { serverUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}` }, endpointSource: "managed-server", error: null, dispose: () => { events.push("server.dispose"); }, release: async () => { events.push("server.release.start"); await Promise.resolve(); events.push("server.release.end"); return true; } }),
     createSubagentMonitor: () => ({ setParentSessionId: id => { events.push(`monitor.parent:${id}`); }, pollNow: async () => {}, finish: () => { events.push("monitor.finished"); }, dispose: () => {} }),
     runCliStream: () => { assert.fail("must not execute the attached command a second time"); },
     onStdoutChunk: chunk => { assert.match(chunk, /native decision/); events.push("native.output"); },
@@ -734,7 +897,103 @@ test("classic managed main consumes its exact native response before monitor/ser
   });
   await runOpenCodePromptTemplate(createInput({ taskRole: "main", loopTaskId: "root" }), createTarget(), { cwd }, ports);
   assert.ok(events.indexOf("native.output") < events.indexOf("monitor.finished"));
-  assert.ok(events.indexOf("monitor.finished") < events.indexOf("server.dispose"));
-  assert.ok(events.indexOf("server.dispose") < events.indexOf("native.adopt"));
+  assert.ok(events.indexOf("monitor.finished") < events.indexOf("server.release.start"));
+  assert.ok(events.indexOf("server.release.start") < events.indexOf("server.release.end"));
+  assert.ok(events.indexOf("server.release.end") < events.indexOf("native.adopt"));
+  assert.equal(events.filter(event => event === "server.release.start").length, 1);
+  assert.equal(events.includes("server.dispose"), false);
   assert.ok(events.includes("finalizeSuccessfulExit"));
+});
+
+test("OpenCode Vibe parent and receipt each submit once, including when a native response is lost", async t => {
+  const http = await import("node:http");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "opencode-vibe-managed-"));
+  const cwd = fs.realpathSync(root);
+  const authorization = "Basic " + Buffer.from("opencode:isolated-test").toString("base64");
+  const sessionId = "ses_vibe";
+  const firstPrompt = '首轮 "引号"\n下一行';
+  const continuation = '回执 "引号"\n下一行';
+  const interruptedPrompt = "等待回执";
+  const requests: Array<{ method: string | undefined; pathname: string; auth: string | undefined }> = [];
+  const submissions: Array<{ messageID: string; parts: unknown; model: unknown; variant: unknown }> = [];
+  const server = http.createServer(async (req, res) => {
+    const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
+    requests.push({ method: req.method, pathname, auth: req.headers.authorization });
+    if (pathname === "/event") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" }).flushHeaders();
+      return;
+    }
+    res.setHeader("Content-Type", "application/json");
+    if (pathname === "/session" || pathname === `/session/${sessionId}`) {
+      res.end(JSON.stringify({ id: sessionId, directory: cwd }));
+      return;
+    }
+    if (req.method !== "POST" || pathname !== `/session/${sessionId}/message`) {
+      res.writeHead(404).end();
+      return;
+    }
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    submissions.push(body);
+    if (submissions.length === 3) {
+      res.destroy();
+      return;
+    }
+    const id = `msg_reply_${submissions.length}`;
+    res.end(JSON.stringify({
+      info: { id, role: "assistant", sessionID: sessionId, parentID: body.messageID,
+        providerID: "fixture", modelID: "selected", path: { cwd }, time: { completed: Date.now() }, finish: "stop" },
+      parts: [{ id: `prt_${id}`, type: "text", sessionID: sessionId, messageID: id, text: "native reply" }],
+    }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  const serverUrl = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+  for (const [mode, prompt] of [["initial", firstPrompt], ["continuation", continuation],
+    ["interrupted", interruptedPrompt]] as const) {
+    const activeSession = mode === "initial" ? null : sessionId;
+    const events: string[] = [];
+    const ports = createRecordingPorts(events, {
+      getSessionId: () => activeSession,
+      buildThinkingPrompt: () => prompt,
+      prepareOpenCodeRuntime: async () => ({ ...createRuntimePreparation(), effectiveModel: "fixture/default" }),
+      getManagedPromptArgs: () => ["run", "--auto", "--model", "fixture/selected", "--variant", "high"],
+      prepareOpenCodeSubagentRuntime: async () => ({
+        connection: { serverUrl, authorization }, endpointSource: "managed-server", error: null,
+        dispose: () => assert.fail("managed runtime must use the awaited release"),
+        release: async () => { events.push("managed.release"); return true; },
+      }),
+      runCliStream: () => assert.fail("managed Vibe must not resubmit through the CLI"),
+      onStdoutChunk: chunk => assert.match(chunk, /native reply/u),
+      adoptSession: result => {
+        if (mode === "interrupted") assert.equal(result.rawStdout, "");
+        else assert.match(result.rawStdout, /ses_vibe/u);
+      },
+    });
+    const binding = mode === "initial" ? { vibeParentConfig: { configId: "fixture", verifyConfig: async () => true } }
+      : { vibeContinuation: { sessionId, configId: "fixture" } };
+    await runOpenCodePromptTemplate(createInput(binding), { ...createTarget(), sessionId: activeSession }, { cwd }, ports);
+    const finalEvent = mode === "interrupted" ? "finalizeFailedAttempt" : "finalizeSuccessfulExit";
+    assert.equal(events.filter(event => event === "managed.release").length, 1);
+    assert.ok(events.indexOf("managed.release") < events.indexOf(finalEvent));
+    assert.ok(!events.includes("recordFailedAttemptRetry"));
+  }
+  assert.deepEqual(requests.map(({ method, pathname }) => [method, pathname]), [
+    ["POST", "/session"], ["GET", "/event"], ["POST", `/session/${sessionId}/message`],
+    ["GET", `/session/${sessionId}`], ["GET", "/event"], ["POST", `/session/${sessionId}/message`],
+    ["GET", `/session/${sessionId}`], ["GET", "/event"], ["POST", `/session/${sessionId}/message`],
+  ]);
+  assert.ok(requests.every(({ auth }) => auth === authorization));
+  assert.deepEqual(submissions.map(({ parts, model, variant }) => ({ parts, model, variant })),
+    [firstPrompt, continuation, interruptedPrompt].map(text => ({
+      parts: [{ type: "text", text }], model: { providerID: "fixture", modelID: "selected" }, variant: "high",
+    })));
+  assert.equal(new Set(submissions.map(({ messageID }) => messageID)).size, 3);
 });

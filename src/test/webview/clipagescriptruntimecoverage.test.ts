@@ -5637,6 +5637,8 @@ test("renders message and trace helpers across final, collapsed, tool-result, an
     "appendBubbleTimestamp",
     "renderToolResultLikeMessage",
     "isAssistantMarkdownRenderPending",
+    "vibeRequestParts",
+    "renderVibeRequest",
     "renderAssistantMessageContent",
     "renderTraceMessageContent",
     "renderMessageContent",
@@ -6990,7 +6992,8 @@ test("ZCode preserves explicit UI reasoning and uses only the current session's 
   });
   window.dispatchMessage({ type: "state", payload: panel });
   const select = document.getElementById("thinkingMode");
-  assert.equal(select.value, "max");
+  assert.equal(select.value, "");
+  assert.equal(select.disabled, true);
   assert.equal(api.state.thinkingMode, "max");
   api.state.thinkingMode = "high";
   window.dispatchMessage({ type: "zcodeThinkingOptions", tabId: "tab-1", options: ["low", "high", "max", "ultra", "bogus"], currentValue: "max" });
@@ -7006,7 +7009,8 @@ test("ZCode preserves explicit UI reasoning and uses only the current session's 
   assert.deepEqual(childValueTextPairs(select), []);
   window.dispatchMessage({ type: "state", payload: { ...panel, conversationTabs: { activeTabId: "tab-2", tabs: [{ id: "tab-2", cli: "zcode" }] } } });
   assert.equal(api.state.zcodeThinkingOptions, null);
-  assert.equal(select.disabled, false);
+  assert.equal(select.value, "");
+  assert.equal(select.disabled, true);
   window.dispatchMessage({ type: "state", payload: createPanelState({ currentCli: "codex" }) });
   window.dispatchMessage({ type: "zcodeThinkingOptions", options: ["low"], currentValue: "low" });
   assert.equal(api.state.zcodeThinkingOptions, null);
@@ -7021,7 +7025,7 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
   ]);
   window.dispatchMessage({ type: "state", payload: createKimiPanelState() });
   const select = document.getElementById("thinkingMode");
-  // 未收到 ACP 广告时保留官方默认五档
+  // 未收到 ACP 公告时只显示五档候选，保留本地偏好并禁用控件。
   assert.deepEqual(childValueTextPairs(select), [
     ["low", "low"],
     ["medium", "medium"],
@@ -7029,7 +7033,9 @@ test("Kimi thinking options come from ACP, drop off, and never cross tabs or CLI
     ["xhigh", "xhigh"],
     ["max", "max"],
   ]);
-  assert.equal(select.value, "high");
+  assert.equal(select.value, "");
+  assert.equal(select.disabled, true);
+  assert.equal(api.state.thinkingMode, "high");
 
   window.dispatchMessage({
     type: "kimiThinkingOptions",

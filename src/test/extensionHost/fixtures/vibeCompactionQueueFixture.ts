@@ -131,6 +131,7 @@ export function createVibeCompactionQueueFixture(cli: "codex" | "opencode" | "pi
 
   const host = vm.runInNewContext(`${hostScript}\n({ maybeAutoCompactContextAfterPromptSuccess, stopRunForTab, minDuration: AUTO_COMPACT_AFTER_RUN_MIN_DURATION_MS });`, {
     loopMainSessionActivity: createLoopMainSessionActivityTracker(),
+    vibeDelegationHost: { stop: noop },
     piAutoCompactionRuns: new Map(), applyPendingWorkspaceSessionStore: noop, refreshOpenLoopGroupChatPanelForTask: noop,
     isAutoContextCompactionCli, settleAutoCompactAfterPrompt, loopMainQuestionQueue: mainQueue,
     isExtensionDeactivating: false, activeWorkspaceKey: "workspace", getConversationTabSessionIdForCli: () => sessionId,

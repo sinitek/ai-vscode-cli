@@ -2,11 +2,12 @@ import { isGrokCompletedStopReason, resolveGrokResumeSessionId } from "../intera
 import { GrokInteractiveRunner } from "../interactive/grokRunner";
 import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
+import { resolveGrokVibeSandboxProfile, runGrokVibeReadOnly, verifyGrokVibeDelegationSend } from "./vibeDelegationGrok";
 
 export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
     async runAttempt(port: InteractiveTurnAttemptPort) {
-      const grokCwd = port.cwd ?? process.cwd();
+      const vibeGrokChild = port.vibeGrokChild;
       const uiSessionIdAtStart = port.uiSessionId;
       const runnerWasManaged = Boolean(uiSessionIdAtStart);
       const previousSessionId = uiSessionIdAtStart;
@@ -16,7 +17,24 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
         ? port.grokLoopResumeSessionId ?? null
         : resolveGrokResumeSessionId(uiSessionIdAtStart, mappedSessionId);
       const requireResume = isLoopPlusGrokAttempt && resumeSessionId !== null;
+      if (vibeGrokChild && (uiSessionIdAtStart || requireResume)) {
+        throw Object.assign(new Error("Grok 委派需要新的独立原生会话。"), { code: "STALE_OPTIONS" });
+      }
+      const grokSandbox = vibeGrokChild
+        ? await resolveGrokVibeSandboxProfile(vibeGrokChild.boundary, vibeGrokChild.workspaceCwd, port.cwd)
+        : undefined;
+      if (vibeGrokChild && !grokSandbox) {
+        throw Object.assign(new Error("Grok 当前无法核实本次委派所需的原生工作区权限。"), { code: "PERMISSION_UNAVAILABLE" });
+      }
+      const grokCwd = grokSandbox?.cwd ?? port.cwd ?? process.cwd();
       port.observedGrokFinalAnswer = false;
+      if (vibeGrokChild?.isolatedCommand) {
+        const text = await runGrokVibeReadOnly(vibeGrokChild, port);
+        port.attemptHadNormalReply = true;
+        port.appendAssistantChunkForTab(text);
+        port.observedGrokFinalAnswer = true;
+        return port.settleInteractiveAttempt("grok");
+      }
       const runner = uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateGrokRunner({
             sessionId: uiSessionIdAtStart,
@@ -28,6 +46,8 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
             interactiveMode: port.interactiveMode,
             model: port.selectedModel,
             localSessionId: resumeSessionId,
+            ...(grokSandbox ? { sandboxProfile: grokSandbox.profile } : {}),
+            ...(!vibeGrokChild && port.grokSandboxProfile ? { sandboxProfile: port.grokSandboxProfile } : {}),
           })
         : new GrokInteractiveRunner({
             command: port.commandForRunner,
@@ -36,6 +56,8 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
             thinkingMode: port.thinkingMode,
             model: port.selectedModel,
             localSessionId: null,
+            ...(grokSandbox ? { sandboxProfile: grokSandbox.profile } : {}),
+            ...(!vibeGrokChild && port.grokSandboxProfile ? { sandboxProfile: port.grokSandboxProfile } : {}),
           });
 
 
@@ -58,12 +80,15 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
         if (requireResume && started.acpSessionId !== resumeSessionId) {
           throw new Error("Grok 未恢复原子任务会话，已停止本轮执行。");
         }
+        if (vibeGrokChild) {
+          await verifyGrokVibeDelegationSend(vibeGrokChild, runner, port.isCurrentRunActive);
+        }
         port.updateSessionForNewRun(started.acpSessionId);
         const uiSessionId = port.uiSessionId;
         if (previousSessionId && previousSessionId !== uiSessionId) {
           port.interactiveRunnerManager.detachRunner("grok", previousSessionId, runner);
         }
-        if (uiSessionId) {
+        if (uiSessionId && !vibeGrokChild) {
           port.interactiveRunnerManager.setRunner("grok", uiSessionId, runner, port.thinkingMode, port.interactiveMode, port.selectedModel, {
             configId: port.activeConfigId,
             configFingerprint: port.configFingerprint,
@@ -73,6 +98,9 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
           });
         }
         port.syncInteractiveRunEntry(port.stopFn);
+        if (vibeGrokChild) {
+          vibeGrokChild.binding.onStarted();
+        }
         let grokStopReason: string | null = null;
         let grokPromptCompleted = false;
         let lastGrokActivityAt = 0;

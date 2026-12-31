@@ -102,7 +102,6 @@ function buildOpenCodeModelHarness() {
     "normalizeOpenCodeModelsPayload",
     "clearOpenCodeModelOptions",
     "getOpenCodeModelIssueMessage",
-    "getOpenCodeModelOptionLabel",
     "updateOpenCodeRoleModelSelect",
     "updateOpenCodeModelSelectOptions",
   ];
@@ -131,7 +130,7 @@ function buildOpenCodeModelHarness() {
     "elements",
     "document",
     "t",
-    `${functionSource}; return { normalizeOpenCodeModelsPayload, clearOpenCodeModelOptions, updateOpenCodeModelSelectOptions };`,
+    `${buildWebviewCliModelStrategyRuntimeSource()}\n${functionSource}; return { normalizeOpenCodeModelsPayload, clearOpenCodeModelOptions, updateOpenCodeModelSelectOptions };`,
   )(state, elements, document, t) as {
     normalizeOpenCodeModelsPayload(payload: unknown): any;
     clearOpenCodeModelOptions(): void;

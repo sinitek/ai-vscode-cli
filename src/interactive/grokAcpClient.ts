@@ -42,9 +42,14 @@ export class GrokAcpClient {
   public constructor(
     private readonly cwd: string,
     private readonly requestUserQuestion?: (params: GrokUserQuestionParams) => Promise<GrokUserQuestionResponse>,
+    private readonly denyHostTools = false,
   ) {}
 
   public async handle(method: string, params: unknown, sessionId: string | null): Promise<unknown> {
+    if (this.denyHostTools
+      && (method.startsWith("terminal/") || method.startsWith("fs/") || method === "session/request_permission")) {
+      throw new GrokAcpClientError("Delegated Grok session cannot use host-mediated tools or permission grants", -32001);
+    }
     switch (method) {
       case "terminal/create":
         return this.createTerminal(params, sessionId);

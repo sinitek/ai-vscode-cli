@@ -24,6 +24,7 @@ export type PromptRunExecutionOptions = {
   };
   onOriginalTurnStartRejected?: () => void;
   originalSessionPreparationSignal?: AbortSignal;
+  signal?: AbortSignal;
   cwd?: string;
   isolateProjectInstructions?: boolean;
   isAborted?: () => boolean;
@@ -94,4 +95,7 @@ export type PreparedOpenCodeSubagentRuntime = {
   endpointSource: "managed-server" | "configured-attach" | "unavailable";
   error: Error | null;
   dispose: () => void;
+  release?: () => Promise<boolean>;
+  isOwned?: () => boolean;
+  verifyOwnership?: () => Promise<boolean>;
 };

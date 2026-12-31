@@ -47,6 +47,7 @@ import { codexReviewNativeEffort, readCodexReviewExecutableIdentity, type CodexR
 import { isRetryableCloneReviewProbe, type CloneReviewBindingDiagnosticReason } from "../loopplusclonereview";
 import {
   buildCodexAppServerArgs,
+  buildCodexAppServerConfig,
   buildCodexAppServerInitializeParams,
   buildCodexThreadOptions,
   buildCodexThreadParams,
@@ -228,6 +229,10 @@ function emitPrimaryTokenUsageUpdate(
 export type CodexRunnerOptions = {
   env?: NodeJS.ProcessEnv;
   readOnly?: boolean;
+  vibeChild?: {
+    beforeSend(effective: { model: string; thinkingMode: string }): Promise<void>;
+    onSent(): void;
+  };
   configFingerprint?: string;
   command: string;
   args: string[];
@@ -237,6 +242,10 @@ export type CodexRunnerOptions = {
   model?: string | null;
   threadId: string | null;
 };
+
+function vibeCodexPermissionError(): Error {
+  return Object.assign(new Error("Codex app-server 的 read-only 沙箱仍允许工作区外读取，无法强制本次委派的读取边界。"), { code: "PERMISSION_UNAVAILABLE" });
+}
 
 type CodexRunnerOperation = {
   kind: "turn" | "compact";
@@ -681,6 +690,11 @@ export class CodexInteractiveRunner {
     this.abortGeneration += 1;
     this.operationCancellation.abort();
     this.operationCancellation = new AbortController();
+    if (this.options.vibeChild) {
+      this.settleActive(createAbortError());
+      this.connection?.shutdown("terminate");
+      return;
+    }
     const threadId = String(this.options.threadId || "").trim();
     const hot = Boolean(
       threadId
@@ -729,6 +743,16 @@ export class CodexInteractiveRunner {
     this.connection = null;
     this.activeConnectionId = null;
     connection?.release(this.listenerId);
+  }
+
+  public async disposeVibeChild(): Promise<void> {
+    const connection = this.connection;
+    this.dispose();
+    if (!connection) return;
+    const { processTerminal } = await connection.observeProcessTermination();
+    if (processTerminal.status !== "confirmed") {
+      throw Object.assign(new Error("无法确认 Codex 子会话进程已退出。"), { code: "CHILD_RELEASE_FAILED" });
+    }
   }
 
   public async waitForStopped(isCurrent: () => boolean): Promise<void> {
@@ -1050,8 +1074,7 @@ export class CodexInteractiveRunner {
       const expectedThreadId = originalThreadTurn?.threadId ?? handlers.loopPlusMain?.recovery?.threadId;
       await opened.connection.withThread(this.listenerId, expectedThreadId ?? this.options.threadId, async () => {
         const loading = this.ensureThreadLoaded(opened.connection, opened.threadOptions, expectedThreadId);
-        if (originalThreadTurn) await Promise.race([loading, operation.done]);
-        else await loading;
+        const threadResult = originalThreadTurn ? await Promise.race([loading, operation.done]) : await loading;
         if (executionObservation) executionObservation.threadId = String(this.options.threadId || "").trim() || undefined;
         checkActive();
         const rememberCloneReviewContext = (threadId: string) => {
@@ -1081,7 +1104,36 @@ export class CodexInteractiveRunner {
           executionObservation.requestSent = true;
         }
         let turnStartPromise: Promise<Record<string, unknown>>;
-        if (originalThreadTurn) {
+        if (this.options.vibeChild) {
+          const child = this.options.vibeChild;
+          const thread = threadResult?.thread as Record<string, unknown> | undefined;
+          const sandbox = threadResult?.sandbox as Record<string, unknown> | undefined;
+          const approvalPolicy = typeof threadResult?.approvalPolicy === "string" ? threadResult.approvalPolicy : undefined;
+          const sandboxType = typeof sandbox?.type === "string" ? sandbox.type : undefined;
+          const networkAccess = typeof sandbox?.networkAccess === "boolean" ? sandbox.networkAccess : undefined;
+          const startedThreadId = typeof thread?.id === "string" ? thread.id.trim() : "";
+          if (!startedThreadId || thread?.id !== startedThreadId) {
+            throw vibeCodexPermissionError();
+          }
+          if (this.options.threadId !== startedThreadId) {
+            this.updateThreadId(startedThreadId, true);
+          }
+          const threadId = this.options.threadId;
+          if (threadId !== startedThreadId || !Array.isArray(thread.turns) || thread.turns.length !== 0
+            || thread.cwd !== opened.threadOptions.workingDirectory || approvalPolicy !== "never"
+            || sandboxType !== "readOnly" || networkAccess !== false) {
+            throw vibeCodexPermissionError();
+          }
+          const model = threadResult?.model;
+          const effort = threadResult?.reasoningEffort;
+          if (typeof model !== "string" || typeof effort !== "string") {
+            throw Object.assign(new Error("无法确认 Codex 子会话的模型与思考力度。"), { code: "INVALID_OPTION" });
+          }
+          // Codex 0.178.0 reports the requested read-only policy, but its native
+          // shell still reads arbitrary paths and follows links outside cwd.
+          // Vibe requires a forced read scope, so stop before beforeSend and turn/start.
+          throw vibeCodexPermissionError();
+        } else if (originalThreadTurn) {
           await Promise.race([
             assertCodexRuntimeConfigEvidence(originalThreadTurn.codexConfigEvidence, opened.threadOptions.workingDirectory, opened.codexHomeDir),
             operation.done,
@@ -1209,7 +1261,7 @@ export class CodexInteractiveRunner {
       this.options.interactiveMode,
       this.options.model,
     );
-    if (this.options.readOnly) {
+    if (this.options.readOnly || this.options.vibeChild) {
       threadOptions.approvalPolicy = "never";
       threadOptions.sandboxMode = "read-only";
       threadOptions.additionalDirectories = [];
@@ -1217,11 +1269,14 @@ export class CodexInteractiveRunner {
       threadOptions.webSearchMode = "disabled";
       threadOptions.networkAccessEnabled = false;
     }
+    if (this.options.vibeChild && this.options.thinkingMode === "off") threadOptions.modelReasoningEffort = "none";
     const imagePaths = collectArgValues(this.options.args, ["--image", "-i"])
       .map((item) => item.trim())
       .filter(Boolean);
     let resolvedWorkspaceDir = threadOptions.workingDirectory;
     const configOverrides: string[] = [];
+    const vibeFeatures = ["apps", "plugins", "hooks", "multi_agent", "memories"];
+    if (this.options.vibeChild) configOverrides.push("mcp_servers={}", ...vibeFeatures.map(feature => `features.${feature}=false`));
     const childEnvResult = buildCodexChildEnv(this.options.env ?? process.env);
     threadOptions.modelProvider = (codexConfigEvidence
       ? codexConfigEvidence.provider
@@ -1233,7 +1288,7 @@ export class CodexInteractiveRunner {
       resolvedWorkspaceDir = await resolveCodexProjectPath(resolvedWorkspaceDir);
       threadOptions.workingDirectory = resolvedWorkspaceDir;
       configOverrides.push(buildCodexWorkspaceTrustConfigOverride(resolvedWorkspaceDir));
-      try {
+      if (!this.options.vibeChild) try {
         const trustResult = await ensureCodexProjectTrusted({
           projectRoot: resolvedWorkspaceDir,
           codexHomeDir: childEnvResult.codexHomeDir,
@@ -1271,7 +1326,7 @@ export class CodexInteractiveRunner {
     // not a bare command that could resolve differently in the child's environment.
     // A login shell's eventual executable identity is unknown: keep compatible args.
     let shareConnection = false;
-    if (!spawnCommand.usesShell) {
+    if (!spawnCommand.usesShell && !this.options.vibeChild) {
       const reviewBoundThread = handlers?.loopPlusMain || handlers?.loopPlusReviewBinding || (reuseLoadedThread && this.cloneReviewContext);
       if (process.platform === "darwin" && reviewBoundThread && isAbsolute(spawnCommand.command)) {
         // A main turn and its compaction must key the connection on the same executable.
@@ -1380,6 +1435,15 @@ export class CodexInteractiveRunner {
       });
       throw normalized;
     }
+    if (this.options.vibeChild) {
+      const effective = await connection.request<{ config?: {
+        features?: Record<string, unknown>; mcp_servers?: Record<string, unknown>;
+      } }>(this.listenerId, "config/read", { cwd, includeLayers: false });
+      const features = effective.config?.features;
+      const servers = effective.config?.mcp_servers;
+      if (!cwd || !features || !vibeFeatures.every(feature => features[feature] === false)
+        || !servers || Object.keys(servers).length) throw vibeCodexPermissionError();
+    }
     return { connection, threadOptions, imagePaths, codexHomeDir: childEnvResult.codexHomeDir,
       env: childEnvResult.env, spawnCommand };
   }
@@ -1388,7 +1452,7 @@ export class CodexInteractiveRunner {
     connection: CodexAppServerConnection,
     threadOptions: ReturnType<typeof buildCodexThreadOptions>,
     expectedThreadId?: string,
-  ): Promise<void> {
+  ): Promise<Record<string, unknown> | undefined> {
     if (this.ownedMode && this.ownedThreadCredential) {
       const credential = this.ownedThreadCredential;
       this.throwIfSuperseded(credential.abortGeneration, credential.disposeGeneration);
@@ -1406,6 +1470,8 @@ export class CodexInteractiveRunner {
       return;
     }
     const threadParams = buildCodexThreadParams(threadOptions);
+    if (this.options.vibeChild) Object.assign(threadParams, {
+      config: { ...buildCodexAppServerConfig(threadOptions), model_reasoning_effort: threadOptions.modelReasoningEffort } });
     const threadResult = threadId
       ? await connection.request<Record<string, unknown>>(this.listenerId, "thread/resume", {
         threadId,
@@ -1429,6 +1495,7 @@ export class CodexInteractiveRunner {
     if (loadedThreadId) {
       connection.claimThread(loadedThreadId, this.listenerId);
     }
+    return threadResult;
   }
 
   private beginOperation(

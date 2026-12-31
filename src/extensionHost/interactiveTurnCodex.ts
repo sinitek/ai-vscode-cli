@@ -1,11 +1,14 @@
 import { normalizeRawStreamContent } from "../promptRunState";
 import { extractTaskListItemsFromForwardedCodexEvent } from "../interactive/codexAppServerProtocol";
-import { CodexInteractiveRunner, type CodexStreamHandlers } from "../interactive/codexRunner";
-import { isCodexRetryProgressTraceKind } from "../interactive/codexRunnerRuntime";
+import { CodexInteractiveRunner, type CodexRunnerOptions, type CodexStreamHandlers } from "../interactive/codexRunner";
+import { isCodexRetryProgressTraceKind, mapCodexReasoningEffort } from "../interactive/codexRunnerRuntime";
 import { decideCodexThreadForSelection, normalizeCodexRunSelection } from "../interactive/codexThreadSelection";
+import { isLocalSessionId } from "../interactive/sessionHistoryRepair";
 import type { InteractiveTurnAttemptPort, InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 
-export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
+export function createCodexInteractiveTurnStrategy(
+  createRunner: (options: CodexRunnerOptions) => CodexInteractiveRunner = options => new CodexInteractiveRunner(options),
+): InteractiveTurnStrategy {
   return {
     async runAttempt(port: InteractiveTurnAttemptPort) {
       const uiSessionIdAtStart = port.uiSessionId;
@@ -21,6 +24,12 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
         configId: port.activeConfigId,
         model: port.selectedModel,
       });
+      const child = port.vibeCodexChild;
+      if (child && (!currentTab || currentTab.cli !== "codex" || !nextSelection.configId || originalThreadTurn
+        || port.loopPlusMain || port.loopPlusReviewBinding || mappedThreadId
+        || (sessionIdAtStart && !isLocalSessionId(sessionIdAtStart)))) {
+        throw Object.assign(new Error("Codex 委派需要绑定当前档案的新子会话。"), { code: "STALE_OPTIONS" });
+      }
       const threadDecision = originalThreadTurn ? {
         threadId: originalThreadTurn.threadId, freezePrevious: null, startedFreshForSelectionChange: false,
       } : decideCodexThreadForSelection({
@@ -47,8 +56,9 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
       // A recovered ordinary Loop+ main turn is still the owner of the native
       // thread used for review binding. Keep its runner registered after the
       // turn so a reviewer can verify that same connection across main turns.
-      const runnerWasManaged = Boolean(sessionIdAtStart && (!originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding));
-      const runner = runnerWasManaged && sessionIdAtStart
+      const runnerWasManaged = !child && Boolean(sessionIdAtStart && (!originalThreadTurn || port.loopPlusMain || port.loopPlusReviewBinding));
+      let childThreadId: string | null = null;
+      const runner: CodexInteractiveRunner = runnerWasManaged && sessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateCodexRunner({
             sessionId: sessionIdAtStart,
             configFingerprint: port.configFingerprint,
@@ -61,7 +71,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             model: nextSelection.model,
             configId: nextSelection.configId,
           })
-        : new CodexInteractiveRunner({
+        : createRunner({
             configFingerprint: port.configFingerprint,
             command: port.command,
             args: port.args,
@@ -69,12 +79,68 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             thinkingMode: port.thinkingMode,
             interactiveMode: port.interactiveMode,
             model: nextSelection.model,
-            threadId: originalThreadTurn?.threadId ?? null,
+            threadId: child ? null : originalThreadTurn?.threadId ?? null,
+            vibeChild: child && {
+              beforeSend: async (effective) => {
+                const assertThreadBinding = () => {
+                  if (!port.isCurrentRunActive() || !childThreadId || runner.getThreadId() !== childThreadId
+                    || port.getConversationTabById(port.tabId) !== currentTab || currentTab?.cli !== "codex"
+                    || (currentTab.sessionId ?? null) !== tabSessionId) {
+                    throw Object.assign(new Error("Codex 委派子会话已变化，任务正文未发送。"), { code: "STALE_OPTIONS" });
+                  }
+                  return childThreadId;
+                };
+                const nativeSessionId = assertThreadBinding();
+                const thinkingMode = port.thinkingMode === "off" ? "off" : mapCodexReasoningEffort(port.thinkingMode);
+                if (!effective.model.trim() || (nextSelection.model && effective.model !== nextSelection.model)
+                  || effective.thinkingMode !== thinkingMode) {
+                  throw Object.assign(new Error("Codex 子会话的实际模型或思考力度与本次选择不一致。"), { code: "INVALID_OPTION" });
+                }
+                const evidence = { ...effective, nativeSessionId };
+                await child.beforeSend(evidence);
+                assertThreadBinding();
+              },
+              onSent: () => {
+                if (childThreadId) adoptThread(childThreadId);
+                child.onSent();
+              },
+            },
           });
+
+      const adoptThread = (threadId: string): void => {
+        port.updateProcessTitle(port.cli, threadId);
+        port.updateSessionForNewRun(threadId, {
+          freezePrevious: threadDecision.freezePrevious,
+          codexSelection: nextSelection,
+        });
+        const currentTabSessionId = port.getConversationTabById(port.tabId)?.sessionId;
+        const uiSessionId = typeof currentTabSessionId === "string" && currentTabSessionId.trim()
+          ? currentTabSessionId : port.uiSessionId;
+        void port.logInfo("runPrompt-interactive-codex-thread", {
+          cli: port.cli,
+          sessionId: uiSessionId,
+          threadId,
+          replacedThreadId: threadDecision.freezePrevious,
+          configId: nextSelection.configId,
+          model: nextSelection.model,
+          originalSessionId: port.originalSessionId,
+          tabId: port.tabId,
+        });
+        if (uiSessionId && !child) {
+          port.interactiveRunnerManager.setRunner("codex", uiSessionId, runner, port.thinkingMode, port.interactiveMode, nextSelection.model, {
+            configId: nextSelection.configId,
+            command: port.command,
+            configFingerprint: port.configFingerprint,
+            args: port.args,
+            cwd: port.cwd ?? undefined,
+          });
+        }
+        port.syncInteractiveRunEntry();
+      };
 
       try {
         port.setStopCurrentTurn(() => runner.stopAndRebuild());
-        port.setPromptAppender?.((prompt, imagePaths, onAccepted) => runner.steer(prompt, imagePaths, onAccepted));
+        if (!child) port.setPromptAppender?.((prompt, imagePaths, onAccepted) => runner.steer(prompt, imagePaths, onAccepted));
         port.syncInteractiveRunEntry(port.stopFn);
         const handlers: CodexStreamHandlers = {
           loopPlusMain: port.loopPlusMain,
@@ -147,7 +213,7 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             port.observedCodexPrimaryTurnCompleted = true;
           },
           onTurnStarted: () => {
-            if (port.isCurrentRunActive()) port.setPromptAppenderReady?.(true);
+            if (!child && port.isCurrentRunActive()) port.setPromptAppenderReady?.(true);
           },
           onTaskListUpdate: (items) => {
             if (!port.isCurrentRunActive()) {
@@ -172,41 +238,21 @@ export function createCodexInteractiveTurnStrategy(): InteractiveTurnStrategy {
             if (!port.isCurrentRunActive()) {
               return;
             }
-            port.updateProcessTitle(port.cli, threadId);
-            port.updateSessionForNewRun(threadId, {
-              freezePrevious: threadDecision.freezePrevious,
-              codexSelection: nextSelection,
-            });
-            const currentTabSessionId = port.getConversationTabById(port.tabId)?.sessionId;
-            const uiSessionId = typeof currentTabSessionId === "string" && currentTabSessionId.trim()
-              ? currentTabSessionId : port.uiSessionId;
-            void port.logInfo("runPrompt-interactive-codex-thread", {
-              cli: port.cli,
-              sessionId: uiSessionId,
-              threadId,
-              replacedThreadId: threadDecision.freezePrevious,
-              configId: nextSelection.configId,
-              model: nextSelection.model,
-              originalSessionId: port.originalSessionId,
-              tabId: port.tabId,
-            });
-            if (uiSessionId) {
-              port.interactiveRunnerManager.setRunner("codex", uiSessionId, runner as CodexInteractiveRunner, port.thinkingMode, port.interactiveMode, nextSelection.model, {
-                configId: nextSelection.configId,
-                command: port.command,
-                configFingerprint: port.configFingerprint,
-                args: port.args,
-                cwd: port.cwd ?? undefined,
-              });
+            if (child) {
+              // Keep the draft Tab identity stable until native admission.
+              childThreadId ??= threadId;
+              return;
             }
-            port.syncInteractiveRunEntry();
+            adoptThread(threadId);
           },
         };
-        await (runner as CodexInteractiveRunner).runStreamed(port.attemptPrompt, handlers, undefined, originalThreadTurn);
+        await runner.runStreamed(port.attemptPrompt, handlers, undefined, originalThreadTurn);
         return await port.settleInteractiveAttempt("codex");
       } finally {
         port.setPromptAppender?.();
-        if (!runnerWasManaged) {
+        if (port.vibeCodexChild) {
+          await runner.disposeVibeChild();
+        } else if (!runnerWasManaged) {
           const localRunner = runner as CodexInteractiveRunner;
           const threadId = localRunner.getThreadId();
           const currentTabSessionId = port.getConversationTabById(port.tabId)?.sessionId;

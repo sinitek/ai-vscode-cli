@@ -68,6 +68,119 @@ test("launch registry is exhaustive for interactive CLIs and excludes OpenCode",
   assert.deepEqual(resolved, ["grok:requested-model", "dsh:requested-model", "kimi:requested-model", "zcode:requested-model"]);
 });
 
+test("delegated ZCode uses the resolved absolute entrypoint while ordinary runs keep the configured command", async (context) => {
+  const cliConfig = require("../../cli/config") as typeof import("../../cli/config");
+  const commandResolution = require("../../cli/commandResolution") as typeof import("../../cli/commandResolution");
+  const configuredCommand = "zcode";
+  const resolvedEntrypoint = process.execPath;
+  context.mock.method(cliConfig, "getZcodeCommand", () => configuredCommand);
+  context.mock.method(commandResolution, "resolveCliCommand", (command: string) => command === configuredCommand
+    ? { command: resolvedEntrypoint, resolvedFrom: "fixture" }
+    : null);
+  const strategies = createInteractiveLaunchStrategies({
+    getEffectiveCliArgs: () => [],
+    resolveZcodeModelWireForRun: async () => "model-wire",
+    prepareZcodeInteractiveLaunch: async () => ({
+      agentArgs: [], env: {}, modeId: "guarded", modelRef: "model-wire", thinkingValue: null,
+    }),
+    resolveZcodeDelegationLaunch: async () => ({
+      boundary: { kind: "read-only" }, workspaceKey: "workspace", cwd: process.cwd(),
+      configId: "profile", profileRevision: "revision", scratchRoot: process.cwd(), command: resolvedEntrypoint,
+      executableSearchPath: process.env.PATH ?? "", signal: new AbortController().signal,
+      isCurrent: () => true, readSelection: async () => ({ ready: true, configId: "profile", revision: "revision" }),
+      readProfile: async () => null, recheckGrant: async () => undefined,
+    }),
+  });
+
+  const ordinary = await strategies.zcode.prepare(input);
+  assert.equal(ordinary.command, configuredCommand);
+  assert.equal(ordinary.commandForRunner, configuredCommand);
+
+  const delegated = await strategies.zcode.prepare({
+    ...input,
+    sessionId: null,
+    vibeChild: {
+      workspaceKey: "workspace", cwd: process.cwd(), configId: "profile", profileRevision: "revision",
+      permission: "read", boundary: { kind: "read-only" },
+    },
+  });
+  assert.equal(delegated.command, configuredCommand);
+  assert.equal(delegated.commandForRunner, resolvedEntrypoint);
+});
+
+test("Grok Vibe launch requires a native sandbox resolver and passes its selected profile", async () => {
+  const seen: unknown[] = [];
+  const strategies = createInteractiveLaunchStrategies({
+    getEffectiveCliArgs: () => [],
+    resolveGrokModelForRun: async () => "grok-effective-model",
+    resolveGrokDelegationLaunch: async (request) => {
+      seen.push(request);
+      return { model: "grok-effective-model", sandboxProfile: "read-only" };
+    },
+  });
+
+  const vibeChild = {
+    workspaceKey: "test-workspace",
+    cwd: process.cwd(),
+    configId: "grok-profile",
+    boundary: { kind: "read-only" as const },
+    permission: "read" as const,
+    recheckGrant: async () => "still-authorized",
+    profileRevision: undefined,
+  };
+  assert.equal(strategies.grok.supportsVibeChild, true);
+  const child = await strategies.grok.prepare({ ...input, vibeChild });
+
+  assert.deepEqual(seen, [{
+    workspaceKey: "test-workspace",
+    cwd: process.cwd(),
+    configId: "grok-profile",
+    boundary: { kind: "read-only" },
+    model: "selected-model",
+    thinkingMode: "off",
+  }]);
+  assert.equal(child.sandboxProfile, "read-only");
+  assert.equal(child.args.includes("grok-effective-model"), true);
+
+  const unavailable = createInteractiveLaunchStrategies({ getEffectiveCliArgs: () => [] });
+  assert.equal(unavailable.grok.supportsVibeChild, false);
+  await assert.rejects(
+    async () => unavailable.grok.prepare({ ...input, vibeChild }),
+    (error: unknown) => (error as { code?: string }).code === "PERMISSION_UNAVAILABLE",
+  );
+});
+
+test("DSH Vibe launch resolves the delegated profile model and prepares a profile-bound isolated home", async () => {
+  const resolved: Array<{ model: string | null; configId?: string | null }> = [];
+  const prepared: Array<{ sessionKey: string; expectedProfileId?: string }> = [];
+  const strategies = createInteractiveLaunchStrategies({
+    getEffectiveCliArgs: () => [],
+    resolveDshModelWireForRun: async (model, configId) => {
+      resolved.push({ model, configId });
+      return "provider/model-wire";
+    },
+    prepareDshInteractiveLaunch: async (options) => {
+      prepared.push(options);
+      return { agentArgs: ["--patch", "/isolated/profile.yaml"], env: { DSH_HOME: "/isolated/home" }, isolatedHome: "/isolated/home" };
+    },
+  });
+  const child = await strategies.dsh.prepare({
+    ...input,
+    requestedModel: "delegated-model",
+    sessionId: null,
+    tabId: "child-tab",
+    vibeChild: {
+      workspaceKey: "test-workspace", cwd: process.cwd(), configId: "dsh-profile-a",
+      boundary: { kind: "read-only" },
+    },
+  });
+
+  assert.equal(child.dshModelWire, "provider/model-wire");
+  assert.deepEqual(child.args, ["--patch", "/isolated/profile.yaml"]);
+  assert.deepEqual(resolved, [{ model: "delegated-model", configId: "dsh-profile-a" }]);
+  assert.deepEqual(prepared, [{ sessionKey: "child-tab", expectedProfileId: "dsh-profile-a" }]);
+});
+
 test("Pi launch scopes native session arguments to host workspace and Loop task identity", async () => {
   const strategies = createInteractiveLaunchStrategies({
     getEffectiveCliArgs: () => [],

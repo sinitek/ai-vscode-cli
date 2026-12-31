@@ -2,6 +2,7 @@
 export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEventListener("message", (event) => {
         try {
           const data = event.data;
+          if (typeof applyVibeDelegationMessage === "function" && applyVibeDelegationMessage(data)) return;
           if (data.type === "restoreConfigFocus") {
             elements.openConfig.focus({ preventScroll: true });
           }
@@ -31,6 +32,7 @@ export const VIEW_CONTENT_SCRIPT_WINDOW_MESSAGE_DISPATCH = `      window.addEven
           }
           if (data.type === "state") {
             applyState(data.payload);
+            if (typeof syncVibeDelegation === "function") syncVibeDelegation();
           }
           if (data.type === "conversationTabClosed") {
             applyConversationTabClosed(data);

@@ -188,6 +188,7 @@ ${webviewStyles}    </style>
       <div id="chatArea" class="chat-area" tabindex="0" role="region" aria-label="${i18n.chatAreaAria}">
         <div id="emptyState" class="empty-state">${i18n.emptyState}</div>
         <div id="messages" class="messages"></div>
+        <div id="vibeDelegationUnanchored" class="vibe-delegation-unanchored" hidden></div>
         <div id="promptSubmissionPreview" class="message user prompt-submission-preview" hidden>
           <div id="promptSubmissionPreviewBubble" class="bubble"><span id="promptSubmissionPreviewText"></span><span id="promptSubmissionWait" class="conversation-messages-loading-spinner prompt-submission-spinner" aria-hidden="true" hidden></span></div>
         </div>
@@ -257,6 +258,7 @@ ${webviewStyles}    </style>
           <textarea id="promptInput" rows="3" placeholder="${i18n.promptPlaceholder}"${promptInputHeightStyle}></textarea>
         </div>
         <input id="attachmentInput" class="hidden-input" type="file" multiple />
+        <button id="vibeDelegationManage" class="secondary" type="button" hidden>管理子任务</button>
         <div class="input-footer">
           <div class="input-model-row">
             <div id="codexLoopModelGroup" class="open-code-model-group codex-loop-model-group" style="display: none;">

@@ -173,13 +173,35 @@ export function sanitizeGrokAgentArgs(args: readonly unknown[]): string[] {
   return sanitized;
 }
 
-export function buildGrokAgentStdioArgs(agentArgs: readonly unknown[], model?: string | null): string[] {
-  const sanitized = stripModelArgs("grok", sanitizeGrokAgentArgs(agentArgs));
+export type GrokSandboxProfile = "read-only" | "workspace";
+
+function stripGrokSandboxArgs(args: readonly string[]): string[] {
+  const sanitized: string[] = [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index].trim();
+    if (arg === "--sandbox") {
+      if (typeof args[index + 1] === "string" && !args[index + 1].trim().startsWith("-")) index += 1;
+      continue;
+    }
+    if (arg.startsWith("--sandbox=")) continue;
+    sanitized.push(args[index]);
+  }
+  return sanitized;
+}
+
+export function buildGrokAgentStdioArgs(
+  agentArgs: readonly unknown[],
+  model?: string | null,
+  sandboxProfile?: GrokSandboxProfile,
+): string[] {
+  const safeArgs = sandboxProfile ? stripGrokSandboxArgs(sanitizeGrokAgentArgs(agentArgs)) : sanitizeGrokAgentArgs(agentArgs);
+  const sanitized = stripModelArgs("grok", safeArgs);
   const withModel = applyModelArg("grok", sanitized, model);
   return [
     "--no-auto-update",
     "--permission-mode",
     "bypassPermissions",
+    ...(sandboxProfile ? ["--sandbox", sandboxProfile] : []),
     "agent",
     ...withModel,
     "stdio",

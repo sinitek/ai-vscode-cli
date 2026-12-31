@@ -3,6 +3,8 @@ import assert = require("node:assert/strict");
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import * as TOML from "@iarna/toml";
+import { buildCodexWorkspaceTrustConfigOverride } from "../../interactive/codexRuntimeConfig";
 
 import {
   buildCodexAppServerArgs,
@@ -129,17 +131,30 @@ test("buildCodexThreadOptions preserves CLI behavior and plan overrides", () => 
   );
 });
 
+test("app server passes the exact workspace as one project key in a TOML value", () => {
+  for (const cwd of ['/work/with.dot/quote"=dir', String.raw`C:\work\with.dot\space dir`, String.raw`\\server\share\with.dot`]) {
+    const args = buildCodexAppServerArgs([buildCodexWorkspaceTrustConfigOverride(cwd)]);
+    assert.deepEqual(args.slice(0, 2), ["app-server", "-c"]);
+    assert.deepEqual(args.slice(3), ["--listen", "stdio://"]);
+    const [key, ...value] = args[2].split("=");
+    assert.equal(key, "projects");
+    assert.deepEqual(TOML.parse(`projects=${value.join("=")}`), {
+      projects: { [cwd]: { trust_level: "trusted" } },
+    });
+  }
+});
+
 test("app server builders produce stable config, args, input, and sandbox policies", () => {
   assert.equal(mapCodexReasoningEffort("on"), "low");
   assert.equal(mapCodexReasoningEffort("xhigh"), "xhigh");
   assert.equal(mapCodexReasoningEffort("ultra"), "ultra");
   assert.equal(mapCodexReasoningEffort("max"), "max");
   assert.deepEqual(
-    buildCodexAppServerArgs(["projects.'/repo'.trust_level=\"trusted\""]),
+    buildCodexAppServerArgs(['projects={ "/repo" = { trust_level = "trusted" } }']),
     [
       "app-server",
       "-c",
-      "projects.'/repo'.trust_level=\"trusted\"",
+      'projects={ "/repo" = { trust_level = "trusted" } }',
       "--listen",
       "stdio://",
     ]

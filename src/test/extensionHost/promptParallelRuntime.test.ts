@@ -292,6 +292,29 @@ test("parallel startup evidence observes a real process handle before OpenCode o
   assert.deepEqual(observed, ["opencode-process-handle"]);
 });
 
+test("parallel OpenCode records held Vibe parent rounds without completion attention", async () => {
+  for (const holdVibeTurn of [true, false]) {
+    const completions: Array<{ record: TaskRunRecord; notifyCompletion?: boolean }> = [];
+    const driver = createParallelRuntimeHarness({
+      runCliStream: createAsyncRunCliStreamStub((handlers) => handlers.onExit(0)),
+      deps: {
+        appendTaskRun: (record, options) => {
+          completions.push({ record, notifyCompletion: options?.notifyCompletion });
+        },
+      },
+    });
+    await driver.host.runPromptParallel(createPromptInput({
+      taskRole: undefined, loopTaskId: undefined, loopRound: undefined, loopSubtaskId: undefined,
+      onVibeFinal: () => holdVibeTurn,
+    }), createTarget());
+
+    assert.equal(completions.length, 1);
+    assert.equal(completions[0].record.status, "end");
+    assert.equal(completions[0].notifyCompletion !== false, !holdVibeTurn);
+    assert.equal(driver.runStatusEvents.some((event) => event.status === "end"), !holdVibeTurn);
+  }
+});
+
 test("parallel OpenCode assistant bubbles signal Loop+ startup", async () => {
   const replies: string[] = [];
   const harness = createParallelRuntimeHarness();

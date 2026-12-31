@@ -13,6 +13,7 @@ export type CliProcessRuntimeOverlay = {
 export type CliProcessRuntimeLaunch = {
   command: string;
   args: string[];
+  stdinText?: string;
   cwd?: string;
   baseEnvironment?: NodeJS.ProcessEnv;
   envOverrides?: Record<string, string>;
@@ -148,13 +149,16 @@ export function runCliProcess(
     return { ...facts, temp };
   });
 
-  if (stdio === "pipe") child.stdin?.end();
   child.stdout?.setEncoding("utf8");
   child.stdout?.on("data", (chunk) => handlers.onStdout?.(chunk));
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk) => handlers.onStderr?.(chunk));
   child.on("error", (error) => handlers.onError?.(error));
   child.on("close", (code) => handlers.onExit?.(code));
+  if (stdio === "pipe") {
+    if (input.stdinText !== undefined) child.stdin?.once("error", (error) => handlers.onError?.(error));
+    child.stdin?.end(input.stdinText);
+  }
 
   return {
     pid: child.pid,

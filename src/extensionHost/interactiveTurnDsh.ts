@@ -6,6 +6,10 @@ import { createLoopSubtaskExecutionRoot, LOOP_SUBTASK_SAME_VOLUME_TEMP_DIR_NAME 
 import { persistDshSessionHome, type DshInteractiveLaunch } from "./dshInteractiveLaunch";
 import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
+import {
+  DSH_VIBE_DELEGATION_PERMISSION_REASON,
+  resolveDshVibeDelegationBoundary,
+} from "./vibeDelegationDsh";
 
 const HIDDEN_DSH_REASONING_VALUES = new Set(["off"]);
 
@@ -41,13 +45,31 @@ function isRealTokenCount(value: unknown): value is number {
 
 export function createDshInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
-    async runAttempt(port: InteractiveTurnAttemptPort) {
+    async runAttempt(port) {
+      const child = port.vibeDshChild;
+      if (child) {
+        const { binding, workspaceKey, workspaceCwd } = child;
+        await assertDshDelegationProfileCurrent(child);
+        const boundary = binding.permission === "read" && workspaceKey && workspaceCwd
+          ? resolveDshVibeDelegationBoundary({
+            cli: "dsh",
+            workspaceKey,
+            configId: binding.configId,
+            permission: binding.permission,
+          }, port.commandForRunner)
+          : undefined;
+        if (!child.isCurrent() || child.signal?.aborted || !workspaceKey || !workspaceCwd
+          || binding.workspaceKey !== workspaceKey || binding.boundary.kind !== "read-only"
+          || !boundary || !port.dshModelWire || port.uiSessionId) {
+          throw Object.assign(new Error(DSH_VIBE_DELEGATION_PERMISSION_REASON), { code: "PERMISSION_UNAVAILABLE" });
+        }
+      }
       const launch = port.dshLaunch;
       const modelWire = port.dshModelWire;
       if (!launch || !modelWire) {
         throw new Error("DSH interactive launch is not prepared.");
       }
-      const executionRoot = port.isolateProjectInstructions
+      const executionRoot = !child && port.isolateProjectInstructions
         ? createLoopSubtaskExecutionRoot(port.cwd ?? process.cwd(), {
           persistentCwd: resolveDshLoopWorkspaceCwd(launch.isolatedHome, port.workspaceCwd ?? port.cwd ?? process.cwd()),
         })
@@ -56,7 +78,12 @@ export function createDshInteractiveTurnStrategy(): InteractiveTurnStrategy {
         if (executionRoot) {
           port.logInfo("dsh-loop-execution-root", { cwd: executionRoot.cwd, attemptCwd: port.cwd });
         }
-        return await runDshAttempt(port, launch, modelWire, executionRoot?.cwd ?? port.cwd ?? process.cwd());
+        return await runDshAttempt(
+          port,
+          launch,
+          modelWire,
+          child?.workspaceCwd ?? executionRoot?.cwd ?? port.cwd ?? process.cwd(),
+        );
       } finally {
         executionRoot?.dispose();
       }
@@ -70,6 +97,7 @@ async function runDshAttempt(
   modelWire: string,
   dshCwd: string,
 ) {
+  const vibeChild = port.vibeDshChild;
   const uiSessionIdAtStart = port.uiSessionId;
   const runnerWasManaged = Boolean(uiSessionIdAtStart);
   const previousSessionId = uiSessionIdAtStart;
@@ -86,6 +114,7 @@ async function runDshAttempt(
     model: modelWire,
     localSessionId: resumeSessionId,
     env: launch.env,
+    delegatedReadOnlyWorkspace: vibeChild?.workspaceCwd,
   };
   const runner = uiSessionIdAtStart
     ? port.interactiveRunnerManager.getOrCreateDshRunner({
@@ -94,13 +123,8 @@ async function runDshAttempt(
       ...runnerOptions,
     })
     : new DshInteractiveRunner({
-      command: runnerOptions.command,
-      agentArgs: runnerOptions.agentArgs,
-      cwd: runnerOptions.cwd,
-      thinkingMode: runnerOptions.thinkingMode,
-      model: runnerOptions.model,
+      ...runnerOptions,
       localSessionId: null,
-      env: runnerOptions.env,
     });
 
 
@@ -126,6 +150,7 @@ async function runDshAttempt(
       }
       throw error;
     });
+    if (vibeChild) await assertDshDelegationProfileCurrent(vibeChild);
     try {
       await persistDshSessionHome(launch, started.acpSessionId);
     } catch (error) {
@@ -140,6 +165,26 @@ async function runDshAttempt(
       port.interactiveRunnerManager.detachRunner("dsh", previousSessionId, runner);
     }
     await applyAdvertisedDshConfig(port, runner, modelWire);
+    if (vibeChild) {
+      await assertDshDelegationProfileCurrent(vibeChild);
+      const confirmed = runner.getConfigSnapshot();
+      if (!vibeChild.isCurrent() || vibeChild.signal?.aborted || started.resumed
+        || !started.acpSessionId || confirmed.model !== modelWire
+        || confirmed.reasoningEffort !== port.thinkingMode) {
+        throw Object.assign(new Error(DSH_VIBE_DELEGATION_PERMISSION_REASON), { code: "PERMISSION_UNAVAILABLE" });
+      }
+      await vibeChild.binding.verifyBeforeSend({
+        cli: "dsh",
+        workspaceKey: vibeChild.workspaceKey ?? "",
+        configId: vibeChild.binding.configId,
+        freshSession: true,
+        sessionVerified: true,
+        nativeSessionId: started.acpSessionId,
+        model: port.selectedModel,
+        thinkingMode: confirmed.reasoningEffort,
+        boundary: { kind: "read-only" },
+      });
+    }
     if (uiSessionId) {
       const confirmed = runner.getConfigSnapshot();
       port.interactiveRunnerManager.setRunner(
@@ -166,7 +211,9 @@ async function runDshAttempt(
     let dshPromptCompleted = false;
     let lastDshActivityAt = 0;
     const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitDshPresentation);
+    if (vibeChild) await assertDshDelegationProfileCurrent(vibeChild);
     await runner.prompt(port.attemptPrompt, {
+      onPromptSent: () => vibeChild?.binding.onStarted(),
       onRequest: async () => null,
       onTaskListUpdate: (items) => {
         if (canEmitDshPresentation()) {
@@ -232,7 +279,11 @@ async function runDshAttempt(
     }
     return await port.settleInteractiveAttempt("dsh");
   } finally {
-    if (!runnerWasManaged) {
+    if (vibeChild) {
+      await runner.disposeAndWait().catch(() => {
+        throw Object.assign(new Error("无法确认 DSH 委派进程已退出。"), { code: "CHILD_RELEASE_FAILED" });
+      });
+    } else if (!runnerWasManaged) {
       const uiSessionId = port.uiSessionId;
       const retained = Boolean(
         uiSessionId
@@ -242,6 +293,13 @@ async function runDshAttempt(
         runner.dispose();
       }
     }
+  }
+}
+
+async function assertDshDelegationProfileCurrent(child: NonNullable<InteractiveTurnAttemptPort["vibeDshChild"]>): Promise<void> {
+  const selection = await child.readSelection();
+  if (!selection?.ready || selection.configId !== child.binding.configId || selection.revision !== child.profileRevision) {
+    throw Object.assign(new Error("DSH 委派目标档案已变化，正文未发送。"), { code: "STALE_OPTIONS" });
   }
 }
 

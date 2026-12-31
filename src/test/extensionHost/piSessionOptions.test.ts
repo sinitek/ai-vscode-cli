@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { bindPiSessionOptions, hasPiSessionOptions, resolvePiProfileOptions, syncPiSessionOptions } from "../../extensionHost/piSessionOptions";
-import type { PiInteractiveRunner } from "../../interactive/piRunner";
+import { applyVibePiSessionSelection, bindPiSessionOptions, hasPiSessionOptions, resolvePiProfileOptions, syncPiSessionOptions } from "../../extensionHost/piSessionOptions";
+import type { PiInteractiveRunner, PiState } from "../../interactive/piRunner";
 import { projectPiLoopModels } from "../../config/piConfig";
 import { installVscodeMock } from "../vscodeMock";
 
@@ -131,4 +131,30 @@ test("Pi session rejects unannounced values and skips mutations after a binding 
   stale();
   await assert.rejects(pending, /会话已变化/);
   assert.deepEqual(calls, ["state", "state"]);
+});
+
+test("Pi Vibe selection applies only advertised values to the same native session", async () => {
+  const model = { provider: "provider", id: "team/model", name: "Team Model" };
+  const calls: string[] = [];
+  let thinkingLevel = "off";
+  const runner = {
+    async getAvailableModels() { return [model]; },
+    async getAvailableThinkingLevels() { return ["off", "low", "max"]; },
+    async getState() { return { sessionId: "native-session", model, thinkingLevel }; },
+    async setModel(value: typeof model) { calls.push(`model:${value.id}`); },
+    async setThinkingLevel(value: string) { calls.push(`thinking:${value}`); thinkingLevel = value; },
+  } as unknown as PiInteractiveRunner;
+  let current = true;
+  const state = { sessionId: "native-session", model, thinkingLevel, isStreaming: false, isCompacting: false,
+    steeringMode: "all", followUpMode: "all", autoCompactionEnabled: true, messageCount: 0, pendingMessageCount: 0 } as PiState;
+  await applyVibePiSessionSelection(runner, state,
+    "provider/team/model", "max", () => current);
+  assert.deepEqual(calls, ["thinking:max"]);
+  await assert.rejects(applyVibePiSessionSelection(runner, { ...state, thinkingLevel },
+    "provider/missing", "low", () => current), { code: "INVALID_OPTION" });
+  assert.deepEqual(calls, ["thinking:max"]);
+  current = false;
+  await assert.rejects(applyVibePiSessionSelection(runner, { ...state, thinkingLevel },
+    "provider/team/model", "low", () => current), { code: "STALE_OPTIONS" });
+  assert.deepEqual(calls, ["thinking:max"]);
 });

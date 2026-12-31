@@ -3,6 +3,7 @@ import assert = require("node:assert/strict");
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { createOpenCodeSubagentRuntimePreparer } from "../../extensionHost/openCodeSubagentRuntime";
 import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
@@ -47,6 +48,46 @@ const packyConfig = JSON.stringify({
 const myApiConfig = JSON.stringify({
   model: "myAPI/model",
   provider: { myAPI: { models: { model: {}, "gpt-5.5": {} } } },
+});
+
+test("passes managed OpenCode auth to only the matching attach process", async () => {
+  const serverUrl = "http://127.0.0.1:41873";
+  const openCodeManagedAuthorization = `Basic ${Buffer.from("fixture-user:fixture-password").toString("base64")}`;
+  const cases = [
+    { attach: ["--attach", serverUrl], expected: ["fixture-user", "fixture-password"] },
+    { attach: [`--attach=${serverUrl}`], expected: ["fixture-user", "fixture-password"] },
+    { attach: ["--attach", "http://127.0.0.1:41999"], expected: [null, null] },
+    { attach: ["--attach", serverUrl, "--attach=http://127.0.0.1:41999"], expected: [null, null] },
+    { attach: [], expected: [null, null] },
+    { attach: ["--", "--attach", serverUrl], expected: [null, null] },
+  ];
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-opencode-auth-test-"));
+  const entry = path.join(directory, "attach-probe.cjs");
+  fs.writeFileSync(entry, `process.stdout.write(JSON.stringify([
+    process.env.OPENCODE_SERVER_USERNAME ?? null, process.env.OPENCODE_SERVER_PASSWORD ?? null,
+  ]))`);
+  try {
+    for (const { attach, expected } of cases) {
+      let stdout = "";
+      await new Promise<void>((resolve, reject) => {
+        runCliStream("opencode", "fixture prompt", {
+          onStdout: (chunk) => { stdout += chunk; },
+          onStderr: () => undefined,
+          onError: reject,
+          onExit: (code) => code === 0 ? resolve() : reject(new Error(`Probe exited with ${code}`)),
+        }, {
+          commandOverride: JSON.stringify(process.execPath),
+          argsOverride: [entry, "run", ...attach],
+          environment: { PATH: process.env.PATH },
+          openCodeServerUrl: `${serverUrl}/`,
+          openCodeManagedAuthorization,
+        });
+      });
+      assert.deepEqual(JSON.parse(stdout), expected);
+    }
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 async function runOverlayLifecycleTest(cancel: boolean): Promise<void> {
@@ -1158,6 +1199,72 @@ test("OpenCode host raw stdout and stderr caches remain bounded in all run modes
   assert.match(promptOneShotRuntimeSource, /const OPENCODE_JSONL_PENDING_LINE_MAX_BYTES = 64 \* 1024/);
 });
 
+test("checks readiness with the credentials of the OpenCode server launched for the run", async () => {
+  const directory = path.resolve("fixture-workspace");
+  const resolved = {
+    serverUrl: "http://127.0.0.1:46181",
+    serverPort: 46181,
+    authorization: "Basic fixture-configured-credentials",
+  };
+  const stages: string[] = [];
+  let launchAuthorization: string | undefined;
+  const prepare = createOpenCodeSubagentRuntimePreparer({
+    getOpenCodeCliArgs: () => [],
+    resolveConnection: async () => resolved,
+    startServer: (port, _handlers, options) => {
+      assert.equal(port, resolved.serverPort);
+      assert.equal(options.cwd, directory);
+      const username = options.envOverrides?.OPENCODE_SERVER_USERNAME;
+      const password = options.envOverrides?.OPENCODE_SERVER_PASSWORD;
+      assert.ok(username);
+      assert.ok(password);
+      launchAuthorization = `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`;
+      assert.notEqual(launchAuthorization, resolved.authorization);
+      stages.push("start");
+      return { pid: 9001, kill: () => true };
+    },
+    waitForServerReady: async (connection, cwd) => {
+      assert.equal(cwd, directory);
+      assert.equal(connection.serverUrl, resolved.serverUrl);
+      assert.equal(connection.serverPort, resolved.serverPort);
+      assert.ok(launchAuthorization);
+      assert.equal(connection.authorization, launchAuthorization);
+      stages.push("ready");
+    },
+    verifyOwnership: async (connection, cwd) => {
+      assert.equal(cwd, directory);
+      assert.equal(connection.serverUrl, resolved.serverUrl);
+      assert.equal(connection.authorization, launchAuthorization);
+      stages.push("owner");
+      return true;
+    },
+    buildServerProcessLabel: (runId) => runId,
+    getDefaultDirectory: () => path.resolve("other-workspace"),
+    logDebug: () => undefined,
+    logInfo: () => undefined,
+    logError: () => undefined,
+  });
+  const prepared = await prepare({
+    cwd: directory,
+    runId: "managed-readiness",
+    runtime: {
+      envOverrides: {}, configContent: "{}", role: "main",
+      mainModel: "fixture/main", subtaskModel: null, effectiveModel: "fixture/main",
+      mainVariant: null, subtaskVariant: null, effectiveVariant: null,
+      modelFallback: "fixture/main", primaryModel: "fixture/main", smallModel: null,
+      primaryVariant: null, smallVariant: null,
+    },
+  });
+  try {
+    assert.ifError(prepared.error);
+    assert.equal(prepared.endpointSource, "managed-server");
+    assert.deepEqual(stages, ["start", "ready", "owner"]);
+    assert.deepEqual(prepared.connection, { ...resolved, authorization: launchAuthorization });
+  } finally {
+    await prepared.release?.();
+  }
+});
+
 test("wires subagent event monitoring and 60-second polling into both OpenCode run paths", () => {
   const extensionSource = readSource("src", "extension.ts");
   const subagentRuntimeSource = readSource("src", "extensionHost", "openCodeSubagentRuntime.ts");
@@ -1184,8 +1291,6 @@ test("wires subagent event monitoring and 60-second polling into both OpenCode r
     /startServer: \(port, handlers, options\) => startOpenCodeServer\(port, handlers, options\)/,
   );
   assert.match(extensionSource, /waitForServerReady: waitForOpenCodeServerReady/);
-  assert.match(subagentRuntimeSource, /deps\.startServer\(connection\.serverPort/);
-  assert.match(subagentRuntimeSource, /deps\.waitForServerReady\(connection, directory\)/);
   assert.match(promptSubagentMonitorSource, /runPrompt-\$\{ports\.kind\}-subagent-poll-empty[\s\S]*pollIntervalMs: ports\.pollIntervalMs/);
   assert.match(promptParallelRuntimeSource, /canUpdateProgress: \(\) => parallelRunsByTabId\.get\(target\.tabId\)\?\.runId === runId,[\s\S]*canShowEmptyProgressNotice: isParallelRunActive/);
   assert.match(

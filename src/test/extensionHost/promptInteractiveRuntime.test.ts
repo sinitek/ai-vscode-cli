@@ -5,22 +5,27 @@ import { installVscodeMock } from "../vscodeMock";
 import { configurePromptRuleIndex } from "../../promptRuleIndex";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { runInNewContext } from "node:vm";
+import * as ts from "typescript";
 
 import type { CliName } from "../../cli/types";
 import type { CodexInteractiveRunner, CodexStreamHandlers } from "../../interactive/codexRunner";
 import type { OriginalCodexThreadTurn } from "../../interactive/codexRunnerCore";
 import type { ClaudeStreamHandlers } from "../../interactive/claudeRunner";
+import type { GrokStreamHandlers } from "../../interactive/grokRunner";
 import type { InteractiveRunnerManager } from "../../interactive/manager";
 import type { TaskRunRecord, TaskRunStatus } from "../../promptRunState";
 import type { ChatMessage } from "../../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
 import type { InteractiveTabRun } from "../../extensionHost/promptExecutionShared";
+import type { VibeChildNativeAppender } from "../../extensionHost/vibeDelegationChild";
 import type { HumanInteractionRequest, HumanInteractionSubmission } from "../../humanInteraction";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { finalizeLoopSubtaskRun } from "../../loopSubtaskLifecycle";
 import { resolvePiProfileConfig } from "../../config/piConfig";
+import { getPiMappedConversationId, getPiMappedSessionFile, upsertMapping, type SessionMetaStore } from "../../interactive/metaStore";
 import { withCodexIdentityFixture } from "../config/codexRuntimeConfigFixture";
 import { t as translate } from "../../i18n";
 import { buildTaskRunCompletionText } from "../../promptRunState";
@@ -43,6 +48,8 @@ const {
   createPromptInteractiveRuntimeHost,
 } = require("../../extensionHost/promptInteractiveRuntime") as typeof import("../../extensionHost/promptInteractiveRuntime");
 const { selectLoopPlusContinuationDetail } = require("../../extensionHost/loopPlusRuntimeAdapter") as typeof import("../../extensionHost/loopPlusRuntimeAdapter");
+const { GrokInteractiveRunner } = require("../../interactive/grokRunner") as typeof import("../../interactive/grokRunner");
+const { ClaudeInteractiveRunner } = require("../../interactive/claudeRunner") as typeof import("../../interactive/claudeRunner");
 
 type PromptInteractiveRuntimeDeps = Parameters<typeof createPromptInteractiveRuntimeHost>[0];
 const originalCodexEvidence = { identity: "original-native-identity", provider: "original-provider" };
@@ -97,6 +104,7 @@ function createInteractiveRuntimeHarness(options: {
   const panelMessages: Array<Record<string, unknown>> = [];
   const runStatusEvents: RunStatusEvent[] = [];
   const taskRecords: TaskRunRecord[] = [];
+  const completionNotificationEligibility: boolean[] = [];
   const persistedMessages: PersistedMessages[] = [];
   const memoryPersistStatuses: TaskRunStatus[] = [];
   const preparedLabels: Array<{ cli: CliName; tabId: string; prompt: string }> = [];
@@ -158,6 +166,7 @@ function createInteractiveRuntimeHarness(options: {
   const manager = {
     getCodexRunnerSelection: () => null,
     hasCodexRunner: () => false,
+    hasGrokRunner: () => false,
     getOrCreateCodexRunner: (input: Parameters<InteractiveRunnerManager["getOrCreateCodexRunner"]>[0]) => {
       runnerFingerprints.push(input.configFingerprint);
       codexRunnerCreateCalls += 1;
@@ -190,8 +199,9 @@ function createInteractiveRuntimeHarness(options: {
     },
     applyProcessTitle: () => undefined,
     applyThinkingWorkspaceFiles: () => undefined,
-    appendTaskRun: (record) => {
+    appendTaskRun: (record, options) => {
       taskRecords.push(record);
+      completionNotificationEligibility.push(options?.notifyCompletion !== false);
     },
     buildSubagentProgressLabels: () => ({
       provider: { codex: "Codex", loop: "Loop", opencode: "OpenCode" },
@@ -309,6 +319,7 @@ function createInteractiveRuntimeHarness(options: {
     panelMessages,
     runStatusEvents,
     taskRecords,
+    completionNotificationEligibility,
     persistedMessages,
     memoryPersistStatuses,
     preparedLabels,
@@ -592,6 +603,7 @@ test("only successful Vibe execution records the completion marker for tab resto
   await vibe.host.runPromptInteractive(createPromptInput(), createTarget());
   const vibeCompletion = vibe.persistedMessages.at(-1)?.messages.find((message) => message.vibeTaskCompleted);
   assert.equal(vibeCompletion?.role, "system");
+  assert.deepEqual(vibe.completionNotificationEligibility, [true]);
 
   const loopSubtask = createInteractiveRuntimeHarness();
   await loopSubtask.host.runPromptInteractive(createPromptInput({ taskRole: "subtask", loopTaskId: "parent" }), createTarget());
@@ -1242,6 +1254,114 @@ test("a replaced Claude tab cannot publish late session or task-list updates", a
   assert.equal(h.panelMessages.some((item) => item.type === "taskListUpdate"), false);
 });
 
+test("Claude delegation keeps its draft unbound when persistence comes before native session notification", async context => {
+  Reflect.apply(context.mock.timers.enable, context.mock.timers, [{ apis: ["setTimeout"] }]);
+  const nativeSessionId = "native-claude-child";
+  const target = createTarget({ cli: "claude", sessionId: null });
+  const final = context.mock.fn<NonNullable<PromptRunInput["onVibeFinal"]>>();
+  const persist = context.mock.fn<PromptInteractiveRuntimeDeps["persistMessagesForTab"]>((cli, sessionId, tabId) => {
+    if (!sessionId) {
+      const tab = h.tabs.get(tabId)!;
+      tab.sessionId = "local_child-draft";
+      tab.sessionIdByCli[cli] = tab.sessionId;
+    }
+  });
+  const h = createInteractiveRuntimeHarness({ runtimeDeps: {
+    getWorkspaceKey: () => "test-workspace",
+    readSharedConfigSelection: async () => ({ ready: true, configId: "config-main", revision: "claude-revision" }),
+    persistMessagesForTab: persist,
+    adoptSessionId: (cli, sessionId, tabId) => {
+      const tab = h.tabs.get(tabId!)!;
+      tab.sessionId = sessionId;
+      tab.sessionIdByCli[cli] = sessionId;
+    },
+  } });
+  context.mock.method(ClaudeInteractiveRunner.prototype, "prepareVibeChildSession", async () => ({
+    sessionId: nativeSessionId, model: "claude-sonnet-4-6", thinkingMode: "high",
+  }));
+  let tabSessionBeforeCallback: string | null | undefined;
+  context.mock.method(ClaudeInteractiveRunner.prototype, "runStreamed", async (_prompt: string, handlers: ClaudeStreamHandlers) => {
+    handlers.onPromptSent?.();
+    context.mock.timers.tick(200);
+    tabSessionBeforeCallback = h.tabs.get(target.tabId)?.sessionId;
+    handlers.onSessionId(nativeSessionId);
+    handlers.onAssistantDelta("[final_answer] 委派完成");
+    handlers.onEvent?.({ type: "result", subtype: "success", is_error: false });
+  });
+  const releaseStarted = createDeferred();
+  const released = createDeferred();
+  context.mock.method(ClaudeInteractiveRunner.prototype, "disposeAndWait", async () => {
+    releaseStarted.resolve();
+    await released.promise;
+  });
+  const verifyBeforeSend = context.mock.fn<NonNullable<PromptRunInput["vibeChild"]>["verifyBeforeSend"]>(async () => undefined);
+  const running = h.host.runPromptInteractive(createPromptInput({
+    onVibeFinal: final,
+    thinkingModeOverride: "high",
+    vibeChild: {
+      workspaceKey: "test-workspace", configId: "config-main", permission: "read",
+      boundary: { kind: "read-only" }, requiresSessionVerification: true,
+      recheckGrant: async () => undefined, verifyBeforeSend,
+      onStarted: () => undefined, onWaitingUser: () => undefined,
+    },
+  }), target);
+
+  try {
+    assert.equal(await Promise.race([releaseStarted.promise.then(() => "draining"), running.then(() => "finished")]), "draining");
+  } finally {
+    released.resolve();
+  }
+  await running;
+
+  assert.equal(verifyBeforeSend.mock.calls[0]?.arguments[0]?.nativeSessionId, nativeSessionId);
+  assert.equal(final.mock.calls[0]?.arguments[0].sessionId, nativeSessionId);
+  assert.equal(final.mock.calls[0]?.arguments[0].status, "end");
+  assert.equal(tabSessionBeforeCallback, null);
+  assert.equal(h.tabs.get(target.tabId)?.sessionIdByCli.claude, nativeSessionId);
+  assert.deepEqual(persist.mock.calls.map(call => call.arguments[1]), [nativeSessionId]);
+  assert.equal(h.taskRecords[0]?.status, "end");
+  assert.deepEqual(h.completionNotificationEligibility, [false]);
+});
+
+test("Claude 子轮停止后仍将原生释放失败交给受信执行器", { timeout: 2000 }, async context => {
+  const started = createDeferred();
+  const interrupted = createDeferred();
+  const target = createTarget({ cli: "claude", sessionId: null });
+  const nativeSessionId = "native-claude-stopped-child";
+  const h = createInteractiveRuntimeHarness({ runtimeDeps: {
+    getWorkspaceKey: () => "test-workspace",
+    readSharedConfigSelection: async () => ({ ready: true, configId: "config-main", revision: "claude-revision" }),
+    adoptSessionId: (cli, sessionId, tabId) => {
+      const tab = h.tabs.get(tabId!)!;
+      tab.sessionId = sessionId;
+      tab.sessionIdByCli[cli] = sessionId;
+    },
+  } });
+  context.mock.method(ClaudeInteractiveRunner.prototype, "prepareVibeChildSession", async () => ({
+    sessionId: nativeSessionId, model: "claude-sonnet-4-6", thinkingMode: "high",
+  }));
+  context.mock.method(ClaudeInteractiveRunner.prototype, "runStreamed", async (_prompt: string, handlers: ClaudeStreamHandlers) => {
+    handlers.onSessionId(nativeSessionId);
+    handlers.onPromptSent?.();
+    await interrupted.promise;
+  });
+  context.mock.method(ClaudeInteractiveRunner.prototype, "stopAndRebuild", interrupted.resolve);
+  context.mock.method(ClaudeInteractiveRunner.prototype, "disposeAndWait", async () => { throw new Error("退出未确认"); });
+  const running = h.host.runPromptInteractive(createPromptInput({
+    thinkingModeOverride: "high",
+    vibeChild: {
+      workspaceKey: "test-workspace", configId: "config-main", permission: "read",
+      boundary: { kind: "read-only" }, requiresSessionVerification: true,
+      recheckGrant: async () => undefined, verifyBeforeSend: async () => undefined,
+      onStarted: started.resolve, onWaitingUser: () => undefined,
+    },
+  }), target);
+  assert.equal(await Promise.race([started.promise.then(() => "started"), running.then(() => "finished")]), "started");
+  h.activeRunsByTabId.get(target.tabId)?.stop();
+  await assert.rejects(running, { code: "CHILD_RELEASE_FAILED" });
+  assert.equal(h.activeRunsByTabId.has(target.tabId), false);
+});
+
 test("the interactive host passes the verified native identity through creation and registration", async () => {
   for (const cli of ["codex", "claude"] as const) {
     const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
@@ -1308,6 +1428,252 @@ function createPiCompactionFixture(context: TestContext, isolated = false) {
   writeFileSync(sessionPath, JSON.stringify({ type: "session", cwd, id: "session-1" }) + "\n");
   return { directory, sessionPath, cwd, fixture: createVibeCompactionQueueFixture("pi", sessionPath, isolated ? "loop" : "vibe") };
 }
+
+test("Pi keeps its first partition across native adoption, a Vibe continuation and an ordinary prompt", async (context) => {
+  const home = mkdtempSync(path.join(tmpdir(), "pi-first-partition-"));
+  context.after(() => rmSync(home, { recursive: true, force: true }));
+  context.mock.method(require("node:os"), "homedir", () => home);
+  Reflect.apply(context.mock.timers.enable, context.mock.timers, [{ apis: ["setTimeout"] }]);
+  const cwd = path.join(home, "workspace");
+  mkdirSync(cwd);
+  const tabId = "tab-1";
+  const localId = "local_pi-draft";
+  const nativeId = "native-pi-session";
+  const original: ChatMessage = { id: "original-pi-prompt", role: "user", content: "Delegate once", createdAt: 123 };
+  let draft = [original];
+  const meta: SessionMetaStore = {};
+  const launches: Array<Parameters<InteractiveRunnerManager["getOrCreatePiRunner"]>[0]> = [];
+  let nativeFile: string;
+  let listener: ((event: object) => void) | undefined;
+  let turn = 0;
+  const state = () => ({ sessionId: nativeId, sessionFile: nativeFile });
+  const runner = {
+    status: { kind: "new" },
+    async start() {
+      context.mock.timers.tick(200);
+      assert.equal(h.activeRunsByTabId.get(tabId)?.sessionId, localId);
+      const args = launches[0].args ?? [];
+      const sessionDir = args[args.indexOf("--session-dir") + 1];
+      assert.ok(sessionDir);
+      mkdirSync(sessionDir, { recursive: true });
+      nativeFile = path.join(sessionDir, "first.jsonl");
+      writeFileSync(nativeFile, JSON.stringify({ type: "session", cwd: realpathSync(cwd), id: nativeId }) + "\n");
+      this.status.kind = "ready";
+      return state();
+    },
+    getState: async () => state(),
+    getAvailableModels: async () => [],
+    getContextUsage: async () => null,
+    setAutoCompaction: async () => undefined,
+    onEvent(fn: typeof listener) { listener = fn; return () => { listener = undefined; }; },
+    async prompt() {
+      listener?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: `[final_answer] Reply ${++turn}` } });
+      return { disposition: "started" };
+    },
+  };
+  const adopt = (sessionId: string) => {
+    const entry = h.activeRunsByTabId.get(tabId)!;
+    if (!entry.sessionId) draft = entry.messageTarget;
+    const tab = h.tabs.get(tabId)!;
+    tab.sessionId = sessionId;
+    tab.sessionIdByCli.pi = sessionId;
+    const messages = [...(h.messagesBySession.get(sessionId) ?? []), ...draft];
+    h.messagesBySession.set(sessionId, messages);
+    draft = [];
+    entry.sessionId = sessionId;
+    entry.messageTarget = messages;
+  };
+  const h = createInteractiveRuntimeHarness({ runtimeDeps: {
+    getPiProfileForRun: async () => resolvePiProfileConfig(JSON.stringify({ schemaVersion: 2, agentDir: home }), { homeDir: home }),
+    resolveWorkspaceCwd: () => cwd,
+    getPendingSessionDraft: () => ({ messages: draft }),
+    persistMessagesForTab: (_cli, sessionId, _tabId, messages) => {
+      if (!sessionId) { draft = messages; adopt(localId); }
+      else h.messagesBySession.set(sessionId, cloneMessages(messages));
+    },
+    migrateLocalSessionToTargetSession: (_cli, from, to, options) => {
+      assert.equal(from, localId);
+      assert.equal(to, nativeId);
+      const messages = cloneMessages(options?.sourceMessages ?? h.messagesBySession.get(from) ?? []);
+      h.messagesBySession.set(to, messages);
+      const entry = h.activeRunsByTabId.get(tabId)!;
+      if (entry.sessionId === from) Object.assign(entry, { sessionId: to, messageTarget: messages });
+      return true;
+    },
+    adoptSessionId: (_cli, id) => adopt(id),
+    resolveInteractiveMappedId: (_cli, id) => getPiMappedSessionFile(meta, id),
+    resolvePiConversationId: (id) => getPiMappedConversationId(meta, id),
+    upsertInteractiveMapping: (cli, id, file, options) => { upsertMapping(meta, cli, id, file, options); },
+    getInteractiveRunnerManager: () => ({
+      waitForPendingDisposal: async () => undefined,
+      getOrCreatePiRunner: (options: typeof launches[number]) => { launches.push(options); return runner; },
+      hasPiRunner: () => true,
+      detachRunner: () => undefined,
+      setRunner: () => undefined,
+    } as unknown as InteractiveRunnerManager),
+  } });
+  const target = createTarget({ cli: "pi", tabId, sessionId: null });
+  await h.host.runPromptInteractive(createPromptInput({ preloadedUserMessageId: original.id }), target);
+  assert.notEqual(getPiMappedConversationId(meta, nativeId), nativeId);
+  assert.equal(getPiMappedSessionFile(meta, nativeId), nativeFile!);
+  assert.equal(h.messagesBySession.get(nativeId)?.filter((message) => message.id === original.id).length, 1);
+  const bound = { ...target, sessionId: nativeId };
+  const continuation = createPromptInput({ vibeContinuation: { sessionId: nativeId, configId: "config-main" } });
+  await h.host.runPromptInteractive(continuation, bound, { requireOriginalSession: true });
+  await h.host.runPromptInteractive(createPromptInput(), bound);
+  assert.deepEqual(launches.map(({ sessionPath }) => sessionPath), [null, nativeFile!, nativeFile!]);
+  assert.deepEqual(launches.slice(1).map(({ args }) => args), [launches[0].args, launches[0].args]);
+  assert.equal(h.messagesBySession.get(nativeId)?.filter((message) => message.id === original.id).length, 1);
+  assert.deepEqual(h.messagesBySession.get(nativeId)?.filter((message) => message.role === "assistant")
+    .map(({ content }) => content), ["[final_answer] Reply 1", "[final_answer] Reply 2", "[final_answer] Reply 3"]);
+
+  upsertMapping(meta, "pi", nativeId, path.join(home, "other-workspace", "other.jsonl"));
+  await assert.rejects(h.host.runPromptInteractive(continuation, bound, { requireOriginalSession: true }), /无法续接原 Pi 会话/);
+  assert.equal(launches.length, 3);
+});
+
+test("Pi delegation starts on the verified child session's native agent event and returns its final answer", async t => {
+  for (const scenario of ["verified Pi child", "missing Pi boundary", "stopped before session adoption"] as const) await t.test(scenario, async context => {
+    const cwd = mkdtempSync(path.join(tmpdir(), "pi-vibe-child-"));
+    context.after(() => rmSync(cwd, { force: true, recursive: true }));
+    context.mock.method(require("node:os"), "homedir", () => cwd);
+    const boundary = { kind: "read-only" as const };
+    const model = { provider: "fixture", id: "model" };
+    const state = { sessionId: "pi-child-native", sessionFile: path.join(cwd, "child.jsonl"), model, thinkingLevel: "max",
+      isStreaming: true, pendingMessageCount: 0 };
+    const phases: string[] = [];
+    const disposedRunners: string[] = [];
+    const target = createTarget({ cli: "pi", sessionId: null });
+    const startupRunner = createDeferred();
+    const releaseRunner = createDeferred();
+    const streamStarted = createDeferred();
+    const finishPrompt = createDeferred();
+    const deliveries: [string, string][] = [];
+    let appender: VibeChildNativeAppender | undefined;
+    let startupRunnerId: string | null = null;
+    let emit: ((event: object) => void) | undefined;
+    const runner = {
+      status: { kind: "new" },
+      async start() {
+        if (scenario === "stopped before session adoption") h.activeRunsByTabId.get(target.tabId)?.stop();
+        this.status.kind = "ready";
+        return state;
+      },
+      getState: async () => state,
+      getAvailableModels: async () => [model],
+      getAvailableThinkingLevels: async () => ["max"],
+      getContextUsage: async () => null,
+      getVibeDelegationReadOnlyBoundary: async () => scenario === "missing Pi boundary" ? undefined : boundary,
+      setAutoCompaction: async (enabled: boolean) => { assert.equal(enabled, false); },
+      abort: async () => undefined,
+      steer: async (prompt: string) => { deliveries.push(["steer", prompt]); },
+      followUp: async (prompt: string) => { deliveries.push(["follow_up", prompt]); },
+      onEvent(listener: typeof emit) { emit = listener; return () => { emit = undefined; }; },
+      async prompt() {
+        phases.push("prompt");
+        emit?.({ type: "agent_start" });
+        streamStarted.resolve();
+        await finishPrompt.promise;
+        emit?.({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "复核完成" } });
+        emit?.({ type: "agent_end" });
+        return { disposition: "started" };
+      },
+    };
+    const h = createInteractiveRuntimeHarness({ runtimeDeps: {
+      resolveWorkspaceCwd: () => cwd,
+      getWorkspaceKey: () => "workspace",
+      readSharedConfigSelection: async () => ({ ready: true, configId: "config-main", revision: "pi-revision" }),
+      getPiProfileForRun: async () => ({ agentDir: cwd, sessionDir: cwd }),
+      resolvePiDelegationLaunch: () => "/fixture/pi",
+      adoptSessionId: (cli, sessionId, tabId) => {
+        assert.ok(tabId);
+        const tab = h.tabs.get(tabId)!;
+        const draft = h.activeRunsByTabId.get(tabId)?.messageTarget;
+        if (draft) h.messagesBySession.set(sessionId, cloneMessages(draft));
+        tab.sessionId = sessionId;
+        tab.sessionIdByCli[cli] = sessionId;
+      },
+      getInteractiveRunnerManager: () => ({
+        waitForPendingDisposal: async (_cli: string, id: string) => {
+          if (scenario === "stopped before session adoption" && id === startupRunnerId && disposedRunners.includes(id)) {
+            startupRunner.resolve();
+            await releaseRunner.promise;
+          }
+        },
+        getOrCreatePiRunner: (options: Parameters<InteractiveRunnerManager["getOrCreatePiRunner"]>[0]) => {
+          assert.equal(options.vibeReadOnlyWorkspaceRoot, realpathSync(cwd));
+          assert.equal(options.sessionPath, null);
+          startupRunnerId = options.sessionId;
+          return runner;
+        },
+        disposeIfMatches: (_cli: string, id: string) => { disposedRunners.push(id); },
+        hasPiRunner: () => true,
+        detachRunner: () => undefined,
+        setRunner: () => undefined,
+      } as unknown as InteractiveRunnerManager),
+    } });
+    const input = createPromptInput({
+      throwOnError: true, cliCommandRepairAttempted: true, model: "fixture/model", thinkingModeOverride: "ultra",
+      vibeChild: {
+        workspaceKey: "workspace", configId: "config-main", permission: "read", boundary,
+        requiresSessionVerification: true,
+        recheckGrant: async () => undefined,
+        async verifyBeforeSend(actual) {
+          assert.equal(actual?.nativeSessionId, state.sessionId);
+          assert.equal(actual?.model, "fixture/model");
+          assert.equal(actual?.thinkingMode, "max");
+          assert.deepEqual(actual?.boundary, boundary);
+          phases.push("verified");
+        },
+        onStarted: () => { phases.push("started"); },
+        onWaitingUser: () => undefined,
+        registerAppend: append => { appender = append; },
+      },
+      onVibeFinal: final => {
+        if (final.status !== "end") return;
+        assert.equal(final.sessionId, state.sessionId);
+        assert.equal(final.content, "复核完成");
+        phases.push("final");
+      },
+    });
+    const result = h.host.runPromptInteractive(input, target);
+    if (scenario === "missing Pi boundary") await assert.rejects(result, { code: "PERMISSION_UNAVAILABLE" });
+    else if (scenario === "stopped before session adoption") {
+      try {
+        assert.equal(await Promise.race([startupRunner.promise.then(() => "draining"), result.then(() => "finished")]), "draining");
+        assert.deepEqual(disposedRunners, [startupRunnerId]);
+        assert.equal(h.tabs.get(target.tabId)?.sessionId, null);
+      } finally {
+        releaseRunner.resolve();
+      }
+      await result;
+    } else {
+      try {
+        assert.equal(await Promise.race([streamStarted.promise.then(() => "streaming"), result.then(() => "finished")]), "streaming");
+        assert.ok(appender);
+        const activeAppender = appender;
+        assert.equal(h.activeRunsByTabId.get(target.tabId)?.appendPrompt, undefined);
+        await assert.rejects(activeAppender("撤销的补充", async () => { throw new Error("授权已撤销"); }), /授权已撤销/);
+        assert.equal(await activeAppender("原生追加", async actual => {
+          assert.equal(actual.nativeSessionId, state.sessionId);
+          assert.equal(actual.model, "fixture/model");
+          assert.deepEqual(actual.boundary, boundary);
+        }), true);
+        state.pendingMessageCount = 1;
+        assert.equal(await activeAppender("排队追加", async () => undefined), true);
+        assert.deepEqual(deliveries, [["steer", "原生追加"], ["follow_up", "排队追加"]]);
+      } finally {
+        finishPrompt.resolve();
+      }
+      await result;
+      assert.equal(appender, undefined);
+      assert.deepEqual(h.messagesBySession.get(state.sessionId)?.filter(message => message.role === "user").map(message => message.content),
+        ["run interactive task", "原生追加", "排队追加"]);
+    }
+    assert.deepEqual(phases, scenario === "verified Pi child" ? ["verified", "prompt", "started", "final"] : []);
+    assert.ok(!h.panelMessages.some(message => message.type === "promptAppendAvailability" && message.available === true));
+  });
+});
 
 for (const cli of ["codex", "opencode", "pi"] as const) test(`Loop main queue holds the next invocation until ${cli} compaction settles`, { timeout: 2000 }, async (context) => {
   const fixture = cli === "pi" ? createPiCompactionFixture(context).fixture : createVibeCompactionQueueFixture(cli);
@@ -2561,6 +2927,266 @@ test("interactive runtime host accepts a Codex phase-null reply after it is prom
   assert.equal(harness.runStatusEvents.at(-1)?.status, "end");
   assert.equal(messages.some((message) => String(message.content).includes("run.missingFinalConclusionRetryReason")), false);
   assert.ok(messages.some((message) => message.role === "assistant" && message.codexFinalAnswer === true));
+});
+
+test("interactive runtime passes a complete Vibe tool frame from a normal Vibe final bubble", async () => {
+  const challenge = "current-challenge";
+  const content = `[final_answer]\n[vibe_tool_calls:${challenge}]\n[{"callId":"list-1","tool":"vibe_list_clis","input":{}}]\n[/vibe_tool_calls]`;
+  const harness = createInteractiveRuntimeHarness({
+    codexRunBehavior: async (_prompt, handlers) => {
+      harness.setCodexThreadId("thread-vibe-frame");
+      handlers.onThreadId("thread-vibe-frame");
+      handlers.onAssistantDelta(content, { codexFinalAnswer: true });
+      handlers.onTurnCompleted?.({ threadId: "thread-vibe-frame", turnId: "turn-vibe-frame", status: "completed" });
+    },
+  });
+  let received: string | undefined;
+  const attempts: Array<Record<string, unknown> | undefined> = [];
+
+  await harness.host.runPromptInteractive(createPromptInput({
+    isVibeFinalFrame: value => value.includes(`[vibe_tool_calls:${challenge}]`),
+    onVibeFinal: final => { received = final.content; return true; },
+    vibeParentTrace: (phase, fields) => { if (phase === "interactive-attempt") attempts.push(fields); },
+  }), createTarget({ tabId: "tab-vibe-frame", sessionId: "session-vibe-frame" }));
+
+  assert.equal(received, content);
+  assert.equal(harness.runStatusEvents.some(event => event.status === "end"), false);
+  assert.deepEqual(attempts, [{ runId: harness.taskRecords[0].id, attempt: 1, retryCount: 0 }]);
+  assert.equal(harness.taskRecords[0]?.status, "end");
+  assert.deepEqual(harness.completionNotificationEligibility, [false]);
+});
+
+test("Grok child reaches the restricted adapter from runPrompt only with matching bindings and keeps its newly adopted session", { timeout: 5000 }, async (context) => {
+  const source = ts.createSourceFile("extension.ts", readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8"), ts.ScriptTarget.Latest, true);
+  const entryFunctions = ["rememberConversationTaskSummarySubmission", "runPrompt", "runPromptQueued", "runPromptNow"].map(name => {
+    const declaration = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert.ok(declaration, `missing production ${name}`);
+    return declaration.getText(source);
+  });
+  const entry = ts.transpileModule([...entryFunctions, "runPrompt;"].join("\n"), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const { supportsInteractiveLaunch } = require("../../extensionHost/interactiveLaunchStrategy");
+  const { shouldUseClassicLoopProjectInstructions } = require("../../extensionHost/promptExecutionShared");
+  const { createPromptAutoRepairController } = require("../../extensionHost/promptAutoRepair");
+  const { PromptRunHandoff } = require("../../extensionHost/promptRunHandoff");
+  const { createLoopMainSessionActivityTracker } = require("../../extensionHost/loopMainSessionIdle");
+  const { resolveCompletedLoopSubtaskTabBinding } = require("../../extensionHost/loopSubtaskTabs");
+  const { getErrorInfo, isAbortErrorInfo } = require("../../promptRetry");
+  const runThroughEntry = (harness: ReturnType<typeof createInteractiveRuntimeHarness>, input: PromptRunInput, target: PromptRunTarget) => {
+    if (!harness.tabs.has(target.tabId)) {
+      harness.tabs.set(target.tabId, { id: target.tabId, cli: target.cli, sessionId: target.sessionId,
+        sessionIdByCli: { [target.cli]: target.sessionId }, createdAt: Date.now() });
+    }
+    const runPrompt = runInNewContext(entry, {
+      isExtensionDeactivating: false,
+      activeWorkspaceKey: "test-workspace",
+      resolvePromptRunTarget: () => ({ ...target }),
+      getConversationTabById: (tabId: string) => harness.tabs.get(tabId),
+      getConversationTabSessionIdForCli: (tab: ConversationTabRecord, cli: CliName) => tab.sessionIdByCli?.[cli] ?? null,
+      assertPromptTargetAvailable: () => undefined,
+      resolveCompletedLoopSubtaskTabBinding,
+      completedLoopSubtaskTabs: { bindPrompt: () => undefined },
+      createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_phase: string, work: () => unknown) => work() }),
+      promptRunHandoff: new PromptRunHandoff(),
+      loopMainSessionActivity: createLoopMainSessionActivityTracker(),
+      takeOverSessionForTab: async () => true,
+      shouldAwaitCliCommandAutoRepair: () => false,
+      getCliCommand: () => "grok",
+      loopMainQuestionQueue: { getCompaction: () => undefined },
+      loopSubtaskAutoCompactions: { wait: async () => undefined },
+      isTabRunActive: (tabId: string) => harness.activeRunsByTabId.has(tabId),
+      sessionLifecycleController: { prepareSessionForPromptRun: () => null },
+      scheduleLogRetentionCleanup: () => undefined,
+      promptAutoRepairController: createPromptAutoRepairController(),
+      configApplyQueue: { waitForIdle: async () => true },
+      getActiveConfigIdForCli: () => "config-main",
+      loadConfigState: async () => ({ activeConfigId: "config-main" }),
+      runPromptInteractive: harness.host.runPromptInteractive,
+      appendSystemMessageForPromptTarget: () => undefined,
+      sendRunStatusForTab: () => undefined,
+      logError: async () => undefined,
+      supportsInteractiveLaunch, shouldUseClassicLoopProjectInstructions, getErrorInfo, isAbortErrorInfo,
+    }) as (input: PromptRunInput, options: { targetTabId: string; performanceMode: "vibe" }) => Promise<void>;
+    return runPrompt(input, { targetTabId: target.tabId, performanceMode: "vibe" });
+  };
+  const workspaceCwd = realpathSync(process.cwd());
+  const boundary = { kind: "read-only" as const };
+  const prepareLaunch = context.mock.fn<NonNullable<PromptInteractiveRuntimeDeps["resolveGrokDelegationLaunch"]>>(
+    async () => ({ model: "grok-test", sandboxProfile: "read-only" }),
+  );
+  const effective = {
+    acpSessionId: "native-grok-child", model: "grok-test", thinkingMode: "high", resumed: false,
+    retainedLocalSessionId: null,
+    sandbox: { profile: "read-only" as const, cwd: workspaceCwd, command: "grok", acpHandshakeComplete: true },
+  };
+  const baseDeps: Partial<PromptInteractiveRuntimeDeps> = {
+    getWorkspaceKey: () => "test-workspace",
+    readSharedConfigSelection: async () => ({ ready: true, configId: "config-main", revision: "grok-revision" }),
+    resolveWorkspaceCwd: () => workspaceCwd,
+  };
+  const beforeSend = context.mock.fn<NonNullable<PromptRunInput["vibeChild"]>["verifyBeforeSend"]>(async () => undefined);
+  const started = context.mock.fn();
+  const child: NonNullable<PromptRunInput["vibeChild"]> = {
+    workspaceKey: "test-workspace", configId: "config-main", boundary, permission: "read",
+    requiresSessionVerification: true, model: "grok-test", thinkingMode: "high",
+    recheckGrant: async () => undefined, verifyBeforeSend: beforeSend,
+    onStarted: started, onWaitingUser: () => undefined,
+  };
+  const input = createPromptInput({
+    vibeChild: child, model: "grok-test", thinkingModeOverride: "high", throwOnError: true, cliCommandRepairAttempted: true,
+  });
+  const target = createTarget({ cli: "grok", sessionId: null });
+  const noResolver = createInteractiveRuntimeHarness({ runtimeDeps: baseDeps });
+  await assert.rejects(runThroughEntry(noResolver, input, target), { code: "PERMISSION_UNAVAILABLE" });
+
+  const driver = createInteractiveRuntimeHarness({ runtimeDeps: {
+    ...baseDeps,
+    resolveGrokDelegationLaunch: prepareLaunch,
+    adoptSessionId: (cli, sessionId, tabId) => {
+      const tab = driver.tabs.get(tabId!)!;
+      tab.sessionId = sessionId;
+      tab.sessionIdByCli[cli] = sessionId;
+    },
+  } });
+  await assert.rejects(runThroughEntry(driver,
+    { ...input, vibeChild: { ...child, workspaceKey: "other-workspace" } }, target,
+  ), { code: "STALE_OPTIONS" });
+  await assert.rejects(runThroughEntry(driver,
+    { ...input, vibeChild: { ...child, permission: "write" } }, target,
+  ), { code: "PERMISSION_UNAVAILABLE" });
+  await assert.rejects(runThroughEntry(driver,
+    input, { ...target, sessionId: "existing-session", tabId: "existing-child" },
+  ), { code: "STALE_OPTIONS" });
+  assert.equal(prepareLaunch.mock.callCount(), 0);
+
+  let evidence: typeof effective | undefined;
+  context.mock.method(GrokInteractiveRunner.prototype, "start", async () => effective);
+  context.mock.method(GrokInteractiveRunner.prototype, "readSessionEvidence", () => evidence);
+  const send = context.mock.method(GrokInteractiveRunner.prototype, "prompt", async (_prompt: string, handlers?: GrokStreamHandlers) => {
+    assert.equal(beforeSend.mock.callCount(), 1);
+    assert.equal(started.mock.callCount(), 1);
+    handlers?.onAssistantDelta?.("Grok 委派结果");
+    handlers?.onComplete?.({ stopReason: "end_turn" });
+    return { stopReason: "end_turn" };
+  });
+  await assert.rejects(runThroughEntry(driver, input, target), { code: "STALE_OPTIONS" });
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(beforeSend.mock.callCount(), 0);
+  assert.equal(started.mock.callCount(), 0);
+
+  evidence = effective;
+  await assert.rejects(runThroughEntry(driver, input, { ...target, tabId: "verified-child" }), { code: "STALE_OPTIONS" });
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(beforeSend.mock.callCount(), 0);
+  assert.equal(started.mock.callCount(), 0);
+  assert.deepEqual(prepareLaunch.mock.calls[1].arguments[0], {
+    workspaceKey: "test-workspace", cwd: workspaceCwd, configId: "config-main", boundary, model: "grok-test", thinkingMode: "high",
+  });
+  assert.equal(evidence.sandbox.acpHandshakeComplete, true);
+  assert.equal(evidence.sandbox.profile, "read-only");
+  assert.equal(evidence.sandbox.cwd, workspaceCwd);
+
+  // Exercise the actual entry and prompt builder, replacing only the isolated model transport.
+  assert.ok(configurePromptRuleIndex(workspaceCwd, "indexed"));
+  context.after(() => { configurePromptRuleIndex(workspaceCwd, "full"); });
+  const modelTurn = require("../../extensionHost/vibeGrokModelTurn") as typeof import("../../extensionHost/vibeGrokModelTurn");
+  const isolated = context.mock.method(modelTurn, "runVibeGrokModelTurn", async (params: Parameters<typeof modelTurn.runVibeGrokModelTurn>[0]) => {
+    await params.beforeSend("isolated-child-session");
+    return "[final_answer] 核对完毕。";
+  });
+  prepareLaunch.mock.mockImplementation(async () => ({
+    model: "grok-test", sandboxProfile: "read-only" as const, isolatedCommand: "grok",
+  }));
+  await runThroughEntry(driver, input, { ...target, tabId: "isolated-child" });
+  assert.equal(isolated.mock.callCount(), 1);
+  const { prompt } = isolated.mock.calls[0].arguments[0];
+  assert.match(prompt, /修改界面时核对信息层级/);
+  assert.doesNotMatch(prompt, /RULES_UNREADABLE|规则根目录|todo_write/);
+  assert.equal(started.mock.callCount(), 1);
+  assert.equal(beforeSend.mock.callCount(), 1);
+  assert.equal(send.mock.callCount(), 0);
+});
+
+test("DSH Vibe runtime rejects a profile revision change before preparing the child launch", async () => {
+  let selectionReads = 0;
+  let modelResolutions = 0;
+  let launchPreparations = 0;
+  const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
+    getWorkspaceKey: () => "test-workspace",
+    resolveWorkspaceCwd: () => process.cwd(),
+    readSharedConfigSelection: async () => {
+      selectionReads += 1;
+      return { ready: true, configId: "config-main", revision: selectionReads === 1 ? "revision-1" : "revision-2" };
+    },
+    resolveDshModelWireForRun: async () => {
+      modelResolutions += 1;
+      return "provider/model";
+    },
+    prepareDshInteractiveLaunch: async () => {
+      launchPreparations += 1;
+      return { agentArgs: [], env: {}, isolatedHome: "/isolated/dsh-home" };
+    },
+  } });
+  let verificationCalls = 0;
+  const verifyBeforeSend: NonNullable<PromptRunInput["vibeChild"]>["verifyBeforeSend"] = async () => {
+    verificationCalls += 1;
+  };
+  const input = createPromptInput({
+    vibeChild: {
+      workspaceKey: "test-workspace", configId: "config-main", permission: "read",
+      boundary: { kind: "read-only" }, requiresSessionVerification: true,
+      recheckGrant: async () => undefined, verifyBeforeSend, onStarted: () => undefined, onWaitingUser: () => undefined,
+    },
+  });
+
+  await assert.rejects(
+    harness.host.runPromptInteractive(input, createTarget({ cli: "dsh", sessionId: null })),
+    { code: "STALE_OPTIONS" },
+  );
+  assert.equal(selectionReads, 2);
+  assert.equal(modelResolutions, 0);
+  assert.equal(launchPreparations, 0);
+  assert.equal(verificationCalls, 0);
+});
+
+test("DSH Vibe runtime rejects a profile revision change after launch preparation", async () => {
+  let selectionReads = 0;
+  let modelResolutions = 0;
+  let launchPreparations = 0;
+  const harness = createInteractiveRuntimeHarness({ runtimeDeps: {
+    getWorkspaceKey: () => "test-workspace",
+    resolveWorkspaceCwd: () => process.cwd(),
+    readSharedConfigSelection: async () => {
+      selectionReads += 1;
+      return { ready: true, configId: "config-main", revision: selectionReads < 4 ? "revision-1" : "revision-2" };
+    },
+    resolveDshModelWireForRun: async () => {
+      modelResolutions += 1;
+      return "provider/model";
+    },
+    prepareDshInteractiveLaunch: async () => {
+      launchPreparations += 1;
+      return { agentArgs: [], env: {}, isolatedHome: "/isolated/dsh-home" };
+    },
+  } });
+  const input = createPromptInput({
+    vibeChild: {
+      workspaceKey: "test-workspace", configId: "config-main", permission: "read",
+      boundary: { kind: "read-only" }, requiresSessionVerification: true,
+      recheckGrant: async () => undefined, verifyBeforeSend: async () => undefined,
+      onStarted: () => undefined, onWaitingUser: () => undefined,
+    },
+  });
+
+  await assert.rejects(
+    harness.host.runPromptInteractive(input, createTarget({ cli: "dsh", sessionId: null })),
+    { code: "STALE_OPTIONS" },
+  );
+  assert.equal(selectionReads, 4);
+  assert.equal(modelResolutions, 1);
+  assert.equal(launchPreparations, 1);
+  assert.equal(harness.activeRunsByTabId.size, 0);
 });
 
 test("interactive runtime host retries a Claude error result even when assistant text exists", async () => {

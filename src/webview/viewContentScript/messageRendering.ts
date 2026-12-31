@@ -20,6 +20,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         : null;
 
       function isScrollableThinkingMessage(message, index) {
+        if (typeof vibeRequestParts === "function" && vibeRequestParts(message)) return false;
         if (!message || (message.role !== "assistant" && message.role !== "trace")) {
           return false;
         }
@@ -145,6 +146,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function isThinkingBubbleMessage(message, index) {
+        if (typeof vibeRequestParts === "function" && vibeRequestParts(message)) return false;
         if (!message || message.role === "user") {
           return false;
         }
@@ -183,6 +185,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
       }
 
       function isInstructionBubble(message, index) {
+        if (typeof vibeRequestParts === "function" && vibeRequestParts(message)) return false;
         if (!message || message.role === "user" || message.role === "system") {
           return false;
         }
@@ -1045,6 +1048,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           refreshChatSearchHighlights();
         }
         refreshInstructionGroupSummaryForMessage(wrapper);
+        if (typeof syncVibeCards === "function" && typeof vibeRequestParts === "function" && vibeRequestParts(message)) syncVibeCards();
         rememberRenderedMessage(message, index, wrapper);
         return true;
       }
@@ -1090,6 +1094,13 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           return false;
         }
         const contentRoot = thinkingViewport || bubble;
+        const request = typeof renderVibeRequest === "function" && renderVibeRequest(message);
+        if (request) {
+          if (contentRoot.innerHTML !== request) contentRoot.innerHTML = request;
+          rememberRenderedMessage(message, index, wrapper);
+          if (typeof syncVibeCards === "function") syncVibeCards();
+          return true;
+        }
         let contentNode = contentRoot.querySelector(".assistant-message-content-streaming");
         if (!contentNode) {
           contentRoot.innerHTML = "";
@@ -1612,6 +1623,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
 
       function formatConversationTabLabel(tab, baseLabel) {
         if (tab && tab.loopReview === true) return "🏥 " + baseLabel;
+        if (tab?.vibeDelegationChild === true) return "⭐️ " + baseLabel;
         const meta = getLoopMetaForTabSummary(tab);
         if (meta) {
           if (meta.taskRole === "main") {
@@ -2304,6 +2316,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
         if (!tabs.some((tab) => tab.id === data.tabId)) tabs.splice(request.index, 0, request.tab);
         state.conversationTabs = { ...state.conversationTabs, tabs };
         renderConversationTabs();
+        if (typeof syncVibeCards === "function") syncVibeCards();
         showToast(t("conversationTabCloseRejected"));
       }
 
@@ -2344,6 +2357,7 @@ export const VIEW_CONTENT_SCRIPT_MESSAGE_RENDERING = `      ${buildChatBubbleRet
           showConversationTabSelection(activeTab);
         }
         renderConversationTabs();
+        if (typeof syncVibeCards === "function") syncVibeCards();
         report("removed", false);
       }
 

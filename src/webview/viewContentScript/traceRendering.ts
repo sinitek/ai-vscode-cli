@@ -2,6 +2,8 @@
 import { joinGrokThinkingSoftBreaks } from "../../interactive/grokThinkingText";
 import { stripCodexThinkingPlaceholderText } from "../../codexReasoningContent";
 import { getTraceInstructionSummary } from "../instructionGroupSummary";
+import { MAX_VIBE_CALLS } from "../../vibeDelegationProtocol";
+import { splitVibeRequestDisplay } from "../vibeRequestDisplay";
 import { CHAT_MARKDOWN_SCRIPT } from "../chatMarkdown";
 
 export const VIEW_CONTENT_SCRIPT_TRACE_RENDERING = `        }
@@ -279,7 +281,7 @@ export const VIEW_CONTENT_SCRIPT_TRACE_RENDERING = `        }
         if (!message || message.role !== "assistant") {
           return false;
         }
-        if (isFinalAssistantSummaryMessage(messageIndex)) {
+        if (vibeRequestParts(message) || isFinalAssistantSummaryMessage(messageIndex)) {
           return true;
         }
         return isThinkingLikeMessage(message, getTracePresentation(message.content || ""));
@@ -463,12 +465,12 @@ export const VIEW_CONTENT_SCRIPT_TRACE_RENDERING = `        }
           return;
         }
         const renderedTarget = findRenderedMessageElement(target.id);
-        const thinkingInsideInstructionGroup = typeof isThinkingBubbleMessage === "function"
-          && isThinkingBubbleMessage(target, targetIndex)
-          && renderedTarget
+        const regroup = renderedTarget
           && typeof messageElementIsInsideInstructionGroup === "function"
-          && messageElementIsInsideInstructionGroup(renderedTarget);
-        if (requiresFullRender || !renderedTarget || thinkingInsideInstructionGroup) {
+          && messageElementIsInsideInstructionGroup(renderedTarget)
+          && ((typeof isThinkingBubbleMessage === "function" && isThinkingBubbleMessage(target, targetIndex))
+            || (typeof vibeRequestParts === "function" && vibeRequestParts(target)));
+        if (requiresFullRender || !renderedTarget || regroup) {
           scheduleAssistantDeltaMarkdownRender(target.id);
           renderMessages({ incremental: true });
           return;
@@ -612,7 +614,96 @@ export const VIEW_CONTENT_SCRIPT_TRACE_RENDERING = `        }
         return '<div class="assistant-message-content assistant-message-content-streaming">' + escapeHtml(content) + '</div>';
       }
 
+      ${splitVibeRequestDisplay.toString()}
+
+      // Several classification and rendering passes visit the same message.
+      // A streaming update mutates its content without changing its identity.
+      const vibeDisplayCache = new WeakMap();
+      function vibeRequestParts(message) {
+        if (!message || message.role !== "assistant" || message.kind === "thinking" || message.loopTaskId) return null;
+        const text = String(message.content || "");
+        if (!text.includes("[vibe_") && !text.includes('"vibe_')) return null;
+        const pending = isAssistantMarkdownRenderPending(message);
+        const cached = vibeDisplayCache.get(message);
+        if (cached && cached.text === text && cached.pending === pending) return cached.parts;
+        const parsed = splitVibeRequestDisplay(getAssistantMessageContentForDisplay(message), pending, ${MAX_VIBE_CALLS});
+        const parts = parsed.length ? parsed : null;
+        vibeDisplayCache.set(message, { text, pending, parts });
+        return parts;
+      }
+
+      function renderVibeRequest(message) {
+        const parts = vibeRequestParts(message);
+        if (!parts) return "";
+        const pending = isAssistantMarkdownRenderPending(message);
+        return parts.map(part => {
+          if (part.text) return pending ? renderAssistantStreamingPlainText(part.text)
+            : '<div class="assistant-message-content">' + renderMarkdown(part.text) + '</div>';
+          if (part.pending) return '<div class="vibe-request-note" role="status">正在接收委派请求…</div>';
+          return renderVibeRequestCard(part.calls);
+        }).join("");
+      }
+
+      function renderVibeRequestCard(calls) {
+        const fallback = '<div class="vibe-request-note is-invalid">委派请求格式不完整</div>';
+        if (!calls) return fallback;
+        const rows = [];
+        const prompts = new Map();
+        for (const call of calls) {
+          if (!call || !call.input || typeof call.input !== "object" || Array.isArray(call.input)) return fallback;
+          let label;
+          let target = "";
+          switch (call.tool) {
+            case "vibe_list_clis": label = "查看可用 CLI"; break;
+            case "vibe_get_options": label = "查询模型与思考力度"; break;
+            case "vibe_run": label = "发起子任务"; break;
+            case "vibe_wait": label = "等待子任务结果"; break;
+            case "vibe_cancel": label = "取消子任务"; break;
+            case "vibe_control":
+              if (call.input.action === "reprompt") label = "补充提示词";
+              else if (call.input.action === "stop") label = "中止子任务";
+              else if (call.input.action === "close") label = "关闭子任务";
+              else return fallback;
+              break;
+            default: return fallback;
+          }
+          if (call.tool === "vibe_get_options" || call.tool === "vibe_run") {
+            if (!CLI_NAMES.includes(call.input.cli)) return fallback;
+            target = '<span class="vibe-request-target">' + escapeHtml(formatCliDisplayName(call.input.cli)) + '</span>';
+          }
+          const input = call.input;
+          const fields = [];
+          if (target && typeof input.model === "string" && input.model) fields.push(input.model);
+          if (call.tool === "vibe_run" && typeof input.thinkingMode === "string") fields.push("思考力度 " + input.thinkingMode);
+          if (call.tool === "vibe_wait" && Number.isInteger(input.timeoutMs) && input.timeoutMs >= 0) {
+            fields.push(input.timeoutMs === 0 ? "仅查询状态" : "最多 " + (input.timeoutMs / 1000) + " 秒");
+          }
+          const detail = fields.length ? '<span class="vibe-request-model">' + escapeHtml(fields.join(" · ")) + '</span>' : "";
+          rows.push('<li>' + target + '<span>' + label + '</span>' + detail + '</li>');
+          if ((call.tool === "vibe_run" || (call.tool === "vibe_control" && input.action === "reprompt"))
+            && typeof input.prompt === "string" && input.prompt.trim()) {
+            const names = prompts.get(input.prompt) || [];
+            names.push(target ? formatCliDisplayName(input.cli) : "第 " + rows.length + " 项");
+            prompts.set(input.prompt, names);
+          }
+        }
+        const details = Array.from(prompts, ([prompt, names]) => {
+          const label = names.length > 1 ? "共用提示词 · " + names.length + " 项"
+            : rows.length > 1 ? names[0] + " 提示词" : "查看提示词";
+          return '<details class="vibe-request-prompt"><summary>' + escapeHtml(label)
+            + '</summary><div>' + escapeHtml(prompt) + '</div></details>';
+        }).join("");
+        const kind = calls.some(c => c.tool === "vibe_run") ? "run"
+          : calls.some(c => c.tool === "vibe_list_clis" || c.tool === "vibe_get_options") ? "query" : "control";
+        return '<section class="vibe-request" data-vibe-request="' + kind + '"><div class="vibe-request-heading">' +
+          '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">' +
+          '<path d="M2 8h3q2 0 2-2V5q0-2 2-2h5m-3-2 3 2-3 2M5 8q2 0 2 2v1q0 2 2 2h5m-3-2 3 2-3 2"/></svg>' +
+          '委派请求<span>' + rows.length + ' 项</span></div><ul>' + rows.join("") + '</ul>' + details + '</section>';
+      }
+
       function renderAssistantMessageContent(message, messageIndex) {
+        const request = renderVibeRequest(message);
+        if (request) return request;
         const content = getAssistantMessageContentForDisplay(message);
         const presentation = getTracePresentation(content);
         if (isAssistantMarkdownRenderPending(message)) {

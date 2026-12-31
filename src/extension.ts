@@ -1,7 +1,7 @@
 import { hasPiSessionOptions, resolvePiProfileOptions, syncPiSessionOptions, type PiLaunchSelection, type PiSessionOptionsChange } from "./extensionHost/piSessionOptions";
 import { isPiThinkingLevel, isPiThinkingPreference, resolvePiAgentDirectory, type PiThinkingPreference } from "./config/piConfig";
 import { resolvePiGlobalRulesPath } from "./config/piAgentConfig";
-import { splitConfiguredCliCommand } from "./cli/commandResolution";
+import { resolveCliCommand, splitConfiguredCliCommand } from "./cli/commandResolution";
 import type { CodexRuntimeConfigEvidence } from "./config/codexRuntimeConfigIdentity";
 import * as vscode from "vscode";
 import { runningSubtaskTabsPrompt, type RunningSubtaskTab } from "./loopSubtaskActivity";
@@ -35,8 +35,8 @@ import {
   readHumanInteractionHistory,
   recordHumanInteractionHistory,
 } from "./humanInteractionHistory";
-import { CONFIG_NAMESPACE, getAutoOpenPanel, getDefaultCli, getAutoAddEditorContextTags, getDebugLogging, getMacTaskShell, getCliCommand, getCliArgs, isInteractiveSupported, getThinkingWorkspaceFiles } from "./cli/config";
-import { resolveClaudeInteractiveEntrypoint, resolvePromptExecutionMode, supportsInteractiveLaunch } from "./extensionHost/interactiveLaunchStrategy";
+import { CONFIG_NAMESPACE, getAutoOpenPanel, getDefaultCli, getAutoAddEditorContextTags, getDebugLogging, getMacTaskShell, getCliCommand, getCliArgs, getDshCommand, getGrokCommand, getZcodeCommand, isInteractiveSupported, getThinkingWorkspaceFiles } from "./cli/config";
+import { PI_VIBE_DELEGATION_UNAVAILABLE_REASON, resolveClaudeInteractiveEntrypoint, resolvePiVibeDelegationEntrypoint, resolvePromptExecutionMode, supportsInteractiveLaunch, type InteractiveLaunchDeps } from "./extensionHost/interactiveLaunchStrategy";
 import { buildOpenCodeRunFailureMessage, buildProcessLabel, captureCliOutput, parseOpenCodeRunOutput, runCli, runCliStream, startOpenCodeServer, isCliCommandAvailable, type RunProcess } from "./cli/commandRunner";
 import {
   beginCliCommandAutoRepair,
@@ -118,6 +118,7 @@ import {
 } from "./interactive/runnerRetention";
 import { recoverClaudeMessagesFromTranscript } from "./interactive/claudeTranscript";
 import {
+  getPiMappedConversationId,
   readSessionMeta,
   writeSessionMeta,
 } from "./interactive/metaStore";
@@ -262,8 +263,22 @@ import {
   buildLoopPlusSubtaskParentMessage,
   type LoopPlusSubtaskChatNotice,
 } from "./extensionHost/loopPlusSubtaskChat";
-import { createModelSettingsHost, schedulingModeForInteractiveMode } from "./extensionHost/modelSettings";
+import { createModelSettingsHost, schedulingModeForInteractiveMode, type VibeDelegationTargetIdentity, type VibeDelegationTargetRestriction } from "./extensionHost/modelSettings";
+import { toVibeResolvedRun } from "./extensionHost/vibeDelegationCapabilities";
 import { createExtensionSessionTabsHost } from "./extensionHost/sessionTabs";
+import { createVibeDelegationHost } from "./extensionHost/vibeDelegationHost";
+import { resolveVibeDelegationWriteScope } from "./extensionHost/vibeDelegationWriteScope";
+import { createVibeDelegationChildExecutor } from "./extensionHost/vibeDelegationChild";
+import { DSH_VIBE_DELEGATION_PERMISSION_REASON, resolveDshVibeDelegationBoundary } from "./extensionHost/vibeDelegationDsh";
+import { resolveGrokVibeSandboxProfile } from "./extensionHost/vibeDelegationGrok";
+import { getVibeDelegationNativePermissionReason, isVibeDelegationNativeCli } from "./extensionHost/vibeDelegationNativeOptions";
+import type { VibeTurn } from "./vibeDelegationRuntime";
+import type {
+  VibeChildBoundary,
+  VibePermissionTarget,
+  VibeTargetPermissionContext,
+  VibeWriteBoundary,
+} from "./extensionHost/vibeDelegationPermissions";
 import type { PromptRunInput, PromptRunTarget } from "./promptRunTypes";
 import { buildLoopPlusPauseText, recordLoopPlusPause } from "./loopPlusPause";
 import { createPromptRunModelsHost } from "./extensionHost/promptRunModels";
@@ -741,7 +756,7 @@ export function activate(context: vscode.ExtensionContext): void {
   statusBarItem.show();
   const dispatchPanelMessage = createPanelMessageDispatcher();
   viewProvider = new CliBridgeViewProvider(extensionUri, {
-    onResetRuntimeState: () => { hasPendingPromptQueue = false; },
+    onResetRuntimeState: () => { hasPendingPromptQueue = false; resetVibePanel(); },
     onMessage: async (message, restoreConfigFocus) => {
       await handlePanelMessage(message, dispatchPanelMessage, restoreConfigFocus);
     },
@@ -857,6 +872,7 @@ export function activate(context: vscode.ExtensionContext): void {
 }
 export async function deactivate(): Promise<void> {
   isExtensionDeactivating = true;
+  resetVibePanel();
   void logLoopPlusRecoveryDiagnostic("loop-plus-host-lifecycle", { action: "deactivate", pid: process.pid }).catch(() => undefined);
   conversationTaskSummaries.dispose();
   void humanInteractionAttention?.dispose();
@@ -1203,6 +1219,33 @@ async function handlePanelMessage(
   dispatchPanelMessage: PanelMessageDispatcher,
   restoreConfigFocus?: () => void,
 ): Promise<void> {
+  if (message.type.startsWith("vibeDelegation")) {
+    ensureWorkspaceSessionStore();
+    if (await vibeDelegationHost.handleMessage(message)) return;
+  }
+  const panelGeneration = vibePanelGeneration;
+  const submittedTab = message.type === "sendPrompt" && message.tabId ? getConversationTabById(message.tabId) : null;
+  const submittedWorkspace = activeWorkspaceKey;
+  const submittedSession = submittedTab?.sessionId;
+  const submittedCli = submittedTab?.cli;
+  if (message.type === "sendPrompt" && message.tabId && vibeDelegationHost.isActiveChild(message.tabId)) {
+    if (message.requestId) viewProvider?.postMessage({ type: "promptSubmissionSettled", requestId: message.requestId, tabId: message.tabId });
+    void showErrorWithActions("Vibe 委派", "委派子任务正在运行，结束后可继续对话。");
+    return;
+  }
+  if (message.type === "sendPrompt" && message.vibeDelegationGrant !== undefined) {
+    if (!message.tabId || !message.requestId || !submittedTab) {
+      if (message.requestId) viewProvider?.postMessage({
+        type: "promptSubmissionSettled", requestId: message.requestId, tabId: message.tabId,
+      });
+      void showErrorWithActions("Vibe 委派", "委派请求缺少当前标签或用户消息标识。");
+      return;
+    }
+    const key = JSON.stringify([activeWorkspaceKey, message.tabId, message.requestId]);
+    if (vibeSubmissionIds.has(key)) return;
+    vibeSubmissionIds.add(key);
+    if (vibeSubmissionIds.size > 256) vibeSubmissionIds.delete(vibeSubmissionIds.values().next().value!);
+  }
   await dispatchPanelMessage(message, {
     updatePendingPromptQueueState: (hasPendingPrompts) => { hasPendingPromptQueue = hasPendingPrompts; },
     ensureWorkspaceSessionStore,
@@ -1274,7 +1317,11 @@ async function handlePanelMessage(
     setPromptHistoryFavorite,
     setPromptHistoryGlobal: (id, global) => modelSettingsHost.setPromptHistoryGlobal(id, global),
     setWorkspaceInteractiveModeForCli,
-    resetConversationTabSession,
+    resetConversationTabSession: async () => {
+      const tabId = getActiveConversationTabId();
+      if (tabId) vibeDelegationHost.stop(tabId);
+      await resetConversationTabSession();
+    },
     getConfigManagerPanel: () => configManagerPanel,
     restoreConfigFocus,
     applyConfigById,
@@ -1307,6 +1354,10 @@ async function handlePanelMessage(
       getTab: getConversationTabById,
       buildContext: buildPromptWithAutoContextFromPanelStateBuilder,
       resolveImages: resolveCodexImagePathsForPrompt,
+      beforeAppend: () => {
+        if (vibeDelegationHost.isActiveChild(message.tabId)) throw new Error("委派子任务运行中，输入已保留。");
+        vibeDelegationHost.stopParent(message.tabId);
+      },
     }),
     readCliRules,
     writeCliRules,
@@ -1375,6 +1426,11 @@ async function handlePanelMessage(
     }),
     runLoopPrompt,
     runPrompt,
+    runVibePrompt: (input, tabId, submission) => vibeDelegationHost.runUserPrompt(input, {
+      targetTabId: tabId, performanceMode: "vibe",
+    }, { ...submission, isCurrent: () => panelGeneration === vibePanelGeneration && submittedWorkspace === activeWorkspaceKey
+      && (!submittedTab || (getConversationTabById(tabId) === submittedTab && submittedTab.cli === submittedCli
+        && submittedTab.sessionId === submittedSession)) }),
     maybeWakeLoopMainAfterSubtaskContinuation,
     resolveLoopResumeTaskFromPrompt,
     resolveAdminBlockedLoopPlusTask,
@@ -1552,7 +1608,12 @@ function buildPanelStateFromConfigState(
     isInteractiveSupported,
     getProjectRulePaths,
     buildSessionState: cli => buildSessionState(cli, viewProvider?.sessionHistoryOpen === true),
-    buildConversationTabsState: () => ({ ...buildConversationTabsState(), selectionRevision }),
+    buildConversationTabsState: () => {
+      const state = buildConversationTabsState();
+      return { ...state, selectionRevision, tabs: state.tabs.map(tab =>
+        (vibeDelegationHost.isChild(tab.id) || getConversationTabById(tab.id)?.vibeDelegationChild === true)
+        ? { ...tab, vibeDelegationChild: true as const } : tab) };
+    },
     buildPromptHistoryState,
     buildHumanInteractionHistoryState: () => readHumanInteractionHistory(getHumanInteractionHistoryOptions()),
     buildScheduledTasksState,
@@ -1787,7 +1848,7 @@ const promptRunRuntimeHost = createPromptRunRuntimeHost({
 const { resolvePromptRunTarget, collectRecentLoopTaskIdsForTarget, isLoopTaskCompatibleWithTarget, findResumableLoopTaskForTarget, getLoopMessagesForTarget, resolveLoopSubtaskConversationContext, isLoopSubtaskConversationTarget, getLastLoopAssistantContent, extractJsonObjectText, normalizeLoopMainDecision, normalizeLoopEstimatedRemainingRounds, normalizeLoopSubtaskDecisions, normalizeSingleLoopSubtaskDecision, normalizeLoopRoundSummaries, normalizeSingleLoopRoundSummary, normalizeLoopAcceptance, normalizeLoopAcceptanceChecks, buildLoopSubtaskId, applyLoopMainDecision, getLoopDecisionSubtasks, appendLoopMainDecisionSummary, buildLoopSubtaskDecisionMarkdown, upsertLoopSubtask, upsertLoopSubtasks, getActiveLoopSubtaskIds, markLoopSubtaskRunFinished, finalizeLoopSubtaskRun, buildLoopSubtaskCompletionSummary, appendLoopSubtaskCompletionAutoLog, markLoopTaskInterrupted, isLoopTaskExecutionInterrupted, markLoopTaskStopped, markLoopTaskStoppedByUser, markLoopTaskStoppedAfterRuntimeEnded, resolvePromptRunTargetFromConversationTab, prepareLoopOriginContinuationTarget, resolveLoopMainPromptTarget, maybeWakeLoopMainAfterSubtaskContinuation, getLoopTargetSessionId, persistLoopMessagesForTarget, hasCompleteLoopCompletionMessagesForTask, appendLoopAnswerConclusionMessage, appendLoopFinalSummaryMessage, appendSystemMessageForLoop, getLoopRoundRunStatus, getLatestLoopRoundRunRecord } = promptRunRuntimeHost;
 const { updateLoopPlusDecisionResponse } = promptRunRuntimeHost;
 const { removeLoopMainDecisionMessage, replaceLoopMainDecisionResponse } = promptRunRuntimeHost;
-const modelSettingsHost = createModelSettingsHost({ getCurrentCli: () => currentCli, setCurrentCli: (cli) => { currentCli = cli; }, getModelStore: () => modelStore, setModelStore: (store) => { modelStore = store; }, getWorkspaceSettings: () => workspaceSettings, setWorkspaceSettings: (settings) => { workspaceSettings = settings; }, getPromptHistoryStore: () => promptHistoryStore, setPromptHistoryStore: (store) => { promptHistoryStore = store; }, getModelSelectionStoreState: () => modelSelectionStoreState, getActiveWorkspaceKey: () => activeWorkspaceKey, getConfigHeartbeatSnapshot: () => configHeartbeatCoordinator.getSnapshot(), getOpenCodeThinkingState: () => openCodeThinkingState, setOpenCodeThinkingState: (state) => { openCodeThinkingState = state; }, getOpenCodeSmallThinkingState: () => openCodeSmallThinkingState, setOpenCodeSmallThinkingState: (state) => { openCodeSmallThinkingState = state; }, getOpenCodeModelsState: () => openCodeModelsState, setOpenCodeModelsState: (state) => { openCodeModelsState = state; }, getOpenCodeThinkingContextKey: () => openCodeThinkingContextKey, setOpenCodeThinkingContextKey: (value) => { openCodeThinkingContextKey = value; }, getOpenCodeThinkingConfigId: () => openCodeThinkingConfigId, setOpenCodeThinkingConfigId: (value) => { openCodeThinkingConfigId = value; }, getOpenCodeThinkingExactModels: () => openCodeThinkingExactModels, setOpenCodeThinkingExactModels: (value) => { openCodeThinkingExactModels = value; }, getOpenCodeThinkingRequestId: () => openCodeThinkingRequestId, setOpenCodeThinkingRequestId: (value) => { openCodeThinkingRequestId = value; }, getWorkspacePreferredConfigIdForCli: (cli) => getWorkspacePreferredConfigIdForCli(cli), resolveModelConfigIdForCli: (cli, configState) => resolveModelConfigIdForCli(cli, configState), postPanelState: () => postPanelState(), resolveWorkspaceCwd: () => resolveWorkspaceCwd(), getExtensionUri: () => extensionUri, updateStatusBar: () => updateStatusBar(), getActiveConversationTab: () => getActiveConversationTab(), getActiveConversationTabId: () => getActiveConversationTabId(), getConversationTabById: (tabId) => getConversationTabById(tabId), isTabRunActive: (tabId) => isTabRunActive(tabId), preloadUserMessageForPrompt: (input, target) => preloadUserMessageForPrompt(input, target), resolvePromptRunTarget: (tabId) => resolvePromptRunTarget(tabId), runPrompt: (input, options) => runPrompt(input, options), sanitizeConversationTabRecord: (value) => sanitizeConversationTabRecord(value), logError: (event, payload) => logError(event, payload) });
+const modelSettingsHost = createModelSettingsHost({ readVibeDelegationTargetRestriction, getCurrentCli: () => currentCli, setCurrentCli: (cli) => { currentCli = cli; }, getModelStore: () => modelStore, setModelStore: (store) => { modelStore = store; }, getWorkspaceSettings: () => workspaceSettings, setWorkspaceSettings: (settings) => { workspaceSettings = settings; }, getPromptHistoryStore: () => promptHistoryStore, setPromptHistoryStore: (store) => { promptHistoryStore = store; }, getModelSelectionStoreState: () => modelSelectionStoreState, getActiveWorkspaceKey: () => activeWorkspaceKey, getConfigHeartbeatSnapshot: () => configHeartbeatCoordinator.getSnapshot(), getOpenCodeThinkingState: () => openCodeThinkingState, setOpenCodeThinkingState: (state) => { openCodeThinkingState = state; }, getOpenCodeSmallThinkingState: () => openCodeSmallThinkingState, setOpenCodeSmallThinkingState: (state) => { openCodeSmallThinkingState = state; }, getOpenCodeModelsState: () => openCodeModelsState, setOpenCodeModelsState: (state) => { openCodeModelsState = state; }, getOpenCodeThinkingContextKey: () => openCodeThinkingContextKey, setOpenCodeThinkingContextKey: (value) => { openCodeThinkingContextKey = value; }, getOpenCodeThinkingConfigId: () => openCodeThinkingConfigId, setOpenCodeThinkingConfigId: (value) => { openCodeThinkingConfigId = value; }, getOpenCodeThinkingExactModels: () => openCodeThinkingExactModels, setOpenCodeThinkingExactModels: (value) => { openCodeThinkingExactModels = value; }, getOpenCodeThinkingRequestId: () => openCodeThinkingRequestId, setOpenCodeThinkingRequestId: (value) => { openCodeThinkingRequestId = value; }, getWorkspacePreferredConfigIdForCli: (cli) => getWorkspacePreferredConfigIdForCli(cli), resolveModelConfigIdForCli: (cli, configState) => resolveModelConfigIdForCli(cli, configState), postPanelState: () => postPanelState(), resolveWorkspaceCwd: () => resolveWorkspaceCwd(), getExtensionUri: () => extensionUri, updateStatusBar: () => updateStatusBar(), getActiveConversationTab: () => getActiveConversationTab(), getActiveConversationTabId: () => getActiveConversationTabId(), getConversationTabById: (tabId) => getConversationTabById(tabId), isTabRunActive: (tabId) => isTabRunActive(tabId), preloadUserMessageForPrompt: (input, target) => preloadUserMessageForPrompt(input, target), resolvePromptRunTarget: (tabId) => resolvePromptRunTarget(tabId), runPrompt: (input, options) => runPrompt(input, options), sanitizeConversationTabRecord: (value) => sanitizeConversationTabRecord(value), logError: (event, payload) => logError(event, payload) });
 const { getOpenCodeThinkingStateForRole, setOpenCodeThinkingStateForRole, persistOpenCodeVariant, updateOpenCodeVariantForCurrentSelection, updateOpenCodeVariantForConfig, resolveOpenCodeRoleModelsForConfig, getOpenCodeVariantForRun, resolvePromptRunTargetSessionId, resolveLoopTaskSessionId, isLoopTaskBlockedByMainAiFailureLimit, normalizeThinkingModeForCli, getWorkspaceThinkingMode, getCliModelThinkingKey, getStoredCliModelThinkingMode, setCliModelThinkingMode, getEffectiveThinkingMode, getWorkspaceInteractiveMode, setWorkspaceInteractiveModeForCli, getGlobalHumanInteractionEnabled, shouldRequireExplicitFinalAnswerForRun, buildLongTermMemoryRuntimeSettings, getLongTermMemoryDisabledReason, getEffectiveLongTermMemoryEnabled, getActiveWorkspaceMemoryPaths, ensureActiveWorkspaceHarnessScaffold, confirmAndInitializeWorkspaceHarness, createCodeGraphTerminal, installCodeGraphForWorkspace, isCodeGraphInstalling, buildArchitectureInitializationModelPrompt, maybePromptInitializeArchitectureWithAi, getGlobalAutoCompactContextAfterRun, getGlobalLoopPlusDecisionSubtaskMax, getModelStoreOptions, getWorkspaceSettingsStoreOptions, getPromptHistoryStoreOptions, errorToMessage, ensureCliModelStore, readModelStore, writeModelStore, loadModelStore, getActiveConfigIdForCli, getSelectedCliModel, getSelectedLoopCliModel, getSelectedLoopThinkingMode, getSelectedLoopSubtaskCli, getSelectedLoopFrontendCli, selectLoopSubtaskCli, selectLoopFrontendCli, selectLoopFullstackCli, getSelectedLoopFullstackCli, selectLoopSubtaskMode, getSelectedLoopSubtaskMode, setLoopRoleExplicitModel, setLoopRoleThinking, seedLoopFullstackRole, getLoopRoleExplicitModel, getLoopSubtaskOpenCodeModels, getManagedModelOptionsForCli, getModelOptionsForCli, selectCliModel: selectCliModelFromStore, selectCliLoopModel: selectCliLoopModelFromStore, setSelectedLoopThinkingMode, updateOpenCodeRoleModelForConfig: updateOpenCodeRoleModelForConfigFromStore, addCliModel, renameCliModel, deleteCliModel, moveCliModel, getEffectiveCliArgs, buildModelState, loadWorkspaceSettings, saveWorkspaceSettings, loadPromptHistoryStore, ensurePromptHistoryStore, buildPromptHistoryState, recordPromptHistory, setPromptHistoryFavorite, clearPromptHistory, setPromptHistoryGlobal, getPromptHistoryFilePath, readPromptHistoryFile, writePromptHistoryFile, deletePromptHistoryFile, cleanupPromptHistoryRetentionAcrossWorkspaces, collectWorkspaceKeysForPromptHistoryCleanup } = modelSettingsHost;
 const getEffectiveLoopPlusDecisionSubtaskMax = modelSettingsHost.getEffectiveLoopPlusDecisionSubtaskMax;
 
@@ -1824,10 +1885,287 @@ const sessionTabsHost = createExtensionSessionTabsHost({
   resolveConversationTabLoopContext: (tab) => resolveConversationTabLoopContext(tab),
   logEssential: (event, payload) => { void logEssential(event, payload).catch(() => undefined); },
 
-  postConversationTabClosed: (tabId, activeTabId) => sendPanelMessage({ type: "conversationTabClosed", tabId, activeTabId }),
+  postConversationTabClosed: (tabId, activeTabId) => {
+    vibeDelegationHost.close(tabId);
+    sendPanelMessage({ type: "conversationTabClosed", tabId, activeTabId });
+  },
   getNewTaskInteractiveMode: () => readToolSettings().newTaskInteractiveMode,
   getSessionTabsController: () => sessionTabsController, getSessionLifecycleController: () => sessionLifecycleController, getSessionStore: () => sessionStore, setSessionStore: (store) => { sessionStore = store; }, getCurrentCli: () => currentCli, setCurrentCli: (cli) => { currentCli = cli; }, getActiveWorkspaceKey: () => activeWorkspaceKey, getWorkspaceSettings: () => workspaceSettings, saveWorkspaceSettings: (settings) => saveWorkspaceSettings(settings), getLoopGroupChatTasks: () => loopGroupChatChatPanelCoordinator.listGroupChatTasks(), getPrimaryRunTabId: () => getPrimaryRunTabId(), getActiveTaskRun: () => primaryPromptRunController.activeTaskRun, getLiveMessagesForTab: (tabId) => getLiveMessagesForTab(tabId), getPendingSessionDraft: (tabId, cli) => getPendingSessionDraft(tabId, cli), getActiveTabIdForRun: () => primaryPromptRunController.activeTabIdForRun, getActiveSessionId: () => primaryPromptRunController.activeSessionId, persistSessionStore: persistSessionStoreToStorage, getSessionStoreKey: (workspaceKey) => getSessionStoreKey(workspaceKey), loadSessionMessages: (cli, sessionId) => loadSessionMessages(cli, sessionId), saveSessionMessages: (cli, sessionId, messages) => saveSessionMessages(cli, sessionId, messages), buildSessionLabelFromPrompt: (prompt) => buildSessionLabelFromPrompt(prompt), shouldUseFallbackSessionLabel: (label) => shouldUseFallbackSessionLabel(label), isTabRunActive: (tabId) => isTabRunActive(tabId), isLoopMainTabCloseLocked: (tabId) => isLoopMainTabCloseLocked(tabId), postPanelState: () => postPanelState(), updateStatusBar: () => updateStatusBar(), maybePromptInstallOnCliGroupSwitch: (cli) => maybePromptInstallOnCliGroupSwitch(cli), sendSessionMessagesToPanel: (cli, sessionId, tabId) => sendSessionMessagesToPanel(cli, sessionId, tabId), restoreConversationTabConfiguration: (tabId) => restoreConversationTabConfiguration(tabId), getInteractiveSessionBindingsForTab: (tab) => getInteractiveSessionBindingsForTab(tab), disposeInteractiveRunnerIfUnused: (binding) => disposeInteractiveRunnerIfUnused(binding as InteractiveSessionBinding), setWorkspaceInteractiveModeForCli: (cli, mode) => setWorkspaceInteractiveModeForCli(cli, mode), resolveAutoInteractiveModeForConversationTab, extractSessionId: (cli, buffer) => extractSessionId(cli, buffer) ?? null, isLocalSessionId: (sessionId) => isLocalSessionId(sessionId), migrateLocalSessionToTargetSession: (cli, from, to, options) => migrateLocalSessionToTargetSession(cli, from, to, options), adoptSessionId: (cli, sessionId, tabId) => adoptSessionId(cli, sessionId, tabId), getActiveTaskRunMutable: () => primaryPromptRunController.activeTaskRun, logInfo: (event, payload) => { void logInfo(event, payload); }, activeData: { WORKSPACE_KEY_FALLBACK, LEGACY_SESSION_FILE, SESSION_DIR, SESSION_BUFFER_LIMIT } });
 const { loadSessionStore, cleanupSessionRetentionAcrossWorkspaces, buildSessionState, resolveSessionFirstPrompt, ensureLatestSessionForCli, getLatestSessionId, getCurrentSessionId, buildOpenConversationTabSessionMap, buildConversationTabsState, initializeConversationTabsFromWorkspaceSettings, sanitizeConversationTabRecord, ensureConversationTabs, persistConversationTabsToWorkspaceSettings, getConversationTabById, getActiveConversationTabId, getActiveConversationTab, getActiveConversationSessionId, findConversationTabIdBySession, updateActiveConversationTabSession, setActiveConversationTab, switchVisibleConversationTabForLoop, createLoopSubtaskRunTarget, addConversationTab, closeConversationTabAndRefreshPanel, detachConversationTabsFromSession, syncCurrentSessionWithActiveTab, setCurrentSession, startNewSession, markConversationTabExecutionLocked, resetConversationTabSession, captureSessionFromBuffer, adoptDetectedSessionId, adoptFreshOpenCodeLoopRecoverySession, touchSession, updateSessionBuffer, createConversationTabId, getPendingSessionDraft, updatePendingSessionDraft, clearPendingSessionDraft, ensureLocalSession, preparePendingLabel, assignPendingLabel, persistActiveMessages } = sessionTabsHost;
+
+let vibePanelGeneration = 0;
+const vibeSubmissionIds = new Set<string>();
+
+function resetVibePanel(): void {
+  vibePanelGeneration++;
+  vibeSubmissionIds.clear();
+  vibeDelegationHost.revokeAll();
+}
+
+function resolveVibeWorkspaceRoot(workspaceKey: string): string | undefined {
+  const cwd = resolveWorkspaceCwd();
+  if (!cwd || workspaceKey !== activeWorkspaceKey || buildWorkspaceKey(cwd) !== workspaceKey
+    || !vscode.workspace.workspaceFolders?.some(folder => folder.uri.scheme === "file" && folder.uri.fsPath === cwd)) return;
+  try {
+    return fs.realpathSync.native(cwd);
+  } catch {
+    return undefined;
+  }
+}
+
+function getVibeParentBoundary(turn: VibeTurn): VibeWriteBoundary | undefined {
+  return vibeDelegationHost.getParentBoundary(turn);
+}
+
+async function resolveZcodeVibeDelegationLaunch(
+  input: Parameters<NonNullable<InteractiveLaunchDeps["resolveZcodeDelegationLaunch"]>>[0],
+): Promise<import("./extensionHost/zcodeDelegationTrustLaunch").ZcodeDelegationLaunchInput> {
+  if (input.permission !== "read" || input.boundary.kind !== "read-only"
+    || input.workspaceKey !== activeWorkspaceKey || !input.profileRevision || !input.isCurrent?.()
+    || input.signal?.aborted || !input.recheckGrant) {
+    throw Object.assign(new Error("ZCode 委派未能绑定本轮只读授权和激活档案。"), { code: "PERMISSION_UNAVAILABLE" });
+  }
+  const cwd = resolveVibeWorkspaceRoot(input.workspaceKey);
+  const command = resolveCliCommand(getZcodeCommand())?.command;
+  if (!cwd || !command || !process.env.PATH) {
+    throw Object.assign(new Error("ZCode 委派的工作区或启动命令无法核验。"), { code: "PERMISSION_UNAVAILABLE" });
+  }
+  const selection = await configService.readSharedConfigSelection("zcode").catch(() => undefined);
+  if (!selection?.ready || selection.configId !== input.configId || selection.revision !== input.profileRevision
+    || !input.isCurrent?.() || input.signal?.aborted) {
+    throw Object.assign(new Error("ZCode 激活档案已变化，委派未发送。"), { code: "STALE_OPTIONS" });
+  }
+  const isCurrent = () => Boolean(input.isCurrent?.() && !input.signal?.aborted
+    && resolveVibeWorkspaceRoot(input.workspaceKey) === cwd
+    && resolveCliCommand(getZcodeCommand())?.command === command);
+  return {
+    boundary: input.boundary,
+    workspaceKey: input.workspaceKey,
+    cwd,
+    configId: input.configId,
+    profileRevision: input.profileRevision,
+    scratchRoot: os.tmpdir(),
+    command,
+    executableSearchPath: process.env.PATH,
+    signal: input.signal!,
+    isCurrent,
+    readSelection: () => configService.readSharedConfigSelection("zcode"),
+    readProfile: configId => configService.getConfigById("zcode", configId),
+    recheckGrant: async () => { await input.recheckGrant?.(); },
+  };
+}
+
+function resolveVibeWriteScope(turn: VibeTurn, roots: string[]): string[] | undefined {
+  return resolveVibeDelegationWriteScope({
+    isTrusted: () => vscode.workspace.isTrusted,
+    resolveWorkspaceRoot: resolveVibeWorkspaceRoot,
+    getParentBoundary: getVibeParentBoundary,
+  }, turn, roots);
+}
+
+function getVibeTargetBoundary(target: VibePermissionTarget & Partial<Pick<VibeTargetPermissionContext, "ceiling">>): VibeChildBoundary | undefined {
+  if (!supportsInteractiveLaunch(target.cli)) return undefined;
+  if (target.cli === "grok") {
+    if (target.permission !== "read" || !resolveVibeWorkspaceRoot(target.workspaceKey)
+      || !resolveCliCommand(getGrokCommand())?.command) return undefined;
+    return { kind: "read-only" };
+  }
+  if (target.cli === "dsh") return resolveDshVibeDelegationBoundary(target, getDshCommand());
+  if (target.cli === "pi") {
+    if (target.permission !== "read" || !resolveVibeWorkspaceRoot(target.workspaceKey)
+      || !resolvePiVibeDelegationEntrypoint(resolveCliCommand(getCliCommand("pi"))?.command)) return undefined;
+    return { kind: "read-only" };
+  }
+  if (target.cli === "zcode") {
+    if (target.permission !== "read" || !resolveVibeWorkspaceRoot(target.workspaceKey)
+      || !resolveCliCommand(getZcodeCommand())?.command) return undefined;
+    return { kind: "read-only" };
+  }
+  if (target.permission === "read" && (target.cli === "codex" || target.cli === "claude")) return { kind: "read-only" };
+  if (target.cli === "claude" && target.permission === "write") {
+    const workspaceRoot = resolveVibeWorkspaceRoot(target.workspaceKey);
+    const roots = target.ceiling?.kind === "workspace-write" ? target.ceiling.writableRoots : undefined;
+    if (!vscode.workspace.isTrusted || !workspaceRoot || !target.taskWriteRoots?.length || !roots?.length
+      || roots.some(root => root === workspaceRoot || !isPathWithinWorkspace(root, workspaceRoot))) return undefined;
+    return { kind: "workspace-write", writableRoots: [...roots] };
+  }
+  return undefined;
+}
+
+function readVibeDelegationTargetRestriction(target: VibeDelegationTargetIdentity): VibeDelegationTargetRestriction | undefined {
+  const { cli, configuredCommand, resolvedCommand, workspaceKey } = target;
+  if (configuredCommand !== getCliCommand(cli) || !resolveVibeWorkspaceRoot(workspaceKey)) return undefined;
+  const launchCommand = cli === "dsh" ? getDshCommand() : cli === "grok" ? getGrokCommand() : configuredCommand;
+  if (resolveCliCommand(launchCommand)?.command !== resolvedCommand) return undefined;
+
+  let reason: string;
+  if (cli === "opencode") {
+    reason = "OpenCode 当前没有从普通 Vibe runPrompt 准入到受限会话的已装配路径。";
+  } else if (cli === "claude" && !resolveClaudeInteractiveEntrypoint(resolvedCommand)) {
+    reason = "当前 Claude 命令没有可用的委派启动入口。";
+  } else if (getVibeTargetBoundary({ ...target, permission: "read" })
+    || getVibeTargetBoundary({ ...target, permission: "write" })) {
+    return undefined;
+  } else if (cli === "dsh") {
+    reason = DSH_VIBE_DELEGATION_PERMISSION_REASON;
+  } else if (cli === "pi") {
+    reason = PI_VIBE_DELEGATION_UNAVAILABLE_REASON;
+  } else if (isVibeDelegationNativeCli(cli)) {
+    reason = getVibeDelegationNativePermissionReason(cli);
+  } else {
+    reason = "当前宿主没有为目标 CLI 接入可强制执行工作区读写限制的委派路径。";
+  }
+  return { target, scope: "all-grants", reason };
+}
+
+const vibeChildExecutor = createVibeDelegationChildExecutor({
+  createTabId: createConversationTabId,
+  getWorkspaceKey: () => activeWorkspaceKey,
+  getWorkspaceBoundary: key => {
+    const root = resolveVibeWorkspaceRoot(key);
+    if (!root) return undefined;
+    return vscode.workspace.isTrusted ? { kind: "workspace-write", writableRoots: [root] } : { kind: "read-only" };
+  },
+  getParentBoundary: getVibeParentBoundary,
+  getTargetBoundary: getVibeTargetBoundary,
+  openTab: ({ tabId, cli, workspaceKey }) => {
+    if (workspaceKey !== activeWorkspaceKey) throw new Error("委派标签或工作区已变化。");
+    const existing = getConversationTabById(tabId);
+    if (existing) {
+      if (existing.cli === cli && existing.vibeDelegationChild === true) return existing;
+      throw new Error("委派标签或工作区已变化。");
+    }
+    const tab: ConversationTabRecord = {
+      id: tabId, cli, sessionId: null, sessionIdByCli: {}, createdAt: Date.now(), vibeDelegationChild: true,
+    };
+    ensureConversationTabs().tabs.push(tab);
+    persistConversationTabsToWorkspaceSettings();
+    void postPanelState();
+    return tab;
+  },
+  getTab: getConversationTabById,
+  resetTabSession: (tab, expectedSessionId) => {
+    if (getConversationTabById(tab.id) !== tab || isTabRunActive(tab.id)
+      || getConversationTabSessionIdForCli(tab, tab.cli) !== expectedSessionId || tab.sessionId !== expectedSessionId) {
+      throw new Error("子会话标签或会话绑定已变化，无法继续原子任务。");
+    }
+    if (expectedSessionId && ensureConversationTabs().tabs.some(other => other !== tab
+      && getConversationTabSessionIdForCli(other, tab.cli) === expectedSessionId)) {
+      throw new Error("原生会话已被其它标签接管，无法继续原子任务。");
+    }
+    if (expectedSessionId) {
+      interactiveRunnerManager?.disposeIfMatches(tab.cli, expectedSessionId);
+      detachConversationTabsFromSession(tab.cli, expectedSessionId);
+    }
+    clearPendingSessionDraft(tab.id, tab.cli);
+    delete tab.taskSummary;
+    delete tab.taskSummaryAttempted;
+    persistConversationTabsToWorkspaceSettings();
+    void postPanelState();
+  },
+  runPrompt,
+  stopTab: tab => { if (getConversationTabById(tab.id) === tab) stopLoopPlusInvocationRunner(tab.id); },
+  releaseTab: async (tab, { keepTab, stopped }) => {
+    const ownsTab = () => getConversationTabById(tab.id) === tab;
+    if (!ownsTab()) return;
+    if (stopped && tab.cli === "codex") await interactiveRunnerManager?.waitForCodexSessionStopped(tab.sessionId, ownsTab);
+    if (!ownsTab()) return;
+    const sessionId = tab.sessionId;
+    if (sessionId && !ensureConversationTabs().tabs.some(other =>
+      other !== tab && getConversationTabSessionIdForCli(other, tab.cli) === sessionId)) {
+      interactiveRunnerManager?.disposeIfMatches(tab.cli, sessionId);
+      if (tab.cli === "pi") await interactiveRunnerManager?.waitForPendingDisposal("pi", sessionId);
+    }
+    if (!keepTab && ownsTab()) await closeConversationTabAndRefreshPanel(tab.id);
+  },
+});
+
+const vibeDelegationHost = createVibeDelegationHost({
+  ...vibeChildExecutor,
+  checkPermission: (cli, turn, grant, run) => {
+    const failure = vibeChildExecutor.checkPermission(cli, turn, grant, run);
+    if (failure?.code !== "PERMISSION_UNAVAILABLE") return failure;
+    if (!resolveVibeWorkspaceRoot(run.workspaceKey)) return failure;
+    if (cli === "dsh") return { ...failure, message: DSH_VIBE_DELEGATION_PERMISSION_REASON };
+    if (cli === "pi") return { ...failure, message: grant.permission === "write"
+      ? "Pi 委派仅支持经核验的只读工作区工具，无法授予写入权限。"
+      : PI_VIBE_DELEGATION_UNAVAILABLE_REASON };
+    if (isVibeDelegationNativeCli(cli)) return { ...failure, message: getVibeDelegationNativePermissionReason(cli) };
+    return failure;
+  },
+  getWorkspaceKey: () => activeWorkspaceKey,
+  resolveWriteScope: resolveVibeWriteScope,
+  readRecoverySnapshots: (cli, sessionId, workspaceKey) => {
+    if (workspaceKey !== activeWorkspaceKey || isLocalSessionId(sessionId)
+      || !sessionStore[cli]?.sessions.some(record => record.id === sessionId)) return [];
+    return loadSessionMessages(cli, sessionId)
+      .filter(message => message.role === "user" && message.vibeDelegationRecovery?.version === 1)
+      .map(message => message.vibeDelegationRecovery!)
+      .filter(snapshot => snapshot.workspaceKey === workspaceKey && snapshot.parentCli === cli
+        && snapshot.parentSessionId === sessionId && snapshot.userMessageId.length > 0);
+  },
+  persistRecoverySnapshot: snapshot => {
+    if (snapshot.workspaceKey !== activeWorkspaceKey || isLocalSessionId(snapshot.parentSessionId)
+      || !sessionStore[snapshot.parentCli]?.sessions.some(record => record.id === snapshot.parentSessionId)) return;
+    const messages = loadSessionMessages(snapshot.parentCli, snapshot.parentSessionId);
+    const index = messages.findIndex(message => message.id === snapshot.userMessageId && message.role === "user");
+    if (index < 0) return;
+    messages[index] = { ...messages[index], vibeDelegationRecovery: snapshot };
+    saveSessionMessages(snapshot.parentCli, snapshot.parentSessionId, messages);
+  },
+  verifyRecoveredTaskSession: (snapshot, task) => {
+    if (snapshot.workspaceKey !== activeWorkspaceKey || !task.sessionId || isLocalSessionId(task.sessionId)
+      || !sessionStore[task.cli]?.sessions.some(record => record.id === task.sessionId)) return false;
+    const tabs = ensureConversationTabs().tabs;
+    const childTab = task.childTabId ? tabs.find(tab => tab.id === task.childTabId) : undefined;
+    if (childTab && (childTab.cli !== task.cli || getConversationTabSessionIdForCli(childTab, task.cli) !== task.sessionId)) return false;
+    if (tabs.some(tab => tab.id !== task.childTabId && tab.cli === task.cli
+      && getConversationTabSessionIdForCli(tab, task.cli) === task.sessionId)) return false;
+    return loadSessionMessages(task.cli, task.sessionId).some(message => message.role === "user" && message.content === task.prompt);
+  },
+  getTarget: tabId => {
+    const tab = getConversationTabById(tabId);
+    if (!tab || tab.loopReview || resolveConversationTabLoopContext(tab).taskRole === "subtask") return;
+    const sessionId = getConversationTabSessionIdForCli(tab, tab.cli);
+    return {
+      cli: tab.cli, sessionId, identity: tab, configId: getActiveConfigIdForCli(tab.cli),
+      localSession: Boolean(sessionId && isLocalSessionId(sessionId)),
+    };
+  },
+  readConfigRevision: async (cli, configId) => {
+    try {
+      const selection = await configService.readSharedConfigSelection(cli);
+      return selection?.ready && selection.configId === configId ? selection.revision : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+  listClis: async () => (await modelSettingsHost.createVibeDelegationCapabilityService()).listClis(),
+  getOptions: async input => (await modelSettingsHost.createVibeDelegationCapabilityService()).getOptions(input),
+  validate: async request => {
+    const result = await (await modelSettingsHost.createVibeDelegationCapabilityService()).validateRun(request);
+    if (!result.ok) return { ok: false, error: { code: result.code, message: result.reason, options: result.options } };
+    if (result.thinkingMode !== null && !isThinkingMode(result.thinkingMode)) {
+      return { ok: false, error: { code: "INVALID_OPTION", message: "目标的有效思考力度不在 Vibe 支持的选项中。", options: result.options } };
+    }
+    return { ok: true, value: toVibeResolvedRun(result, result.thinkingMode) };
+  },
+  runPrompt,
+  openTab: async tabId => {
+    const target = setActiveConversationTab(tabId);
+    if (!target) return;
+    currentCli = target.cli;
+    updateStatusBar();
+    sendSessionMessagesToPanel(target.cli, target.sessionId, tabId);
+    await postPanelState();
+  },
+  send: sendPanelMessage,
+  trace: (phase, fields) => { void logEssential(`vibe-delegation-parent-${phase}`, fields).catch(() => undefined); },
+  stopParentRun: tabId => { stopLoopPlusInvocationRunner(tabId); },
+  finishHeldRun: (tabId, status) => {
+    if (!isTabRunActive(tabId)) sendRunStatusForTab(tabId, status);
+  },
+});
 
 loopOrchestrationHost = createLoopOrchestrationHost({
   loadedExtensionInstallPath: () => extensionContext.extensionPath,
@@ -2094,10 +2432,29 @@ const { runPromptInteractive } = createPromptInteractiveRuntimeHost({
   getWorkspaceInteractiveMode,
   getInteractiveRunnerManager: () => interactiveRunnerManager,
   resolveGrokModelForRun: (model) => modelSettingsHost.resolveGrokModelForRun(model),
-  resolveDshModelWireForRun: (model) => modelSettingsHost.resolveDshModelWireForRun(model),
+  resolveGrokDelegationLaunch: async ({ model, boundary, workspaceKey, cwd }) => {
+    const root = resolveVibeWorkspaceRoot(workspaceKey);
+    const sandbox = root ? await resolveGrokVibeSandboxProfile(boundary, root, cwd) : undefined;
+    const isolatedCommand = resolveCliCommand(getGrokCommand())?.command;
+    if (!isolatedCommand || sandbox?.profile !== "read-only") {
+      throw Object.assign(new Error("Grok 委派仅支持隔离的只读模型会话。"), { code: "PERMISSION_UNAVAILABLE" });
+    }
+    return {
+      isolatedCommand,
+      model: await modelSettingsHost.resolveGrokModelForRun(model),
+      sandboxProfile: sandbox.profile,
+    };
+  },
+  resolveDshModelWireForRun: (model, configId) => modelSettingsHost.resolveDshModelWireForRun(model, configId),
   resolveKimiModelWireForRun: (model) => modelSettingsHost.resolveKimiModelWireForRun(model),
   resolveZcodeModelWireForRun: (model) => modelSettingsHost.resolveZcodeModelWireForRun(model),
+  resolveZcodeDelegationLaunch: resolveZcodeVibeDelegationLaunch,
   getPiProfileForRun: configService.getPiProfileForRun,
+  resolvePiDelegationLaunch: ({ workspaceKey, cwd }, command) => {
+    if (resolveVibeWorkspaceRoot(workspaceKey) !== cwd) return undefined;
+    return resolvePiVibeDelegationEntrypoint(resolveCliCommand(command)?.command);
+  },
+  resolvePiConversationId: (sessionId) => getPiMappedConversationId(readSessionMetaStore(), sessionId),
   preparePiSelection: async (tabId, sessionId, configId) => {
     const tab = getConversationTabById(tabId);
     if (!tab) return;
@@ -2154,7 +2511,7 @@ const { runPromptOneShot } = createPromptOneShotRuntimeHost({
   AI_TASK_RAW_OUTPUT_MAX_BYTES,
   adoptFreshOpenCodeLoopRecoverySession,
   appendAssistantChunk,
-  appendCompletionMessage: (status, failureDetail) => appendCompletionMessage(status, { failureDetail }),
+  appendCompletionMessage,
   appendMessageToStore,
   appendSystemMessage,
   appendTraceLines,
@@ -2331,6 +2688,7 @@ function ensureWorkspaceSessionStore(): void {
 }
 
 function applyWorkspaceSessionStore(workspaceKey: string): void {
+  resetVibePanel();
   conversationTaskSummaries.clear();
   activeWorkspaceKey = workspaceKey;
   sessionStore = loadSessionStore();
@@ -3098,6 +3456,7 @@ async function applyCurrentCli(
 
   if (syncActiveTab) {
     if (activeTab && activeTab.cli !== cli) {
+      vibeDelegationHost.stop(activeTab.id);
       switchConversationTabCli(activeTab, cli, {
         allowExecutionLocked: allowLockedTabCliSwitch,
       });
@@ -4724,6 +5083,7 @@ function stopRunForTab(tabId: string | null, source: LoopTaskUserStopSource | nu
   if (!tabId) {
     return;
   }
+  vibeDelegationHost.stop(tabId);
   const review = getConversationTabById(tabId)?.loopReview;
   if (review) {
     review.stop();
@@ -6261,7 +6621,7 @@ function preloadUserMessageForPrompt(input: PromptRunInput, target: PromptRunTar
 }
 
 function rememberConversationTaskSummarySubmission(input: PromptRunInput, target: PromptRunTarget, newSubmission = false) {
-  if (input.taskRole === "subtask") return undefined;
+  if (input.taskRole === "subtask" || input.vibeChild) return undefined;
   const tab = getConversationTabById(target.tabId);
   if (!tab) return undefined;
   const draft = getPendingSessionDraft(target.tabId, target.cli);
@@ -6499,7 +6859,7 @@ async function runPrompt(
   assertPromptTargetAvailable(options.targetTabId ?? getActiveConversationTabId(), input.loopTaskId);
   const task = input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null;
   const mode = options.performanceMode ?? (task?.schedulingMode === "event_driven" ? "loop_plus" : input.loopTaskId ? "loop" : "vibe");
-  const isVibeTurn = mode === "vibe" && !input.loopAsk && !input.loopTaskId;
+  const isVibeTurn = mode === "vibe" && !input.loopAsk && !input.loopTaskId && !input.vibeChild;
   const isLoopSubtaskTurn = mode !== "vibe" && input.taskRole === "subtask"
     && task?.workspaceKey === activeWorkspaceKey;
   const appliesWorkspaceWriteRule = isVibeTurn || isLoopSubtaskTurn;
@@ -6619,23 +6979,32 @@ async function runPromptNow(
 
   const firstMainExecution = options.firstMainExecution;
   const mainRecovery = input.loopPlusMainRuntime?.recovery;
-  const requiresOriginalTarget = Boolean(firstMainExecution || mainRecovery);
+  const vibeContinuation = input.vibeContinuation;
+  const requiresOriginalTarget = Boolean(firstMainExecution || mainRecovery || vibeContinuation);
   const target = firstMainExecution ? { ...firstMainExecution.target } : resolvePromptRunTarget(options.targetTabId ?? getActiveConversationTabId());
   if (!target) {
     return;
+  }
+  if (vibeContinuation && (target.sessionId !== vibeContinuation.sessionId || isLocalSessionId(vibeContinuation.sessionId))) return;
+  const shouldUseInteractive = supportsInteractiveLaunch(target.cli);
+  if (input.vibeChild && target.sessionId) {
+    throw Object.assign(new Error("委派子任务需要新的独立会话。"), { code: "STALE_OPTIONS" });
+  }
+  if (input.vibeChild && !shouldUseInteractive) {
+    throw Object.assign(new Error("目标 CLI 当前无法强制执行本次委派权限。"), { code: "PERMISSION_UNAVAILABLE" });
   }
   assertPromptTargetAvailable(target.tabId, input.loopTaskId);
   const targetTab = getConversationTabById(target.tabId);
   const executionWorkspaceKey = activeWorkspaceKey;
   let preparingSessionId = targetTab ? getConversationTabSessionIdForCli(targetTab, target.cli) : null;
-  const isPreparationAborted = (): boolean => isExtensionDeactivating || options.isAborted?.() === true
+  const isPreparationAborted = (allowSessionAdoption = false): boolean => isExtensionDeactivating || options.isAborted?.() === true
     || (firstMainExecution !== undefined && !firstMainExecution.isTargetCurrent())
     || (mainRecovery !== undefined && (target.tabId !== mainRecovery.target.tabId || target.cli !== mainRecovery.target.cli
       || target.sessionId !== mainRecovery.target.sessionId))
     || activeWorkspaceKey !== executionWorkspaceKey
     || !targetTab || getConversationTabById(target.tabId) !== targetTab
     || targetTab.cli !== target.cli
-    || getConversationTabSessionIdForCli(targetTab, target.cli) !== preparingSessionId;
+    || (!allowSessionAdoption && getConversationTabSessionIdForCli(targetTab, target.cli) !== preparingSessionId);
   if ((!requiresOriginalTarget && !await takeOverSessionForTab(target, isPreparationAborted)) || isPreparationAborted()
     || (mainRecovery && isTabRunActive(target.tabId))) {
     return;
@@ -6663,7 +7032,7 @@ async function runPromptNow(
     return;
   }
   if (isTabRunActive(target.tabId)) {
-    if (requiresOriginalTarget) return;
+    if (requiresOriginalTarget || input.vibeChild) return;
     preemptActivePromptRun(target.tabId);
   }
 
@@ -6689,7 +7058,7 @@ async function runPromptNow(
   scheduleLogRetentionCleanup();
   let promptInput = input;
 
-  if (target.sessionId && !input.taskRole && !input.loopTaskId && !input.loopAsk) {
+  if (target.sessionId && !input.taskRole && !input.loopTaskId && !input.loopAsk && !vibeContinuation && !input.vibeChild) {
     const modelPrompt = buildVibeModeTransitionPrompt(input, loadSessionMessages(target.cli, target.sessionId));
     if (modelPrompt !== input.modelPrompt) {
       promptInput = { ...input, modelPrompt };
@@ -6734,7 +7103,6 @@ async function runPromptNow(
         return workspaceCwd ? createWorkspaceLoopSubtaskExecutionRoot(workspaceCwd) : null;
       })()
     : null;
-  const shouldUseInteractive = supportsInteractiveLaunch(target.cli);
   const notifyAtRegistration = shouldUseInteractive && (Boolean(options.isClassicMainParentInactive)
     || (input.taskRole === "subtask" && Boolean(input.loopAttemptId)));
   try {
@@ -6748,7 +7116,8 @@ async function runPromptNow(
       registerQuestionRun: options.registerQuestionRun,
       requireOriginalSession: requiresOriginalTarget,
       isAborted: () => firstMainExecution?.admitted
-        ? isExtensionDeactivating || options.isAborted?.() === true : isPreparationAborted(),
+        ? isExtensionDeactivating || options.isAborted?.() === true : isPreparationAborted(Boolean(input.vibeChild)),
+      signal: options.signal,
       cwd: useClassicLoopProjectInstructions ? resolveWorkspaceCwd() : input.executionCwd ?? subtaskExecutionRoot?.cwd,
       isolateProjectInstructions: useClassicLoopProjectInstructions
         ? false
@@ -6757,7 +7126,7 @@ async function runPromptNow(
     const workspaceKey = activeWorkspaceKey;
     const startupCommand = getCliCommand(target.cli);
     await promptAutoRepairController.run(promptInput, target, {
-      disableRepair: requiresOriginalTarget,
+      disableRepair: requiresOriginalTarget || Boolean(input.vibeChild),
       execute: async (attemptInput, attemptTarget) => {
         let appliedExecutionConfigId: string | null = null;
         let currentAttemptInput = attemptInput;
@@ -6787,6 +7156,12 @@ async function runPromptNow(
           const executionConfigId = firstMainExecution?.configId
             ?? (configState ? configState.activeConfigId : getActiveConfigIdForCli(attemptTarget.cli));
           if (configState?.configurationError) throw new Error("当前 CLI 配置读取失败，任务未启动。");
+          const vibeConfig = attemptInput.vibeParentConfig ?? vibeContinuation;
+          if (vibeConfig && (executionConfigId !== vibeConfig.configId
+            || (vibeConfig.verifyConfig && !await vibeConfig.verifyConfig()))) return;
+          if (attemptInput.vibeChild && executionConfigId !== attemptInput.vibeChild.configId) {
+            throw Object.assign(new Error("目标 CLI 激活配置已变化，委派未启动。"), { code: "STALE_OPTIONS" });
+          }
           if (configState && executionConfigId !== getActiveConfigIdForCli(attemptTarget.cli)) {
             await postPanelState();
           }
@@ -6825,7 +7200,7 @@ async function runPromptNow(
         let finishFirstMainQueue: (() => void) | undefined;
         let finishRunner: ReturnType<PerformanceTrace["start"]> | undefined;
         try {
-          if (executionOptions.isAborted()) {
+          if (executionOptions.isAborted() || (input.vibeChild && isPreparationAborted())) {
             return;
           }
           if (summarySubmission) {
@@ -6835,7 +7210,7 @@ async function runPromptNow(
               submission: summarySubmission,
               capture: () => {
                 const model = currentAttemptInput.model ?? summarySubmission.model;
-                return captureConversationTaskSummaryExecution({
+                const execution = captureConversationTaskSummaryExecution({
                   cli: attemptTarget.cli, requirement: summarySubmission.requirement, model,
                   thinkingMode: currentAttemptInput.thinkingModeOverride ?? summarySubmission.thinkingMode,
                   command: summarySubmission.command,
@@ -6843,10 +7218,12 @@ async function runPromptNow(
                   openCodeVariant: currentAttemptInput.thinkingModeOverride ?? summarySubmission.openCodeVariant,
                   claudeEntrypoint: attemptTarget.cli === "claude" ? resolveClaudeInteractiveEntrypoint(summarySubmission.command) : undefined,
                 });
+                currentAttemptInput.vibeParentTrace?.("summary-start");
+                return execution;
               },
             });
           }
-          if (!firstMainExecution && !shouldUseInteractive && !await takeOverSessionForTab(attemptTarget, executionOptions.isAborted)) {
+          if (!requiresOriginalTarget && !shouldUseInteractive && !await takeOverSessionForTab(attemptTarget, executionOptions.isAborted)) {
             return;
           }
           if (options.prepareModelPrompt) {
@@ -7729,11 +8106,16 @@ function startTaskRun(
   };
 }
 
-function appendCompletionMessage(status: TaskRunStatus, options: { notifyCompletion?: boolean; failureDetail?: string } = {}): void {
+function appendCompletionMessage(
+  status: TaskRunStatus,
+  options: { notifyCompletion?: boolean; failureDetail?: string; holdVibeTurn?: boolean } = {},
+): void {
   if (primaryPromptRunController.activeCompletionSent) {
     return;
   }
-  const taskRecord = finalizeTaskRun(primaryPromptRunController.activeRunId, status, options);
+  const taskRecord = finalizeTaskRun(
+    primaryPromptRunController.activeRunId, status, options.holdVibeTurn ? { ...options, notifyCompletion: false } : options,
+  );
   const message = {
     id: createMessageId(),
     role: "system" as const,
@@ -7743,7 +8125,7 @@ function appendCompletionMessage(status: TaskRunStatus, options: { notifyComplet
       ? { vibeTaskCompleted: true as const } : {}),
   };
   primaryPromptRunController.activeCompletionSent = true;
-  if (!primaryPromptRunController.activeMessageTarget) {
+  if (options.holdVibeTurn || !primaryPromptRunController.activeMessageTarget) {
     return;
   }
   appendMessageToStore(primaryPromptRunController.activeMessageTarget, message);
@@ -8017,7 +8399,7 @@ function upsertInteractiveMapping(
   cli: CliName,
   sessionId: string,
   mappedId: string,
-  options: { freezePrevious?: string; codexSelection?: CodexRunSelection | null } = {}
+  options: { freezePrevious?: string; codexSelection?: CodexRunSelection | null; piConversationId?: string } = {}
 ): void {
   sessionLifecycleController.upsertInteractiveMapping(cli, sessionId, mappedId, options);
 }

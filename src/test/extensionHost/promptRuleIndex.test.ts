@@ -29,6 +29,20 @@ function rules(prompt: string): string {
 
 test.afterEach(() => { configurePromptRuleIndex(root, "full"); });
 
+test("单次发送的委派直接附规则正文，普通 Grok 仍使用索引和任务工具", () => {
+  assert.ok(configurePromptRuleIndex(root, "indexed"));
+  const parent = buildThinkingPrompt("grok", "high", "普通问题");
+  assert.match(parent, /RULES_UNREADABLE:[a-f0-9]{16}/);
+  assert.match(parent, /todo_write/);
+  for (const cli of ["grok", "pi"] as const) {
+    const prompt = buildThinkingPrompt(cli, "high", "核对天气样本", { vibeChild: true });
+    assert.match(prompt, /核对天气样本/);
+    assert.match(prompt, /修改界面时核对信息层级/);
+    assert.doesNotMatch(prompt, /RULES_UNREADABLE|规则根目录|todo_write/);
+  }
+  assert.equal(buildThinkingPrompt("grok", "high", "普通问题"), parent);
+});
+
 test("初轮和纯报告保留冻结契约并满足字符预算", () => {
   const report = context({ kind: "continue", reportOnly: true, reportEventIds: ["r2", "r1"], reportQueue: [review] });
   for (const [input, budget] of [[context(), 4000], [report, 1000]] as const) {

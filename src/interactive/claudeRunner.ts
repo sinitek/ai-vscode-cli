@@ -21,6 +21,91 @@ import {
 
 const CLAUDE_SUCCESSFUL_RESULT_SUBTYPES = new Set(["", "success"]);
 
+function isClaudeVibeMissingPathError(error: unknown): boolean {
+  const code = error && typeof error === "object" ? (error as NodeJS.ErrnoException).code : undefined;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+async function resolveClaudeVibePath(candidate: string, base: string, forWrite = false): Promise<string | null> {
+  let current = path.isAbsolute(candidate) ? path.resolve(candidate) : path.resolve(base, candidate);
+  const missingParts: string[] = [];
+  while (true) {
+    try {
+      const resolved = await fs.realpath(current);
+      return path.resolve(resolved, ...missingParts);
+    } catch (error) {
+      if (!isClaudeVibeMissingPathError(error)) return null;
+      if (forWrite) {
+        // An unresolved directory entry could be a dangling link, not a new file.
+        const missing = await fs.lstat(current).then(() => false, isClaudeVibeMissingPathError);
+        if (!missing) return null;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return path.resolve(current, ...missingParts);
+      }
+      missingParts.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+function isClaudeVibeWithinRoot(root: string, candidate: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+async function isClaudeVibePathWithinRoots(candidate: string, roots: readonly string[]): Promise<boolean> {
+  if (roots.length === 0) return false;
+  for (const root of roots) {
+    if (!path.isAbsolute(root)) continue;
+    const base = await fs.realpath(root).catch((error) => isClaudeVibeMissingPathError(error) ? path.resolve(root) : null);
+    if (!base) continue;
+    const resolved = await resolveClaudeVibePath(candidate, root);
+    if (!resolved) continue;
+    if (isClaudeVibeWithinRoot(base, resolved)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function isClaudeVibeCanonicalDirectory(root: string): Promise<boolean> {
+  if (!path.isAbsolute(root)) return false;
+  try {
+    const resolved = await fs.realpath(root);
+    return path.relative(root, resolved) === "" && (await fs.stat(resolved)).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+async function prepareClaudeVibeWritableRoots(
+  policy: ClaudeVibePermissionPolicy,
+  cwd: string,
+): Promise<readonly string[]> {
+  const roots = [...(policy.writableRoots ?? [])];
+  const workspace = await fs.realpath(cwd).catch(() => null);
+  if (workspace && roots.length > 0 && (await Promise.all(roots.map(async root =>
+    isClaudeVibeWithinRoot(workspace, root) && await isClaudeVibeCanonicalDirectory(root)))).every(Boolean)) {
+    return roots;
+  }
+  throw Object.assign(new Error("无法核实本轮 Claude 委派的可写目录。"), { code: "PERMISSION_UNAVAILABLE" });
+}
+
+async function isClaudeVibeWritablePath(candidate: unknown, roots: readonly string[]): Promise<boolean> {
+  // Claude file tools take absolute paths. Reject ambiguous traversal across links.
+  if (typeof candidate !== "string" || !path.isAbsolute(candidate)
+    || candidate.split(process.platform === "win32" ? /[\\/]/ : "/").includes("..")) return false;
+  const resolved = await resolveClaudeVibePath(candidate, "", true);
+  if (!resolved) return false;
+  for (const root of roots) {
+    // Never let a root renamed or replaced by a link retarget the grant.
+    if (isClaudeVibeWithinRoot(root, resolved) && await isClaudeVibeCanonicalDirectory(root)) return true;
+  }
+  return false;
+}
+
 function normalizeClaudeStopReason(value: unknown): string {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
@@ -104,9 +189,18 @@ export type ClaudeTraceMeta = {
   merge?: boolean;
 };
 
+/** Native policy used by a Vibe child Claude session. */
+export type ClaudeVibePermissionPolicy = {
+  kind: "read-only" | "workspace-write";
+  writableRoots?: readonly string[];
+  workspaceRoot?: string;
+};
+
 export type ClaudeStreamHandlers = {
   /** Trusted host admission before SDK startup or prompt delivery. */
   beforeSessionStart?: (sessionId: string) => Promise<void>;
+  /** The prompt was accepted by the persistent SDK input queue. */
+  onPromptSent?: () => void;
   onAssistantDelta: (chunk: string) => void;
   onTrace: (content: string, kind?: ClaudeTraceKind, meta?: ClaudeTraceMeta) => void;
   onTaskListUpdate: (items: { text: string; done: boolean }[]) => void;
@@ -388,6 +482,7 @@ type ClaudeActiveTurn = {
   disposeGeneration: number;
   settled: boolean;
   handlers: ClaudeStreamHandlers;
+  reportedSessionId: string | null;
   resolve: () => void;
   reject: (error: Error) => void;
   done: Promise<void>;
@@ -811,11 +906,61 @@ export class ClaudeInteractiveRunner {
       isolateProjectInstructions?: boolean;
       textOnly?: boolean;
       env?: NodeJS.ProcessEnv;
+      vibeChild?: ClaudeVibePermissionPolicy;
     }
-  ) {}
+  ) {
+    const policy = options.vibeChild;
+    if (policy?.kind === "workspace-write") {
+      this.options = { ...options, vibeChild: { ...policy, writableRoots: [...(policy.writableRoots ?? [])] } };
+    }
+  }
 
   public getSessionId(): string | null {
     return this.options.sessionId ?? null;
+  }
+
+  public getConfiguredModel(): string {
+    return typeof this.options.model === "string" && this.options.model.trim()
+      ? this.options.model.trim()
+      : defaultModelFromArgs(this.options.args);
+  }
+
+  public getConfiguredThinkingMode(): ThinkingMode {
+    return this.options.thinkingMode;
+  }
+
+  public getVibeChildPermissionPolicy(): ClaudeVibePermissionPolicy | undefined {
+    const policy = this.options.vibeChild;
+    if (!policy) {
+      return undefined;
+    }
+    return {
+      kind: policy.kind,
+      ...(policy.writableRoots ? { writableRoots: [...policy.writableRoots] } : {}),
+      ...(policy.workspaceRoot ? { workspaceRoot: policy.workspaceRoot } : {}),
+    };
+  }
+
+  /** Return a startup identity error observed for a fresh Vibe child session. */
+  public getVibeChildSessionIdentityError(): Error | null {
+    return this.freshSessionIdentityError;
+  }
+
+  /** Start a fresh SDK session without enqueueing user content. */
+  public async prepareVibeChildSession(): Promise<{ sessionId: string; model: string; thinkingMode: ThinkingMode }> {
+    if (this.disposed) throw createRunnerDisposedError();
+    const abortGeneration = this.abortGeneration;
+    const disposeGeneration = this.disposeGeneration;
+    if (!this.options.sessionId && !this.freshSessionId) {
+      this.freshSessionId = randomUUID();
+    }
+    await this.waitForTurnGate();
+    this.throwIfSuperseded(abortGeneration, disposeGeneration);
+    await this.ensureSession(abortGeneration, disposeGeneration, false);
+    this.throwIfSuperseded(abortGeneration, disposeGeneration);
+    const sessionId = this.options.sessionId ?? this.freshSessionId;
+    if (!sessionId) throw new Error("Claude fresh session id is unavailable");
+    return { sessionId, model: this.getConfiguredModel(), thinkingMode: this.getConfiguredThinkingMode() };
   }
 
   public updateSessionId(sessionId: string): void {
@@ -834,6 +979,8 @@ export class ClaudeInteractiveRunner {
 
   private readonly streamDrains = new Set<Promise<void>>();
   private freshSessionId: string | null = null;
+  private freshSessionBound = false;
+  private freshSessionIdentityError: Error | null = null;
 
   /** The SDK iterator owns its process; wait until every original iterator drains. */
   public async disposeAndWait(): Promise<void> {
@@ -924,6 +1071,9 @@ export class ClaudeInteractiveRunner {
     if (this.disposed) {
       throw createRunnerDisposedError();
     }
+    if (this.freshSessionIdentityError) {
+      throw this.freshSessionIdentityError;
+    }
     const abortGeneration = this.abortGeneration;
     const disposeGeneration = this.disposeGeneration;
     await this.enqueue(() => this.runTurn(prompt, handlers, abortGeneration, disposeGeneration));
@@ -978,11 +1128,21 @@ export class ClaudeInteractiveRunner {
       }
       await this.ensureSession(abortGeneration, disposeGeneration, legacyThinking);
       this.throwIfSuperseded(abortGeneration, disposeGeneration);
+      if (this.freshSessionIdentityError) {
+        throw this.freshSessionIdentityError;
+      }
+      if (this.options.vibeChild && this.freshSessionBound) {
+        const nativeSessionId = this.options.sessionId ?? this.freshSessionId;
+        if (nativeSessionId) {
+          this.notifyTurnSessionId(turn, nativeSessionId);
+        }
+      }
       const session = this.session;
       if (!session || session.closed) {
         throw new Error("Claude persistent session is unavailable");
       }
       session.input.enqueue(prompt);
+      handlers.onPromptSent?.();
       await turn.done;
       this.throwIfSuperseded(abortGeneration, disposeGeneration);
     } catch (error) {
@@ -1012,6 +1172,7 @@ export class ClaudeInteractiveRunner {
       disposeGeneration,
       settled: false,
       handlers,
+      reportedSessionId: null,
       resolve: () => resolveTurn?.(),
       reject: (error) => rejectTurn?.(error),
       done,
@@ -1044,10 +1205,10 @@ export class ClaudeInteractiveRunner {
 
     const thinkingEffort = mapClaudeThinkingEffort(this.options.thinkingMode);
     const maxThinkingTokens = clampThinkingTokens(this.options.thinkingMode);
-    const model = typeof this.options.model === "string" && this.options.model.trim()
-      ? this.options.model.trim()
-      : defaultModelFromArgs(this.options.args);
+    const model = this.getConfiguredModel();
     const cwd = this.options.cwd ?? os.homedir();
+    const vibePolicy = this.options.vibeChild;
+    const writableRoots = vibePolicy?.kind === "workspace-write" ? await prepareClaudeVibeWritableRoots(vibePolicy, cwd) : [];
     const claudeSettings = this.options.env ? {} : await loadClaudeSettings();
     this.throwIfSuperseded(abortGeneration, disposeGeneration);
 
@@ -1055,7 +1216,8 @@ export class ClaudeInteractiveRunner {
     const queryOptions: any = {
       cwd,
       model,
-      permissionMode: this.options.interactiveMode === "plan" ? "plan" : "bypassPermissions",
+      permissionMode: this.options.vibeChild ? "default"
+        : this.options.interactiveMode === "plan" ? "plan" : "bypassPermissions",
       allowedTools: [...CLAUDE_TASK_TRACKING_TOOLS],
       disallowedTools: ["WebSearch", "WebFetch"],
       settingSources: this.options.isolateProjectInstructions ? ["user"] : ["user", "project", "local"],
@@ -1089,6 +1251,33 @@ export class ClaudeInteractiveRunner {
         return child;
       },
     };
+    if (vibePolicy) {
+      const policy = vibePolicy;
+      queryOptions.sandbox = { enabled: true, autoAllowBashIfSandboxed: false, allowUnsandboxedCommands: false };
+      queryOptions.canUseTool = async (toolName: string, input: Record<string, unknown>) => {
+        const readTool = toolName === "Read" || toolName === "Glob" || toolName === "Grep" || toolName === "LS";
+        const taskTool = toolName === "TaskCreate" || toolName === "TaskUpdate" || toolName === "TaskList"
+          || toolName === "TaskGet" || toolName === "TaskStop";
+        if (taskTool) return { behavior: "allow" as const };
+        if (readTool) {
+          const candidate = input.file_path ?? input.path ?? input.notebook_path;
+          if (typeof candidate !== "string" || !policy.workspaceRoot || await isClaudeVibePathWithinRoots(candidate, [policy.workspaceRoot])) {
+            return { behavior: "allow" as const };
+          }
+          return { behavior: "deny" as const, message: "读取路径超出本轮 Claude 委派的工作区范围。" };
+        }
+        if (policy.kind !== "workspace-write") {
+          return { behavior: "deny" as const, message: "本轮 Claude 委派只允许读取工作区内容。" };
+        }
+        const writeTool = toolName === "Edit" || toolName === "Write" || toolName === "MultiEdit" || toolName === "NotebookEdit";
+        if (!writeTool) return { behavior: "deny" as const, message: "本轮 Claude 委派不允许执行该工具。" };
+        const candidate = toolName === "NotebookEdit" ? input.notebook_path : input.file_path;
+        if (!await isClaudeVibeWritablePath(candidate, writableRoots)) {
+          return { behavior: "deny" as const, message: "目标路径超出本轮 Claude 委派的工作区范围。" };
+        }
+        return { behavior: "allow" as const };
+      };
+    }
     if (this.options.textOnly) {
       queryOptions.tools = [];
       queryOptions.allowedTools = [];
@@ -1207,11 +1396,31 @@ export class ClaudeInteractiveRunner {
     if (!message?.session_id || typeof message.session_id !== "string") {
       return;
     }
+    if (this.options.vibeChild && this.freshSessionId && !this.freshSessionBound && message.session_id !== this.freshSessionId) {
+      this.freshSessionIdentityError = Object.assign(
+        new Error("Claude 委派 SDK 会话身份与预分配身份不一致。"),
+        { code: "CLAUDE_SESSION_ID_MISMATCH" },
+      );
+      throw this.freshSessionIdentityError;
+    }
+    if (this.options.vibeChild && this.freshSessionId && message.session_id === this.freshSessionId) {
+      this.freshSessionBound = true;
+    }
     if (message.session_id === this.options.sessionId) {
       return;
     }
     (this.options as { sessionId: string | null }).sessionId = message.session_id;
-    this.activeTurn?.handlers.onSessionId(message.session_id);
+    if (this.activeTurn) {
+      this.notifyTurnSessionId(this.activeTurn, message.session_id);
+    }
+  }
+
+  private notifyTurnSessionId(turn: ClaudeActiveTurn, sessionId: string): void {
+    if (turn.reportedSessionId === sessionId) {
+      return;
+    }
+    turn.reportedSessionId = sessionId;
+    turn.handlers.onSessionId(sessionId);
   }
 
   private finishActiveTurn(turn: ClaudeActiveTurn): void {

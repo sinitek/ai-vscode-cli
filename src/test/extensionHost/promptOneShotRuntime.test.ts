@@ -64,6 +64,7 @@ function createOneShotRuntimeHarness(options: {
   const panelMessages: Array<Record<string, unknown>> = [];
   const statusEvents: RunStatusEvent[] = [];
   const completionStatuses: TaskRunStatus[] = [];
+  const heldVibeCompletions: boolean[] = [];
   const systemMessages: string[] = [];
   const assistantChunks: string[] = [];
   const shownCommandErrors: string[] = [];
@@ -109,8 +110,9 @@ function createOneShotRuntimeHarness(options: {
     AI_TASK_RAW_OUTPUT_MAX_BYTES: 1024 * 1024,
     adoptFreshOpenCodeLoopRecoverySession: ({ messageTarget }) => messageTarget,
     appendAssistantChunk: appendAssistantChunkToActiveTarget,
-    appendCompletionMessage: (status) => {
+    appendCompletionMessage: (status, options) => {
       completionStatuses.push(status);
+      heldVibeCompletions.push(options?.holdVibeTurn === true);
     },
     appendMessageToStore: (target, message) => {
       target.push(message);
@@ -287,6 +289,7 @@ function createOneShotRuntimeHarness(options: {
     panelMessages,
     statusEvents,
     completionStatuses,
+    heldVibeCompletions,
     systemMessages,
     assistantChunks,
     shownCommandErrors,
@@ -337,6 +340,27 @@ test("one-shot runtime host completes a successful OpenCode run", async () => {
     { type: "trace", content: "tool todowrite", kind: "tool-use", taskListItems: [] },
   ]);
   assert.deepEqual(harness.rawStreamDeltas, [{ content: stdout, stream: "stdout" }]);
+});
+
+test("one-shot OpenCode passes the held Vibe completion decision to the run recorder", async () => {
+  for (const holdVibeTurn of [true, false]) {
+    const harness = createOneShotRuntimeHarness();
+    await withRunCliStreamStub(createAsyncRunCliStreamStub((handlers) => {
+      handlers.onStdout(JSON.stringify({ type: "text", sessionID: "ses_vibe",
+        part: { type: "text", text: "[final_answer] completed" } }) + "\n");
+      handlers.onExit(0);
+    }), async () => {
+      await harness.host.runPromptOneShot(
+        { displayPrompt: "complete this", modelPrompt: "complete this", contextTags: [],
+          onVibeFinal: () => holdVibeTurn },
+        { tabId: "tab-1", cli: "opencode", sessionId: null },
+      );
+    });
+
+    assert.deepEqual(harness.completionStatuses, ["end"]);
+    assert.deepEqual(harness.heldVibeCompletions, [holdVibeTurn]);
+    assert.equal(harness.statusEvents.some((event) => event.status === "end"), !holdVibeTurn);
+  }
 });
 
 test("one-shot OpenCode hands off the current classic Loop reply after a same-text old reply arrives", async () => {

@@ -8,6 +8,8 @@ import { type ConversationTabRecordForWorkspaceSettings, type WorkspaceSettings 
 
 export type ConversationTabRecord = {
   manualCloseOnly?: true;
+  /** Current-host marker for a Vibe-owned child session tab. */
+  vibeDelegationChild?: true;
   pendingLoopMainTaskId?: string;
   loopTaskId?: string;
   loopSubtaskId?: string;

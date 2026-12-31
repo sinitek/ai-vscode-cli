@@ -31,7 +31,7 @@ function harness() {
     activeRunId: "run",
     activeTaskRun: runRecord(),
     activeCompletionSent: false,
-    activeMessageTarget: [] as unknown[],
+    activeMessageTarget: [] as Array<{ vibeTaskCompleted?: boolean }>,
   };
   const sandbox = {
     hasPendingPromptQueue: false,
@@ -54,7 +54,7 @@ function harness() {
     appendMessageToStore: (messages: unknown[], message: unknown) => { messages.push(message); },
     sendPanelMessage: () => undefined,
     appendTaskRun: (_record: TaskRunRecord, _options?: { notifyCompletion?: boolean }) => undefined,
-    appendCompletionMessage: (_status: string, _options?: { notifyCompletion?: boolean }) => undefined,
+    appendCompletionMessage: (_status: string, _options?: { notifyCompletion?: boolean; holdVibeTurn?: boolean }) => undefined,
   };
   vm.runInNewContext(script, sandbox);
   return { ...sandbox, completions, runCompletionEvents, store };
@@ -91,6 +91,12 @@ test("one-shot completion finalization notifies only once and context compaction
   assert.equal(ordinary.store.runs.length, 1);
   assert.deepEqual(ordinary.runCompletionEvents, ordinary.store.runs);
   assert.deepEqual(ordinary.completions, ["vibe:run"]);
+  const held = harness();
+  held.appendCompletionMessage("end", { holdVibeTurn: true });
+  assert.equal(held.store.runs.length, 1);
+  assert.deepEqual(held.runCompletionEvents, held.store.runs);
+  assert.deepEqual(held.completions, []);
+  assert.equal(held.primaryPromptRunController.activeMessageTarget[0]?.vibeTaskCompleted, true);
   const compact = harness();
   compact.appendCompletionMessage("end", { notifyCompletion: false });
   assert.equal(compact.store.runs.length, 1);
@@ -113,7 +119,7 @@ test("persist failures do not emit a successful completion notification", () => 
 test("interactive and parallel runtimes use the shared run recorder and all completion entry points are connected", () => {
   for (const file of ["promptInteractiveRuntime.ts", "promptParallelRuntime.ts"]) {
     const source = fs.readFileSync(path.join(process.cwd(), "src/extensionHost", file), "utf8");
-    assert.match(source, /appendTaskRun\(taskRecord\)/);
+    assert.match(source, /appendTaskRun\(taskRecord, \{ notifyCompletion: !holdVibeTurn/);
   }
   assert.match(extensionSource, /notifyLoopTaskCompletion\(humanInteractionAttention, decisionRunResult\.task\)/);
   assert.match(extensionSource, /appendCompletionMessage: \(status\) => appendCompletionMessage\(status, \{ notifyCompletion: false \}\)/);

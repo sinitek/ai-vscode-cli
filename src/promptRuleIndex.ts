@@ -96,9 +96,13 @@ export function renderPromptRuleIndex(
   return lines.join("\n");
 }
 
+export function promptRuleTicket(reply: string): string | undefined {
+  return /^RULES_UNREADABLE:([a-f0-9]{16})$/.exec(reply.trim())?.[1];
+}
+
 export function promptRuleSupplement(prompt: string, reply: string): string | null {
   if (!installed || installed.delivery !== "indexed") return null;
-  const ticket = /^RULES_UNREADABLE:([a-f0-9]{16})$/.exec(reply.trim())?.[1];
+  const ticket = promptRuleTicket(reply);
   if (!ticket || !prompt.includes(`先只回 RULES_UNREADABLE:${ticket}，等待宿主补充正文。`)) return null;
   const ids = installed.selections.get(ticket);
   if (!ids) return null;

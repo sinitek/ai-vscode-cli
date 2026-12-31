@@ -1,13 +1,13 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
 import { EventEmitter } from "node:events";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { access, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { PiPromptLifecycleEvent, PiRpcRecord } from "../../interactive/piRpcClient";
 import { PI_RPC_MAX_FRAME_BYTES, PiRpcClient } from "../../interactive/piRpcClient";
-import { PiInteractiveRunner, type PiSpawn } from "../../interactive/piRunner";
+import { buildPiVibeDelegationReadOnlyArgs, PiInteractiveRunner, type PiSpawn } from "../../interactive/piRunner";
 import { initLogger, logPiPromptLifecycle, setDebugLogging } from "../../logger";
 
 type Request = { id: string; type: string; message?: string; [key: string]: unknown };
@@ -39,6 +39,7 @@ class FakePi extends EventEmitter {
   omitAgentSettled = false;
   holdInitialState = false;
   reverseDiscoveryReplies = false;
+  legacyThinkingDiscovery = false;
 
   constructor() {
     super();
@@ -55,6 +56,10 @@ class FakePi extends EventEmitter {
   receive(request: Request): void {
     this.requests.push(request);
     if (request.type === "get_state" && this.holdInitialState) return;
+    if (this.legacyThinkingDiscovery && request.type === "get_available_thinking_levels") {
+      this.write({ type: "response", command: request.type, success: false, error: `Unknown command: ${request.type}` });
+      return;
+    }
     if (request.type === this.failMethod) {
       this.write({ id: request.id, type: "response", command: request.type, success: false, error: "provider setup rejected" });
       return;
@@ -125,6 +130,49 @@ class FakePi extends EventEmitter {
     this.emit("exit", 0, null); this.emit("close", 0, null);
   }
 }
+
+test("Pi read-only Vibe launch replaces profile tools and extensions with the single explicit adapter", () => {
+  assert.deepEqual(buildPiVibeDelegationReadOnlyArgs([
+    "--provider", "fixture", "--model", "fixture/model", "--thinking", "low",
+    "--extension", "/tmp/profile-extension.ts", "--tools=read,bash,write", "--skill", "/tmp/profile-skill",
+    "--no-context-files", "--append-system-prompt=/tmp/prompt.md",
+  ], "/extension/piVibeDelegationReadOnlyExtension.js"), [
+    "--provider", "fixture", "--model", "fixture/model", "--thinking", "low",
+    "--no-extensions", "--extension", "/extension/piVibeDelegationReadOnlyExtension.js",
+    "--no-tools", "--tools", "vibe_read_file,vibe_search",
+    "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
+  ]);
+});
+
+test("Pi Vibe startup fails closed when the real tool and session evidence is missing", async () => {
+  const child = new FakePi();
+  let launchArgs: readonly string[] = [];
+  let launchEnv: NodeJS.ProcessEnv | undefined;
+  const runner = new PiInteractiveRunner({
+    command: "/opt/pi",
+    args: ["--extension", "/profile/untrusted.ts", "--tools", "read,bash"],
+    cwd: "/workspace",
+    vibeReadOnlyWorkspaceRoot: "/workspace",
+    spawnImpl: (_command, args, options) => {
+      launchArgs = [...args];
+      launchEnv = options.env;
+      return child;
+    },
+    requestTimeoutMs: 1000,
+    shutdownTimeoutMs: 20,
+  });
+  await assert.rejects(runner.start(), /Pi 委派只读工具和新会话身份无法核验/u);
+  assert.deepEqual(launchArgs.slice(-12), [
+    "--no-extensions", "--extension", join(__dirname, "../../interactive/piVibeDelegationReadOnlyExtension.js"),
+    "--no-tools", "--tools", "vibe_read_file,vibe_search",
+    "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp", "--mode", "rpc",
+  ]);
+  const evidencePath = launchEnv?.SINITEK_VIBE_PI_READONLY_EVIDENCE;
+  assert.ok(evidencePath);
+  await assert.rejects(access(evidencePath));
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  await runner.dispose();
+});
 
 function setup(configure: (child: FakePi) => void = () => {}) {
   const child = new FakePi();
@@ -204,6 +252,20 @@ test("Pi starts in RPC mode, discovers models, preserves LF-only Unicode frames,
     assert.ok(eventTypes.includes("agent_settled"));
     assert.equal((await prompt).disposition, "started");
     assert.deepEqual(eventTypes, ["message_update", "agent_end", "agent_settled"]);
+  } finally { await runner.dispose(); }
+});
+
+test("Pi handles legacy ID-less thinking discovery rejection without rejecting a concurrent model query", async () => {
+  const { runner } = setup((child) => {
+    child.legacyThinkingDiscovery = true;
+    child.reverseDiscoveryReplies = true;
+  });
+  try {
+    const state = await runner.start();
+    const models = runner.getAvailableModels();
+    await assert.rejects(runner.getAvailableThinkingLevels(), /^Error: Unknown command: get_available_thinking_levels$/);
+    assert.deepEqual(await models, [{ provider: "test", id: "model" }]);
+    assert.equal((await runner.getState()).sessionId, state.sessionId);
   } finally { await runner.dispose(); }
 });
 

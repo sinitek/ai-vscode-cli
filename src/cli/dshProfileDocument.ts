@@ -58,7 +58,7 @@ const LEGACY_DSH_REASONING_EFFORTS_WITHOUT_MEDIUM = {
   max: "max",
 } as const;
 
-export type DshReasoningEfforts = typeof DSH_REASONING_EFFORTS;
+export type DshReasoningEfforts = Partial<typeof DSH_REASONING_EFFORTS>;
 export type DshReasoningOption = (typeof DSH_REASONING_OPTIONS)[number];
 export type DshApi = (typeof DSH_SUPPORTED_APIS)[number];
 export type DshModelCompat = {
@@ -394,12 +394,8 @@ function validateConfiguredModel(value: unknown, seen: ReadonlySet<string>): str
       return "DSH compat requires configured DeepSeek reasoning efforts.";
     }
   } else if (reasoningEfforts !== undefined || compat !== undefined) {
-    if (
-      !isDshReasoningEfforts(reasoningEfforts)
-      && !isLegacyDshReasoningEfforts(reasoningEfforts)
-      && !isLegacyCurrentDshReasoningEfforts(reasoningEfforts)
-    ) {
-      return "DSH model reasoningEfforts must map low/medium/high/xhigh/max.";
+    if (!isDshReasoningEfforts(reasoningEfforts) && !isLegacyDshReasoningEfforts(reasoningEfforts)) {
+      return "DSH 模型的 reasoningEfforts 必须为非空映射，档位须为 low、medium、high、xhigh 或 max，且映射值与档位同名。";
     }
     if (!isDshModelCompat(compat)) {
       return "DSH model compat must declare DeepSeek thinkingFormat and reasoning effort support.";
@@ -412,15 +408,10 @@ function isDshReasoningEfforts(value: unknown): value is DshReasoningEfforts {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return false;
   }
-  const efforts = value as Record<string, unknown>;
-  const keys = Object.keys(efforts).sort();
-  const expectedKeys = Object.keys(DSH_REASONING_EFFORTS).sort();
-  return keys.join(",") === expectedKeys.join(",")
-    && efforts.low === "low"
-    && efforts.medium === "medium"
-    && efforts.high === "high"
-    && efforts.xhigh === "xhigh"
-    && efforts.max === "max";
+  const entries = Object.entries(value);
+  return entries.length > 0 && entries.every(([effort, wireValue]) => (
+    Object.prototype.hasOwnProperty.call(DSH_REASONING_EFFORTS, effort) && wireValue === effort
+  ));
 }
 
 function isLegacyDshReasoningEfforts(
@@ -460,12 +451,13 @@ function isLegacyCurrentDshReasoningEfforts(value: unknown): boolean {
 }
 
 function normalizeDshReasoningEfforts(value: unknown): DshReasoningEfforts | undefined {
-  if (
-    isDshReasoningEfforts(value)
-    || isLegacyDshReasoningEfforts(value)
-    || isLegacyCurrentDshReasoningEfforts(value)
-  ) {
+  // The former four-level default also matches the subset format. Preserve its migration.
+  if (isLegacyDshReasoningEfforts(value) || isLegacyCurrentDshReasoningEfforts(value)) {
     return { ...DSH_REASONING_EFFORTS };
+  }
+  if (isDshReasoningEfforts(value)) {
+    return Object.fromEntries(DSH_REASONING_OPTIONS.filter((effort) => value[effort] === effort)
+      .map((effort) => [effort, effort]));
   }
   return undefined;
 }

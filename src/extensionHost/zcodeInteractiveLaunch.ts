@@ -1,6 +1,11 @@
 import { getZcodeAgentArgs } from "../cli/config";
 import { buildZcodeChildEnv, ZCODE_APPROVAL_MODE, ZCODE_PLAN_MODE } from "../interactive/zcodeAppServerProtocol";
 import { resolveZcodeModelWireForRun, readZcodeProviderConfigText } from "../config/zcodeConfig";
+import {
+  prepareZcodeDelegationTrustLaunch,
+  type ZcodeDelegationLaunchInput,
+  type ZcodeDelegationTrustLaunch,
+} from "./zcodeDelegationTrustLaunch";
 
 export type ZcodeInteractiveLaunch = {
   agentArgs: string[];
@@ -8,6 +13,7 @@ export type ZcodeInteractiveLaunch = {
   modeId: string;
   modelRef: string | null;
   thinkingValue: string | null;
+  delegation?: ZcodeDelegationTrustLaunch;
 };
 
 export async function prepareZcodeInteractiveLaunch(input: {
@@ -15,7 +21,17 @@ export async function prepareZcodeInteractiveLaunch(input: {
   interactiveMode: string;
   selectedModel: string | null;
   thinkingMode: string;
+  delegation?: ZcodeDelegationLaunchInput;
 }): Promise<ZcodeInteractiveLaunch> {
+  if (input.delegation) {
+    const delegation = await prepareZcodeDelegationTrustLaunch(
+      input.delegation, input.selectedModel, input.thinkingMode.trim() || null,
+    );
+    return {
+      agentArgs: [], env: {}, modeId: "guarded", modelRef: delegation.modelWire,
+      thinkingValue: delegation.thoughtLevel, delegation,
+    };
+  }
   const parentEnv = input.parentEnv ?? process.env;
   const configText = await readZcodeProviderConfigText(undefined, parentEnv);
   const selectedModel = input.selectedModel?.trim() || null;

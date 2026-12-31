@@ -1,7 +1,47 @@
 import { strict as assert } from "node:assert";
+import { resolve } from "node:path";
 import { test } from "node:test";
 import { createPiInteractiveTurnStrategy } from "../../extensionHost/interactiveTurnPi";
 import type { InteractiveTurnAttemptPort } from "../../extensionHost/interactiveTurnStrategy";
+
+for (const drift of ["native file", "host mapping"] as const) {
+  test(`Pi Vibe continuation refuses a changed ${drift} before submitting the tool receipt`, async (context) => {
+    const original = resolve("original.jsonl");
+    const replacement = resolve("replacement.jsonl");
+    let mapped = original;
+    const prompt = context.mock.fn(async () => ({ disposition: "started" }));
+    const updateSessionForNewRun = context.mock.fn();
+    const upsertInteractiveMapping = context.mock.fn();
+    const runner = {
+      status: { kind: "ready" },
+      getState: async () => ({ sessionId: "native-id", sessionFile: drift === "native file" ? replacement : original }),
+      getAvailableModels: async () => [],
+      getContextUsage: async () => { mapped = replacement; return null; },
+      setAutoCompaction: async () => undefined,
+      onEvent: () => () => undefined,
+      prompt,
+    };
+    const port = {
+      tabId: "pi-tab", runId: "vibe-run", attemptPrompt: "tool receipt",
+      piProfile: { globalRulesFingerprint: "rules" }, piSession: { sessionPath: original },
+      piContinuationSessionPath: original, uiSessionId: "native-id", args: [],
+      interactiveRunnerManager: {
+        waitForPendingDisposal: async () => undefined, getOrCreatePiRunner: () => runner,
+        hasPiRunner: () => true, setRunner: () => undefined,
+      },
+      interactiveRunsByTabId: new Map([["pi-tab", { runId: "vibe-run" }]]),
+      getConversationTabById: () => ({ cli: "pi", sessionId: "native-id" }),
+      isCurrentRunActive: () => true, setStopCurrentTurn: () => undefined, syncInteractiveRunEntry: () => undefined,
+      resolveInteractiveMappedId: () => mapped, updateSessionForNewRun, upsertInteractiveMapping,
+      sendPanelMessage: () => undefined,
+    } as unknown as InteractiveTurnAttemptPort;
+
+    await assert.rejects(createPiInteractiveTurnStrategy().runAttempt(port), /原 Pi 会话或映射已变化/);
+    assert.equal(prompt.mock.callCount(), 0);
+    assert.equal(updateSessionForNewRun.mock.callCount(), 0);
+    assert.equal(upsertInteractiveMapping.mock.callCount(), 0);
+  });
+}
 
 test("Pi turn delivers its final answer after compaction failure, ignores stale stats, and routes queued appends through follow_up", async () => {
   const events: Record<string, unknown>[] = [];

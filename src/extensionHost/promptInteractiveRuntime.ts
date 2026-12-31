@@ -1,5 +1,6 @@
 import { realpath } from "fs/promises";
 import { randomUUID } from "crypto";
+import { relative } from "path";
 import {
   buildPromptHumanInteractionContinuation,
   buildPromptHumanInteractionSubmissionMessage,
@@ -66,6 +67,8 @@ import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
 import type { InteractiveTabRun, PromptRunExecutionOptions } from "./promptExecutionShared";
 import { createInteractiveLaunchStrategies, isInteractiveLaunchCli, type InteractiveLaunchDeps } from "./interactiveLaunchStrategy";
 import { createInteractiveTurnStrategies, runInteractiveTurn, type InteractiveAssistantChunkOptions } from "./interactiveTurnStrategy";
+import { captureVibeDelegationNativeTurn, type VibeDelegationNativeTurn } from "./vibeDelegationNativeOptions";
+import { readSharedConfigSelection } from "../config/configService";
 
 type TraceMessageOptions = {
   id?: string;
@@ -82,7 +85,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
   bindOrdinaryLoopMainSession?: (taskId: string, cli: CliName, previousSessionId: string | null, sessionId: string) => void;
   applyProcessTitle: (runId: string, cli: CliName, sessionId: string | null) => void;
   applyThinkingWorkspaceFiles: (cli: CliName, thinkingMode: ThinkingMode, cwd?: string) => void;
-  appendTaskRun: (record: TaskRunRecord) => void;
+  appendTaskRun: (record: TaskRunRecord, options?: { notifyCompletion?: boolean }) => void;
   onSubtaskRunStarted?: (taskId: string) => void;
   buildSubagentProgressLabels: () => SubagentProgressLabels;
   buildTaskRunCompletionText: (status: TaskRunStatus, durationMs?: number | null, record?: TaskRunRecord, messages?: readonly ChatMessage[]) => string;
@@ -90,6 +93,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
   getActiveConfigIdForCli: (cli: CliName) => string | null;
   getConversationTabById: (tabId: string) => { sessionId?: string | null; cli?: CliName; sessionIdByCli?: Partial<Record<CliName, string>> } | null | undefined;
   getWorkspaceKey?: () => string;
+  readSharedConfigSelection?: (cli: CliName) => Promise<{ ready: boolean; configId: string | null; revision: string } | null>;
   getTabRunRevision?: (tabId: string) => object | undefined;
   takeOverSessionForTab?: (target: PromptRunTarget, isAborted?: () => boolean) => Promise<boolean>;
   getEffectiveThinkingMode: (cli: CliName, model?: string | null) => ThinkingMode;
@@ -135,6 +139,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
   resolveClaudeInteractiveEntrypoint?: (command: string | undefined) => string | undefined;
   resolveCodexInteractiveSelection: (sessionId: string) => CodexRunSelection | null;
   resolveInteractiveMappedId: (cli: CliName, sessionId: string) => string | null;
+  resolvePiConversationId?: (sessionId: string) => string | undefined;
   resolveInteractiveSessionForResume: (cli: CliName, sessionId: string | null, tabId: string | null) => Promise<string | null | undefined>;
   resolveWorkspaceCwd: () => string | undefined;
   requestHumanInteraction: (request: HumanInteractionRequest) => Promise<HumanInteractionSubmission>;
@@ -154,7 +159,7 @@ export type PromptInteractiveRuntimeHostDeps = InteractiveLaunchDeps & {
     cli: CliName,
     sessionId: string,
     mappedId: string,
-    options?: { freezePrevious?: string; codexSelection?: CodexRunSelection | null },
+    options?: { freezePrevious?: string; codexSelection?: CodexRunSelection | null; piConversationId?: string },
   ) => void;
 };
 
@@ -228,6 +233,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     if (!prompt || executionOptions.isAborted?.()) {
       return;
     }
+    const nativeChild = input.vibeChild;
     const preparingTab = getConversationTabById(target.tabId);
     const preparingSessionId = preparingTab?.sessionId;
     const preparingCliSessionId = preparingTab?.sessionIdByCli?.[target.cli];
@@ -238,10 +244,18 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       || preparingTab.sessionId !== preparingSessionId
       || preparingTab.sessionIdByCli?.[target.cli] !== preparingCliSessionId
       || deps.getWorkspaceKey?.() !== preparingWorkspace;
+    if (nativeChild && (!preparingTab || preparingTab.cli !== target.cli
+      || nativeChild.workspaceKey !== preparingWorkspace || target.sessionId || preparingSessionId
+      || Object.values(preparingTab.sessionIdByCli ?? {}).some(Boolean))) {
+      throw Object.assign(new Error("无法确认委派工作区和新的独立标签。"), { code: "STALE_OPTIONS" });
+    }
     if (isPreparationAborted()) return;
     const cli = target.cli;
     if (!isInteractiveLaunchCli(cli, launchStrategies)) throw new Error(`interactive-runner-unsupported:${cli}`);
     const launchStrategy = launchStrategies[cli];
+    if (nativeChild && !launchStrategy.supportsVibeChild) {
+      throw Object.assign(new Error("目标 CLI 未装配可强制执行本次权限的委派入口。"), { code: "PERMISSION_UNAVAILABLE" });
+    }
     if (interactiveRunsByTabId.get(target.tabId)?.stopped === false) {
       throw Object.assign(new Error("当前标签仍有任务运行，请先停止原任务再重试。"), { code: "SESSION_RUN_ACTIVE" });
     }
@@ -256,9 +270,31 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
 
     const workspaceCwd = resolveWorkspaceCwd();
     const executionCwd = executionOptions.cwd ?? workspaceCwd;
+    const childLaunch = nativeChild && workspaceCwd && executionCwd
+      ? { workspaceKey: nativeChild.workspaceKey, cwd: executionCwd, boundary: nativeChild.boundary } : undefined;
+    if (nativeChild && (!childLaunch || nativeChild.boundary?.kind !== (nativeChild.permission === "read" ? "read-only" : "workspace-write"))) {
+      throw Object.assign(new Error("无法确认委派所需的工作区和权限边界。"), { code: "PERMISSION_UNAVAILABLE" });
+    }
     const cwd = cli === "pi" && executionCwd ? await realpath(executionCwd) : executionCwd;
     const piWorkspace = cli === "pi" && workspaceCwd ? await realpath(workspaceCwd) : workspaceCwd;
     const activeConfigId = prepareOriginalSession?.configId ?? getActiveConfigIdForCli(cli);
+    if (nativeChild && (!activeConfigId || activeConfigId !== nativeChild.configId)) {
+      throw Object.assign(new Error("无法确认委派目标的激活档案。"), { code: "STALE_OPTIONS" });
+    }
+    const readSelection = deps.readSharedConfigSelection ?? readSharedConfigSelection;
+    const needsSharedChildSelection = nativeChild && (cli === "dsh" || cli === "claude" || cli === "grok" || cli === "zcode");
+    const childSelection = needsSharedChildSelection ? await readSelection(cli) : undefined;
+    if (needsSharedChildSelection && (!childSelection?.ready || !childSelection.revision || childSelection.configId !== nativeChild.configId)) {
+      throw Object.assign(new Error("无法确认委派目标的激活档案。"), { code: "STALE_OPTIONS" });
+    }
+    const assertChildSelectionCurrent = async (): Promise<void> => {
+      if (!needsSharedChildSelection || !nativeChild) return;
+      const current = await readSelection(cli);
+      if (!current?.ready || current.configId !== nativeChild.configId || current.revision !== childSelection?.revision) {
+        throw Object.assign(new Error("目标激活档案已变化，委派未发送。"), { code: "STALE_OPTIONS" });
+      }
+    };
+    await assertChildSelectionCurrent();
     const isExecutionConfigCurrent = () => prepareOriginalSession
       ? prepareOriginalSession.isConfigCurrent()
       : getActiveConfigIdForCli(cli) === activeConfigId;
@@ -289,13 +325,47 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     const executionModel = deps.getModelDisplayName?.(cli, selectedModel) ?? selectedModel;
     const thinkingMode = input.thinkingModeOverride ?? getEffectiveThinkingMode(cli, selectedModel);
     const executionProfile = buildConversationExecutionProfile(activeConfigId, selectedModel, thinkingMode);
-    const interactiveMode = getWorkspaceInteractiveMode(cli);
-    applyThinkingWorkspaceFiles(cli, thinkingMode, cwd);
+    const interactiveMode = input.vibeChild ? "coding" : getWorkspaceInteractiveMode(cli);
+    if (!input.vibeChild) applyThinkingWorkspaceFiles(cli, thinkingMode, cwd);
 
     const tabId = target.tabId;
-    const shouldAutoCompactAfterRun = shouldAutoCompactContextAfterRunForTarget(target);
+    let nativeRunRevision: object | undefined;
+    const vibeNativeTurn: VibeDelegationNativeTurn | undefined = !input.taskRole && !input.loopTaskId
+      && !loopPlusMainRuntime && !input.loopAsk && !executionOptions.registerQuestionRun
+      ? await captureVibeDelegationNativeTurn({
+        cli, workspaceKey: preparingWorkspace ?? deps.getWorkspaceKey?.() ?? "no-workspace", configId: activeConfigId,
+        readSelection,
+        isCurrent: () => getConversationTabById(tabId) === preparingTab && preparingTab?.cli === cli
+          && deps.getWorkspaceKey?.() === preparingWorkspace && getActiveConfigIdForCli(cli) === activeConfigId
+          && (nativeRunRevision === undefined || deps.getTabRunRevision?.(tabId) === nativeRunRevision),
+        child: nativeChild && {
+          model: nativeChild.model ?? input.executionProfile?.model ?? input.model ?? null,
+          thinkingMode: nativeChild.thinkingMode ?? input.thinkingModeOverride ?? null,
+          verifyBeforeSend: nativeChild.verifyBeforeSend,
+          registerAppend: nativeChild.registerAppend && (append => nativeChild.registerAppend?.(append && (async (prompt, verify) => {
+            const sessionId = uiSessionId;
+            if (!sessionId || !isCurrentChild()) return false;
+            const sent = await append(prompt, async actual => {
+              await verify(actual);
+              if (!isCurrentChild() || uiSessionId !== sessionId) {
+                throw Object.assign(new Error("委派会话已变化，补充指令未发送。"), { code: "INVALID_CHILD_TARGET" });
+              }
+            });
+            if (sent && isCurrentChild() && uiSessionId === sessionId) {
+              appendMessageForTab(buildUserChatMessage({
+                displayPrompt: prompt, contextTags: [], executionModel, executionProfile,
+              }, Date.now(), createMessageId()));
+              flushPersistForInteractiveRun();
+            }
+            return sent;
+          }))),
+        },
+      })
+      : undefined;
+    if (isPreparationAborted()) return;
+    const shouldAutoCompactAfterRun = !input.vibeChild && !input.vibeContinuation && shouldAutoCompactContextAfterRunForTarget(target);
     input.onLoopPlusInteractiveStage?.("resolve-session");
-    const resolvedSessionId = recovery || executionOptions.requireOriginalSession
+    const resolvedSessionId = nativeChild ? null : recovery || executionOptions.requireOriginalSession
       ? target.sessionId
       : await resolveInteractiveSessionForResume(cli, target.sessionId, tabId);
     if (resolvedSessionId === undefined || isPreparationAborted()) {
@@ -309,15 +379,18 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       : getPendingSessionDraft(tabId, cli).messages;
 
     const includeFinalAnswerInstruction = !input.loopTaskId;
-    const humanInteractionEnabledForVibeRun = interactiveMode === "coding"
+    const humanInteractionEnabledForVibeRun = !input.vibeChild && interactiveMode === "coding"
       && !input.loopTaskId
       && getGlobalHumanInteractionEnabled();
     const hiddenRetryPrompt = buildHiddenRetryPrompt(cli, thinkingMode, {
-      includeFinalAnswerInstruction,
+      includeFinalAnswerInstruction, vibeChild: Boolean(nativeChild),
     });
     const debugLogging = getDebugLogging();
     input.onLoopPlusInteractiveStage?.("prepare-launch");
-    const piConversationId = cli === "pi" && (!uiSessionId || isLocalSessionId(uiSessionId)) ? randomUUID() : undefined;
+    const piConversationId = cli === "pi" ? (uiSessionId && deps.resolvePiConversationId?.(uiSessionId))
+      || (uiSessionId && !isLocalSessionId(uiSessionId) ? uiSessionId : randomUUID()) : undefined;
+    const piMappedSessionPath = cli === "pi" && uiSessionId ? resolveInteractiveMappedId("pi", uiSessionId) : null;
+    await assertChildSelectionCurrent();
     const preparation = launchStrategy.prepare({
       requestedModel,
       selectedModel,
@@ -328,6 +401,17 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       sessionId: uiSessionId,
       tabId,
       activeConfigId,
+      vibeChild: childLaunch && nativeChild ? {
+        ...childLaunch, configId: nativeChild.configId, permission: nativeChild.permission,
+        ...(cli === "zcode" ? {
+          profileRevision: childSelection!.revision,
+          signal: executionOptions.signal,
+          isCurrent: () => !isPreparationAborted() && isExecutionConfigCurrent() && getConversationTabById(tabId) === preparingTab
+            && preparingTab?.cli === cli && (preparingTab.sessionId ?? null) === uiSessionId
+            && deps.getWorkspaceKey?.() === preparingWorkspace && isExecutionConfigCurrent(),
+          recheckGrant: nativeChild.recheckGrant,
+        } : {}),
+      } : undefined,
       explicitThinking: input.thinkingModeOverride != null,
       piSessionScope: cli === "pi" ? {
         profileId: activeConfigId,
@@ -335,14 +419,22 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         workspace: piWorkspace,
         task: input.loopTaskId ? [input.loopTaskId, input.taskRole ?? "", input.loopSubtaskId ?? "", input.loopAttemptId ?? ""] : undefined,
         conversationId: piConversationId ?? uiSessionId ?? tabId,
-        mappedSessionPath: uiSessionId ? resolveInteractiveMappedId("pi", uiSessionId) : null,
+        mappedSessionPath: piMappedSessionPath,
       } : undefined,
     });
     const launch = preparation instanceof Promise ? await preparation : preparation;
+    await assertChildSelectionCurrent();
     const { command, commandForRunner, args } = launch;
 
     if (isPreparationAborted()) {
       return;
+    }
+
+    const piContinuationSessionPath = launch.cli === "pi" && input.vibeContinuation ? piMappedSessionPath : null;
+    if (launch.cli === "pi" && input.vibeContinuation
+      && (!piContinuationSessionPath || !launch.piSession?.sessionPath || launch.piSession.fork
+        || relative(piContinuationSessionPath, launch.piSession.sessionPath) !== "")) {
+      throw new Error("无法续接原 Pi 会话，委派回传已停止。");
     }
 
     const tabOwner = interactiveRunsByTabId.get(tabId);
@@ -374,7 +466,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     }
     const buildTurnPrompt = (text = modelPrompt) => buildThinkingPrompt(cli, thinkingMode, text, {
       includeSuffix: false,
-      includeFinalAnswerInstruction,
+      includeFinalAnswerInstruction, vibeChild: Boolean(nativeChild),
       includeHumanInteractionInstruction: humanInteractionEnabledForVibeRun,
     });
     let thinkingPrompt = buildTurnPrompt(modelPrompt);
@@ -452,6 +544,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     let naturalLanguageHumanInteractionCount = 0;
     let pendingHumanInteractionContinuationPrompt: string | null = null;
     let ruleSupplementSent = false;
+    let vibeParentAttempt = 0;
 
     const syncInteractiveRunEntry = (stop?: () => void): void => {
       const entry = interactiveRunsByTabId.get(tabId);
@@ -483,7 +576,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       const message = index === null ? null : messageTarget[index];
       observedFinalAssistantMessage = message?.role === "assistant" && message.kind !== "thinking"
         && !message.subagentId && message.taskRole === input.taskRole
-        && message.loopTaskId === input.loopTaskId && message.loopRound === (input.loopRound ?? 1)
+        && message.loopTaskId === input.loopTaskId
+        && message.loopRound === (input.loopTaskId ? input.loopRound ?? 1 : input.loopRound)
         && message.loopAttemptId === input.loopAttemptId
         && typeof message.createdAt === "number" && message.createdAt >= attemptStartedAt
         ? message : null;
@@ -493,6 +587,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       const entry = interactiveRunsByTabId.get(tabId);
       return Boolean(entry && entry.runId === runId && !entry.stopped);
     };
+    const isCurrentChild = () => !executionOptions.isAborted?.() && isCurrentRunActive() && isExecutionConfigCurrent()
+      && getConversationTabById(tabId) === preparingTab && preparingTab?.cli === cli
+      && (preparingTab.sessionId ?? null) === uiSessionId
+      && (preparingTab.sessionIdByCli?.[cli] ?? uiSessionId) === uiSessionId
+      && deps.getWorkspaceKey?.() === preparingWorkspace;
 
     const startInteractiveLog = (input: string): void => {
       if (!debugLogging || didLogInteractiveStart) {
@@ -593,7 +692,15 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
 
     const persistMessagesForInteractiveRun = (): void => {
       persistMessagesForTab(cli, uiSessionId, tabId, messageTarget);
-      syncInteractiveRunEntry();
+      const entry = interactiveRunsByTabId.get(tabId);
+      if (!uiSessionId && entry?.runId === runId && entry.sessionId && isLocalSessionId(entry.sessionId)) {
+        // Draft persistence can bind a local session while the native runner starts.
+        // Keep the run on that session so promotion can't attach its draft twice.
+        uiSessionId = entry.sessionId;
+        refreshMessageTargetFromSession();
+      } else {
+        syncInteractiveRunEntry();
+      }
     };
 
     const flushPersistForInteractiveRun = (): void => {
@@ -605,6 +712,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     };
 
     const schedulePersistForInteractiveRun = (): void => {
+      // The draft already holds these messages. Binding a local session before
+      // the runner reports its native ID would invalidate the child turn.
+      if (nativeChild && uiSessionId === null) {
+        return;
+      }
       if (persistTimer) {
         return;
       }
@@ -799,7 +911,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       if (!message || message.role !== "assistant") {
         return;
       }
-      latestAssistantMessage = message;
+      if (message.kind !== "thinking" && !message.subagentId) latestAssistantMessage = message;
       if (input.onClassicLoopMainReply && kind !== "thinking" && message.kind !== "thinking") {
         classicMainReplyId = message.id;
       }
@@ -932,7 +1044,11 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       syncInteractiveRunEntry();
     };
 
-    const appendCompletionMessageForTab = (status: TaskRunStatus, failure?: string): TaskRunRecord | null => {
+    const appendCompletionMessageForTab = (
+      status: TaskRunStatus,
+      failure?: string,
+      holdVibeTurn = false,
+    ): TaskRunRecord | null => {
       if (completionSent) {
         return null;
       }
@@ -961,8 +1077,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         loopSubtaskId: input.loopSubtaskId,
         loopAttemptId: input.loopAttemptId,
       };
-      appendTaskRun(taskRecord);
-      appendSystemMessageForTab(
+      appendTaskRun(taskRecord, { notifyCompletion: !holdVibeTurn && !input.vibeChild });
+      if (!holdVibeTurn) appendSystemMessageForTab(
         buildTaskRunCompletionText(status, taskRecord.durationMs, taskRecord, messageTarget),
         status === "end" && isVibeTaskRunRecord(taskRecord),
       );
@@ -1119,11 +1235,17 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       if (status === "error" && userMessage) {
         appendSystemMessageForTab(userMessage);
       }
+      const latestText = latestAssistantMessage?.content;
+      const isCurrentFrame = latestText?.trimStart().startsWith("[final_answer]") && input.isVibeFinalFrame?.(latestText);
+      const holdVibeTurn = input.onVibeFinal?.({
+        status, sessionId: uiSessionId,
+        content: status === "end" && (observedFinalAssistantMessage === latestAssistantMessage || isCurrentFrame) ? latestText : undefined,
+      }) === true && status === "end";
       const deferEndStatus = status === "end" && shouldAutoCompactAfterRun && !input.loopTaskId;
-      if (!deferEndStatus) {
+      if (!deferEndStatus && !holdVibeTurn) {
         sendRunStatusForTab(tabId, status);
       }
-      const taskRecord = appendCompletionMessageForTab(status, failureDetail);
+      const taskRecord = appendCompletionMessageForTab(status, failureDetail, holdVibeTurn);
       flushPersistForInteractiveRun();
       maybePersistLongTermMemoryFromRun({
         status,
@@ -1138,13 +1260,13 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       });
       interactiveRunsByTabId.delete(tabId);
       let compactionStarted = false;
-      if (status === "end" && shouldAutoCompactAfterRun) {
+      if (status === "end" && shouldAutoCompactAfterRun && !holdVibeTurn) {
         const compactTarget = { ...target, sessionId: uiSessionId };
         const piRun = cli === "pi" ? capturePiCompactionRun() : undefined;
         compactionStarted = await scheduleAutoCompactAfterPrompt({ ...input, model: selectedModel ?? undefined, thinkingModeOverride: thinkingMode }, compactTarget, (options) =>
           maybeAutoCompactContextAfterPromptSuccess(compactTarget, compactTarget.sessionId, taskRecord?.durationMs ?? null, { ...options, ...(piRun ? { piRun } : {}) }));
       }
-      if (deferEndStatus && !compactionStarted) {
+      if (deferEndStatus && !compactionStarted && !holdVibeTurn) {
         sendRunStatusForTab(tabId, "end");
       }
     };
@@ -1153,6 +1275,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       newId: string,
       options: { freezePrevious?: string | null; codexSelection?: CodexRunSelection | null } = {}
     ): void => {
+      if (nativeChild && !isCurrentChild()) {
+        throw Object.assign(new Error("委派子会话已变化，未更新目标会话。"), { code: "STALE_OPTIONS" });
+      }
       const localSessionIdToPromote = !uiSessionId
         ? (getConversationTabById(tabId)?.sessionId ?? null)
         : (isLocalSessionId(uiSessionId) ? uiSessionId : null);
@@ -1171,10 +1296,12 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           && !migrateLocalSessionToTargetSession(cli, originalDraft, newId)) return;
 
         adoptSessionId(cli, newId, tabId);
-        upsertInteractiveMapping(cli, newId, newId, {
-          freezePrevious: options.freezePrevious ?? undefined,
-          codexSelection: options.codexSelection,
-        });
+        if (cli !== "pi") {
+          upsertInteractiveMapping(cli, newId, newId, {
+            freezePrevious: options.freezePrevious ?? undefined,
+            codexSelection: options.codexSelection,
+          });
+        }
         if (loopMainTaskId) {
           deps.bindOrdinaryLoopMainSession?.(loopMainTaskId, cli, originalDraft ?? localSessionIdToPromote ?? null, newId);
         }
@@ -1182,10 +1309,12 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         refreshMessageTargetFromSession();
         return;
       }
-      upsertInteractiveMapping(cli, uiSessionId, newId, {
-        freezePrevious: options.freezePrevious ?? undefined,
-        codexSelection: options.codexSelection,
-      });
+      if (cli !== "pi") {
+        upsertInteractiveMapping(cli, uiSessionId, newId, {
+          freezePrevious: options.freezePrevious ?? undefined,
+          codexSelection: options.codexSelection,
+        });
+      }
     };
 
     const stopFn = (reason?: string): void => {
@@ -1208,6 +1337,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         // ignore
       }
       logInteractiveIo("stopped", stopMessage);
+      input.onVibeFinal?.({ status: "stopped", sessionId: uiSessionId });
       sendRunStatusForTab(tabId, "stopped", { message: stopMessage });
       appendCompletionMessageForTab("stopped", stopMessage);
       if (removedPlaceholder && assistantMessageId) {
@@ -1236,7 +1366,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           || (source === "grok" && observedGrokFinalAnswer)
           || (source === "dsh" && observedDshFinalAnswer)
           || (source === "kimi-code" && observedKimiFinalAnswer)
-          || (source === "zcode" && observedZcodeFinalAnswer),
+          || (source === "zcode" && observedZcodeFinalAnswer)
+          || (source === "pi" && observedPiFinalAnswer),
         observedCompletedTurn: source === "codex" && observedCodexPrimaryTurnCompleted,
         fallbackCreatedAt: userCreatedAt,
         requireExplicitFinalAnswer: shouldRequireExplicitFinalAnswerForRun(input),
@@ -1308,7 +1439,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       const loopMain = input.taskRole === "main" && Boolean(input.loopTaskId?.trim());
       const ordinaryVibe = !input.taskRole && !input.loopTaskId && !loopPlusMainRuntime;
       // Workspace mode is a selection for the next request, not its ownership.
-      const eligible = (cli === "codex" || cli === "pi") && (loopMain || ordinaryVibe) && !input.loopAsk
+      const eligible = !input.vibeChild && (cli === "codex" || cli === "pi") && (loopMain || ordinaryVibe) && !input.loopAsk
         && !input.loopSubtaskId && !input.loopAttemptId && interactiveMode !== "department"
         && !executionOptions.registerQuestionRun;
       const checkIdentity = (sessionId: string | null): boolean => {
@@ -1434,7 +1565,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     } : undefined;
 
     const settleInteractiveAttempt = async (cli: "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode" | "pi"): Promise<"continue" | "return"> => {
-      const supplement = !ruleSupplementSent && !recovery && !prepareOriginalSession && isCurrentRunActive()
+      const supplement = !input.vibeChild && !ruleSupplementSent && !recovery && !prepareOriginalSession && isCurrentRunActive()
         && promptRuleSupplement(interactiveInput, latestAssistantMessage?.content ?? "");
       if (supplement) {
         ruleSupplementSent = true;
@@ -1528,12 +1659,17 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       if (runRegistered && !recovery) beginInteractiveAttempt(attemptPrompt);
 
       try {
-        if (!isExecutionConfigCurrent()) {
+        if (!isExecutionConfigCurrent() || (input.vibeParentConfig && !await input.vibeParentConfig.verifyConfig())) {
           throw new Error("配置选择已变化，任务未启动，请重试。");
         }
+        if (vibeNativeTurn) nativeRunRevision = deps.getTabRunRevision?.(tabId);
+        input.vibeParentTrace?.("interactive-attempt", {
+          runId, attempt: ++vibeParentAttempt, retryCount: hiddenRetryCount,
+        });
         const disposition = await runInteractiveTurn(interactiveTurnStrategies, {
           ...launch,
           grokAgentArgs: launch.cli === "grok" ? launch.grokAgentArgs : [],
+          grokSandboxProfile: launch.cli === "grok" ? launch.sandboxProfile : undefined,
           dshModelWire: launch.cli === "dsh" ? launch.dshModelWire : null,
           dshLaunch: launch.cli === "dsh" ? launch.dshLaunch : null,
           kimiModelWire: launch.cli === "kimi-code" ? launch.kimiModelWire : null,
@@ -1544,6 +1680,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           piEnvOverrides: launch.cli === "pi" ? launch.piEnvOverrides : null,
           capturePiCompactionRunner: (runner) => { completedPiRunner = runner; },
           piSession: launch.cli === "pi" ? launch.piSession : null,
+          piContinuationSessionPath,
           piSelection: piSelection && { ...piSelection, applied: () => {
             piSelection?.applied();
             piSelection = undefined;
@@ -1561,6 +1698,43 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           selectedModel,
           activeConfigId,
           configFingerprint,
+          vibeCodexChild: cli === "codex" && input.vibeChild && activeConfigId && preparingWorkspace ? {
+            beforeSend: async (effective) => {
+              if (!isCurrentChild()) {
+                throw Object.assign(new Error("委派已停止或目标配置已变化。"), { code: "STALE_OPTIONS" });
+              }
+              await input.vibeChild!.verifyBeforeSend({ cli, configId: activeConfigId, workspaceKey: preparingWorkspace,
+                freshSession: true, sessionVerified: true, boundary: { kind: "read-only" }, ...effective });
+            },
+            onSent: () => input.vibeChild!.onStarted(),
+          } : undefined,
+          vibeDshChild: cli === "dsh" && nativeChild ? {
+            binding: nativeChild, workspaceKey: preparingWorkspace, workspaceCwd,
+            profileRevision: childSelection!.revision,
+            readSelection: () => readSelection(cli),
+            isCurrent: isCurrentChild, signal: executionOptions.signal,
+          } : undefined,
+          vibeClaudeTurn: cli === "claude" && nativeChild && childSelection ? {
+            profile: { cli, workspaceKey: nativeChild.workspaceKey, configId: nativeChild.configId, profileRevision: childSelection.revision },
+            isCurrent: isCurrentChild,
+            readSelection: () => readSelection(cli),
+            getBoundary: () => isCurrentChild() ? nativeChild.boundary : undefined,
+            child: {
+              model: nativeChild.model ?? input.executionProfile?.model ?? null,
+              thinkingMode: nativeChild.thinkingMode ?? input.thinkingModeOverride ?? null,
+              verifyBeforeSend: nativeChild.verifyBeforeSend,
+              onStarted: nativeChild.onStarted,
+            },
+          } : undefined,
+          vibeGrokChild: cli === "grok" && nativeChild && childSelection && workspaceCwd ? {
+            isolatedCommand: launch.cli === "grok" ? launch.isolatedCommand : undefined,
+            binding: nativeChild, workspaceKey: nativeChild.workspaceKey, workspaceCwd, boundary: nativeChild.boundary,
+            model: nativeChild.model ?? input.executionProfile?.model ?? null,
+            thinkingMode: nativeChild.thinkingMode ?? input.thinkingModeOverride ?? null,
+            profileRevision: childSelection.revision, readSelection: () => readSelection(cli),
+            isCurrent: isCurrentChild, signal: executionOptions.signal,
+          } : undefined,
+          vibeNativeTurn,
           isolateProjectInstructions: executionOptions.isolateProjectInstructions,
           originalSessionId: target.sessionId,
           get uiSessionId() {
@@ -1690,6 +1864,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
             const entry = promptAppenderState?.entry;
             if (promptAppenderState?.token !== appenderAttempt || !entry || interactiveRunsByTabId.get(tabId) !== entry
               || !isCurrentRunActive() || entry.terminal) return;
+            // Pi reports its native agent_start here, including for children that cannot append prompts.
+            if (ready && cli === "pi" && nativeChild) nativeChild.onStarted();
             entry.appendPromptReady = ready && Boolean(entry.appendPrompt);
             sendPanelMessage({ type: "promptAppendAvailability", tabId, startedAt, available: entry.appendPromptReady });
           },
@@ -1704,7 +1880,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           loopPlusMain: loopPlusMainRuntime ? { recovery: recoveryTurn } : undefined,
           loopPlusReviewBinding: input.loopPlusReviewBinding,
           resolveCodexInteractiveSelection,
-          upsertInteractiveMapping,
+          upsertInteractiveMapping: cli === "pi"
+            ? (cli, sessionId, file) => upsertInteractiveMapping(cli, sessionId, file, { piConversationId })
+            : upsertInteractiveMapping,
           getConversationTabById,
           createMessageId,
           logInfo,
@@ -1727,15 +1905,17 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           }).catch(() => undefined);
         }
         if (!runRegistered) throw error;
+        const info = getErrorInfo(error);
         const entry = interactiveRunsByTabId.get(tabId);
         if (!entry || entry.runId !== runId) {
+          // A stopped child removes the host run entry before its native process drains.
+          if (nativeChild && info.code === "CHILD_RELEASE_FAILED") throw error;
           return;
         }
         if (recovery && !recoverySent) {
           interactiveRunsByTabId.delete(tabId);
           return;
         }
-        const info = getErrorInfo(error);
         if (entry.stopped) {
           void logInfo("runPrompt-interactive-aborted", {
             cli,
@@ -1745,6 +1925,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
             errorCode: info.code,
             errorStack: info.stack,
           });
+          if (nativeChild && info.code === "CHILD_RELEASE_FAILED") throw error;
           return;
         }
         if (originalTurnStartRejected) {
@@ -1831,6 +2012,12 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         });
         await cleanupAfterRun("error", userMessage, rawUserMessage);
         throw error;
+      } finally {
+        if (nativeChild && cli === "pi") {
+          // A cancelled or failed startup can still own the temporary runner under runId.
+          interactiveRunnerManager.disposeIfMatches("pi", runId);
+          await interactiveRunnerManager.waitForPendingDisposal("pi", runId);
+        }
       }
     }
   }

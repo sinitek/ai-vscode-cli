@@ -42,6 +42,11 @@ export type InteractiveAssistantChunkOptions = {
 };
 
 export type InteractiveTurnAttemptPort = {
+  readonly vibeCodexChild?: import("../interactive/codexRunner").CodexRunnerOptions["vibeChild"];
+  readonly vibeClaudeTurn?: import("./vibeDelegationClaude").ClaudeVibeDelegationTurn;
+  readonly vibeDshChild?: import("./vibeDelegationDsh").DshVibeChildAttempt;
+  readonly vibeGrokChild?: import("./vibeDelegationGrok").GrokVibeChildAttempt;
+  readonly vibeNativeTurn?: import("./vibeDelegationNativeOptions").VibeDelegationNativeTurn;
   readonly originalCodexThreadTurn?: import("../interactive/codexRunner").OriginalCodexThreadTurn;
   readonly loopPlusMain?: CodexStreamHandlers["loopPlusMain"];
   readonly loopPlusReviewBinding?: CodexStreamHandlers["loopPlusReviewBinding"];
@@ -53,13 +58,15 @@ export type InteractiveTurnAttemptPort = {
   readonly commandForRunner: string;
   readonly args: string[];
   readonly grokAgentArgs: string[];
+  readonly grokSandboxProfile?: import("../cli/config").GrokSandboxProfile;
   readonly dshModelWire: string | null;
   readonly dshLaunch: Pick<DshInteractiveLaunch, "agentArgs" | "env" | "isolatedHome"> | null;
   readonly kimiModelWire: string | null;
   readonly kimiLaunch: Pick<KimiInteractiveLaunch, "agentArgs" | "env" | "modeId" | "modelAlias" | "thinkingValue"> | null;
   readonly zcodeModelWire: string | null;
-  readonly zcodeLaunch: Pick<ZcodeInteractiveLaunch, "agentArgs" | "env" | "modeId" | "modelRef" | "thinkingValue"> | null;
+  readonly zcodeLaunch: Pick<ZcodeInteractiveLaunch, "agentArgs" | "env" | "modeId" | "modelRef" | "thinkingValue" | "delegation"> | null;
   readonly piSession?: import("../config/piAgentConfig").PiSessionLaunch | null;
+  readonly piContinuationSessionPath?: string | null;
   readonly piSelection?: import("./piSessionOptions").PiPendingSelection;
   readonly piProfile: import("../config/piConfig").ResolvedPiProfile | null;
   readonly piEnvOverrides: Record<string, string> | null;

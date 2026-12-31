@@ -1,8 +1,10 @@
 import { ZcodeInteractiveRunner } from "../interactive/zcodeRunner";
 import { isZcodeSessionId } from "../interactive/zcodeAppServerProtocol";
 import { normalizeRawStreamContent } from "../promptRunState";
+import { zcodeDelegationUnavailable } from "./zcodeDelegationTrustLaunch";
 import type { ZcodeInteractiveLaunch } from "./zcodeInteractiveLaunch";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
+import { assertVibeNativeTargetCurrent, assertVibeNativeThinkingAvailable, publishVibeDelegationNativeOptions, requestedVibeNativeThinking, verifyVibeDelegationNativeSend, type VibeNativeOptions } from "./vibeDelegationNativeOptions";
 
 function isRealTokenCount(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -25,6 +27,35 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
       const mappedSessionId = resolveInteractiveTurnMappedSessionId(port);
       const resumeSessionId = isZcodeSessionId(mappedSessionId) ? mappedSessionId : null;
       const model = port.zcodeModelWire ?? launch.modelRef;
+      const nativeTurn = port.vibeNativeTurn;
+      const child = nativeTurn?.child;
+      assertVibeNativeTargetCurrent(nativeTurn, !port.originalSessionId && !previousSessionId && !resumeSessionId);
+      if (launch.delegation) {
+        const { delegation } = launch;
+        if (!child || nativeTurn.profile.cli !== "zcode" || nativeTurn.profile.workspaceKey !== delegation.workspaceKey
+          || nativeTurn.profile.configId !== delegation.configId || nativeTurn.profile.profileRevision !== delegation.profileRevision
+          || (child.model !== null && child.model !== delegation.model)
+          || (child.thinkingMode !== null && child.thinkingMode !== delegation.thoughtLevel)
+          || model !== delegation.modelWire || !port.isCurrentRunActive()) throw zcodeDelegationUnavailable();
+        const runner = new ZcodeInteractiveRunner({
+          command: port.commandForRunner, cwd, model, thinkingMode: delegation.thoughtLevel,
+          modeId: launch.modeId, delegation,
+        });
+        try {
+          port.setStopCurrentTurn(() => runner.cancelTurn());
+          port.syncInteractiveRunEntry(port.stopFn);
+          await runner.start();
+          assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
+          await runner.verifyDelegationBeforeSend();
+          assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
+          // The owned MCP process and its draft preview cover one source.
+          // ZCode cannot attest the complete set of sources before first turn.
+          throw zcodeDelegationUnavailable();
+        } finally {
+          await runner.dispose();
+        }
+      }
+      const thinkingValue = child ? null : launch.thinkingValue;
       const runner = uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateZcodeRunner({
           sessionId: uiSessionIdAtStart,
@@ -33,7 +64,7 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           agentArgs: launch.agentArgs,
           cwd,
           thinkingMode: port.thinkingMode,
-          thinkingValue: launch.thinkingValue,
+          thinkingValue,
           interactiveMode: port.interactiveMode,
           model,
           modeId: launch.modeId,
@@ -45,7 +76,7 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           agentArgs: launch.agentArgs,
           cwd,
           model,
-          thinkingMode: launch.thinkingValue,
+          thinkingMode: thinkingValue,
           modeId: launch.modeId,
           localSessionId: null,
           env: launch.env,
@@ -77,6 +108,7 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
         return "return";
       }
       const assertRunAndRunnerOwnership = (): void => {
+        assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
         if (!port.isCurrentRunActive()
           || (uiSessionIdAtStart && !port.interactiveRunnerManager.hasZcodeRunner(uiSessionIdAtStart, runner))) {
           throw createZcodeRunnerOwnershipError();
@@ -84,11 +116,32 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
       };
       assertRunAndRunnerOwnership();
       const started = await runner.start();
+      assertVibeNativeTargetCurrent(nativeTurn, !started.resumed);
       assertRunAndRunnerOwnership();
       if (model) {
-        await runner.setModel(model, launch.thinkingValue);
-      } else if (launch.thinkingValue && runner.getSettings().thinkingOptions.includes(launch.thinkingValue)) {
-        await runner.setThoughtLevel(launch.thinkingValue);
+        await runner.setModel(model, thinkingValue);
+      } else if (thinkingValue && runner.getSettings().thinkingOptions.includes(thinkingValue)) {
+        await runner.setThoughtLevel(thinkingValue);
+      }
+      const readOptions = (): VibeNativeOptions | null => {
+        const current = runner.getConfirmedSettings();
+        return current && {
+          model: current.model, modelOptions: current.modelOptions.map((value) => ({ value, label: value })),
+          thinkingMode: current.thinking, thinkingLevels: current.thinkingOptions,
+          thinkingStatus: current.thinkingAdvertisement ?? "unknown", modeId: current.modeId,
+        };
+      };
+      if (nativeTurn && child) {
+        await runner.refreshConfirmedSettings();
+        assertRunAndRunnerOwnership();
+        const requestedThinking = requestedVibeNativeThinking(nativeTurn);
+        if (requestedThinking !== null) {
+          assertVibeNativeThinkingAvailable(readOptions(), requestedThinking);
+          await runner.setThoughtLevel(requestedThinking);
+          await runner.refreshConfirmedSettings();
+        }
+      } else if (nativeTurn && !runner.getConfirmedSettings()) {
+        await runner.refreshConfirmedSettings().catch(() => undefined);
       }
       assertRunAndRunnerOwnership();
       const settings = runner.getSettings();
@@ -135,6 +188,20 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
         modeId: runner.getSettings().modeId,
       });
       const zcodeToolMessageIds = new Map<string, string>();
+      if (nativeTurn) {
+        const session = { tabId: port.tabId, sessionId: started.sessionId, freshSession: !previousSessionId && !started.resumed };
+        const tab = port.getConversationTabById(port.tabId);
+        const isLive = () => Boolean(tab && port.getConversationTabById(port.tabId) === tab && tab.cli === "zcode"
+          && tab.sessionId === uiSessionId && uiSessionId && runner.isReusable() && runner.getSessionId() === session.sessionId
+          && port.interactiveRunnerManager.hasZcodeRunner(uiSessionId, runner));
+        if (child) {
+          // ZCode's approval modes leave project tools and plugins outside a write sandbox.
+          await verifyVibeDelegationNativeSend(nativeTurn, session,
+            () => isLive() && port.isCurrentRunActive() ? readOptions() : null, undefined);
+        } else if (port.isCurrentRunActive()) {
+          publishVibeDelegationNativeOptions(nativeTurn, session, runner, isLive, readOptions);
+        }
+      }
       const result = await runner.prompt(port.attemptPrompt, {
         onAssistantDelta: (text) => {
           if (port.isCurrentRunActive()) {

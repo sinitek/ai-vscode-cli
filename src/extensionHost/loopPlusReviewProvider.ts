@@ -88,7 +88,11 @@ function reviewOutputTokens(reportCount: number): number {
   return 8_192 * Math.min(CLONE_REVIEW_EVENTS_PER_SESSION, Math.max(1, reportCount));
 }
 
-type ResponsesReviewProvider = Readonly<{ model: string; responseModel?: string; apiKey: string; responseUrl?: string;
+// Reviews pin a single observed model. A caller with a verified alias can also
+// supply the exact provider name that the same request may report.
+type ResponseModel = string | readonly string[];
+
+type ResponsesReviewProvider = Readonly<{ model: string; responseModel?: ResponseModel; apiKey: string; responseUrl?: string;
   project?: string; organization?: string; serviceTier?: string }>;
 
 function valueKind(value: unknown): string {
@@ -425,9 +429,12 @@ async function readCompletedResponseEvent(chunks: AsyncIterable<Uint8Array>, rep
   fail("provider-stream-ended", report, detail("response.stream", "response.completed event", "closed-without-completion"));
 }
 
-function validateModel(result: Record<string, unknown>, responseModel: string | undefined,
+function validateModel(result: Record<string, unknown>, responseModel: ResponseModel | undefined,
   protocol: ProviderResponseDiagnostic["protocol"], report: ReportProviderDiagnostic | undefined): void {
-  if (responseModel !== undefined && result.model !== responseModel) {
+  if (responseModel === undefined) return;
+  const matches = typeof responseModel === "string" ? result.model === responseModel
+    : typeof result.model === "string" && responseModel.includes(result.model);
+  if (!matches) {
     fail("provider-model-mismatch", report,
       responseDetail(protocol, "validate", "response.model", "matches configured main-session model",
         `mismatch (${valueKind(result.model)})`, { modelMatched: false }));
@@ -621,7 +628,7 @@ export async function responseText(binding: ResponsesReviewProvider, prompt: str
 
 /** Only the host-built frozen prompt crosses the provider boundary. */
 export async function grokResponseText(provider: GrokReviewProvider,
-  responseModel: string, prompt: string, effort: string, signal: AbortSignal, reportDiagnostic?: ReportProviderDiagnostic, reportCount = 1,
+  responseModel: ResponseModel, prompt: string, effort: string, signal: AbortSignal, reportDiagnostic?: ReportProviderDiagnostic, reportCount = 1,
   providerRequest: ReviewProviderRequest = requestReviewProvider): Promise<string> {
   if (provider.backend === "responses") {
     return responseText({ apiKey: provider.apiKey, model: provider.wireModel, responseModel, responseUrl: provider.url },
@@ -659,11 +666,7 @@ export async function grokResponseText(provider: GrokReviewProvider,
     fail(providerErrorFailure(error, "provider-stream-failed"), report,
       responseDetail(protocol, "validate", "response.error", "absent", "present", error));
   }
-  if (result.model !== responseModel) {
-    fail("provider-model-mismatch", report,
-      responseDetail(protocol, "validate", "response.model", "matches main-session model", `mismatch (${valueKind(result.model)})`,
-        { modelMatched: false }));
-  }
+  validateModel(result, responseModel, protocol, report);
   let answer: unknown;
   if (anthropic) {
     if (result.stop_reason === "refusal") {

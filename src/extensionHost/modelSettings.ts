@@ -5,7 +5,10 @@ import * as vscode from "vscode";
 import { createHash } from "crypto";
 import { parse as parseToml } from "@iarna/toml";
 import { getCliCommand, getThinkingMode } from "../cli/config";
+import { getCliDisplayName } from "../cli/installer";
+import { resolveCliCommand } from "../cli/commandResolution";
 import { normalizeThinkingModeForCli } from "../cli/thinkingMode";
+import { parseCodexConfigModel } from "../cli/codexConfigModel";
 import { createCodeGraphInstallController } from "./codeGraphInstallController";
 import { inspectCodeGraphStatus } from "../cli/codegraphStatus";
 import { resolveOpenCodeModelForConfig } from "../cli/modelArgs";
@@ -14,9 +17,12 @@ import { normalizeOpenCodeModelRole, parseOpenCodeConfigModels, toOpenCodeConfig
 import { type OpenCodeThinkingCapability } from "../cli/openCodeModelCapabilities";
 import { isOpenCodeThinkingEffort, normalizeOpenCodeThinkingEffort, OPENCODE_THINKING_EFFORTS } from "../cli/openCodeThinkingEffort";
 import * as configService from "../config/configService";
-import { type DshConfigModels, type DshReasoningOption } from "../cli/dshConfigModels";
-import { type GrokConfigModels } from "../cli/grokConfigModels";
-import { changeKimiCodeConfigModelList, type KimiCodeConfigModels, type KimiCodeModelListChange } from "../config/kimiCodeConfig";
+import { parseDshConfigModels, readDshModelWireForRun, type DshConfigModels, type DshReasoningOption } from "../cli/dshConfigModels";
+import { parseGrokConfigModels, type GrokConfigModels } from "../cli/grokConfigModels";
+import { changeKimiCodeConfigModelList, parseKimiCodeConfigModels, type KimiCodeConfigModels, type KimiCodeModelListChange } from "../config/kimiCodeConfig";
+import { getCanonicalConfigContent } from "../config/configprofilenormalization";
+import { projectPiLoopModels } from "../config/piConfig";
+import { readZcodeConfigModels } from "../config/zcodeConfig";
 import { ConfiguredModelRepository } from "../config/configuredModelRepository";
 import { LOOP_MAIN_AI_FAILURE_LIMIT } from "../loopMainFailure";
 import { resolveLoopPlusDecisionSubtaskMax } from "../loopPlusDecision";
@@ -25,6 +31,10 @@ import { getLongTermMemoryRuntimeDisableReason, isLongTermMemoryRuntimeEnabled, 
 import { resolveWorkspaceMemoryPaths } from "../memory/memoryPaths";
 import { ensureWorkspaceHarnessScaffold } from "../workspaceScaffold";
 import { createCliModelSelectionStrategies } from "./cliModelSelectionStrategies";
+import { createVibeDelegationCapabilities, createVibeSelection, projectVibeDelegationNativeOptions } from "./vibeDelegationCapabilities";
+import { projectVibeModelSelection, projectVibeOpenCodeModelSelection, projectVibeThinkingSelection } from "../webview/viewContentScript/cliModelStrategies";
+import type { VibeDelegationCapabilityService } from "../vibeDelegationTypes";
+import { isCliEnabled } from "../toolSettings";
 import { buildModelState as buildModelSelectionState, deleteCliModelFromStore, ensureCliModelStore as ensureCliModelSelectionStore, getEffectiveCliArgs as getEffectiveCliArgsFromStore, getLoopRoleExplicitModelFromStore, getOpenCodeRoleModelFromStore, getOpenCodeRoleVariantFromStore, getSelectedLoopFullstackCliFromStore, getSelectedLoopFullstackThinkingFromStore, getSelectedLoopSubtaskCliFromStore, getSelectedLoopSubtaskModeFromStore, getSelectedLoopFrontendCliFromStore, selectLoopFrontendCliInStore, selectLoopFullstackCliInStore, selectLoopSubtaskModeInStore, getSelectedLoopThinkingModeFromStore, loadModelStore as loadModelSelectionStore, loopFullstackRoleNeedsSeed, markLoopFullstackRoleSeededInStore, mergeUniqueModelNames, moveCliModelInStore, normalizeCliModelName, readModelStore as readModelSelectionStore, renameCliModelInStore, selectCliModelInStore, selectLoopSubtaskCliInStore, setLoopRoleExplicitModelInStore, setOpenCodeRoleModelInStore, setOpenCodeRoleVariantInStore, setOpenCodeVariantInStore, setSelectedLoopFrontendThinkingInStore, setSelectedLoopFullstackThinkingInStore, setSelectedLoopThinkingModeInStore, writeModelStore as writeModelSelectionStore, type CliModelStore, type LoopPlusConfigRole, type ModelSelectionStoreState } from "../modelSelectionStore";
 import type { LoopSubtaskMode } from "../loopPlusSubtaskMode";
 import { setPromptHistoryGlobalInStore } from "../promptHistoryStore";
@@ -45,6 +55,22 @@ import { isPlainObject, parseJsonObjectText, type JsonObject } from "../shared/j
 import { resolveDshActivePatchPath, resolveGrokConfigPath, resolveKimiCodeConfigPath } from "../shared/userHomePaths";
 import { createKeyedStateOwnershipCoordinator, type StateOwnershipFields } from "./modelSettingsStateOwnership";
 
+export type VibeDelegationTargetIdentity = Readonly<{
+  cli: CliName;
+  workspaceKey: string;
+  configuredCommand: string;
+  resolvedCommand: string;
+  configId: string;
+  profileRevision: string;
+}>;
+
+export type VibeDelegationTargetRestriction = {
+  target: VibeDelegationTargetIdentity;
+  scope: "all-grants";
+  /** User-facing reason for the absence of an enforceable launch path. */
+  reason: string;
+};
+
 export type ModelSettingsHostDeps = {
   getCurrentCli: () => CliName; setCurrentCli: (cli: CliName) => void;
   getModelStore: () => CliModelStore; setModelStore: (store: CliModelStore) => void;
@@ -52,6 +78,10 @@ export type ModelSettingsHostDeps = {
   getPromptHistoryStore: () => PromptHistoryStore; setPromptHistoryStore: (store: PromptHistoryStore) => void;
   getModelSelectionStoreState: () => ModelSelectionStoreState;
   getActiveWorkspaceKey: () => string;
+  /** Read known restrictions without starting a CLI or preparing a session.
+   * Return undefined when support is partial or depends on the parent turn, grant or session.
+   */
+  readVibeDelegationTargetRestriction?: (target: VibeDelegationTargetIdentity) => VibeDelegationTargetRestriction | undefined;
   getConfigHeartbeatSnapshot: () => ConfigHeartbeatSnapshot | null;
   getOpenCodeThinkingState: () => OpenCodeThinkingState & Pick<OpenCodeThinkingCapability, "configuredDefaultVariant">; setOpenCodeThinkingState: (state: OpenCodeThinkingState & Pick<OpenCodeThinkingCapability, "configuredDefaultVariant">) => void;
   getOpenCodeSmallThinkingState: () => OpenCodeThinkingState & Pick<OpenCodeThinkingCapability, "configuredDefaultVariant">; setOpenCodeSmallThinkingState: (state: OpenCodeThinkingState & Pick<OpenCodeThinkingCapability, "configuredDefaultVariant">) => void;
@@ -749,9 +779,9 @@ function isLoopTaskBlockedByMainAiFailureLimit(
   return isLoopTaskBlockedByMainAiFailureLimitWithLimit(task, LOOP_MAIN_AI_FAILURE_LIMIT);
 }
 
-function getWorkspaceThinkingMode(cli: CliName): ThinkingMode {
-  if (workspaceSettings.thinkingMode && isThinkingMode(workspaceSettings.thinkingMode)) {
-    return normalizeThinkingModeForCli(cli, workspaceSettings.thinkingMode);
+function getWorkspaceThinkingMode(cli: CliName, settings = workspaceSettings): ThinkingMode {
+  if (settings.thinkingMode && isThinkingMode(settings.thinkingMode)) {
+    return normalizeThinkingModeForCli(cli, settings.thinkingMode);
   }
   return getThinkingMode(cli);
 }
@@ -760,8 +790,8 @@ function getCliModelThinkingKey(model: string | null): string {
   return normalizeCliModelName(model) ?? DEFAULT_MODEL_STORE_KEY;
 }
 
-function getStoredCliModelThinkingMode(cli: CliName, model: string | null): ThinkingMode | null {
-  const cliThinking = modelStore?.thinkingByCliAndModel?.[cli];
+function getStoredCliModelThinkingMode(cli: CliName, model: string | null, store = modelStore): ThinkingMode | null {
+  const cliThinking = store?.thinkingByCliAndModel?.[cli];
   if (!cliThinking || typeof cliThinking !== "object") {
     return null;
   }
@@ -1158,8 +1188,22 @@ async function resolveDshModelForRun(selectedModel: string | null): Promise<stri
   return configuredModels.resolveDshModelForRun(selectedModel, getActiveConfigIdForCli("dsh"));
 }
 
-async function resolveDshModelWireForRun(selectedModel: string | null): Promise<string> {
-  return configuredModels.resolveDshModelWireForRun(selectedModel, getActiveConfigIdForCli("dsh"));
+async function resolveDshModelWireForRun(selectedModel: string | null, configId?: string | null): Promise<string> {
+  if (configId === undefined) {
+    return configuredModels.resolveDshModelWireForRun(selectedModel, getActiveConfigIdForCli("dsh"));
+  }
+  const staleOptions = () => Object.assign(new Error("目标 DSH 激活档案已变化，请重新查询委派选项。"), { code: "STALE_OPTIONS" });
+  const readSelection = () => configService.readSharedConfigSelection("dsh").catch(() => null);
+  const selection = await readSelection();
+  if (!configId || !selection?.ready || selection.configId !== configId || !selection.revision) {
+    throw staleOptions();
+  }
+  const profile = await configService.getConfigById("dsh", configId);
+  const current = await readSelection();
+  if (profile?.id !== configId || !current?.ready || current.configId !== configId || current.revision !== selection.revision) {
+    throw staleOptions();
+  }
+  return readDshModelWireForRun(parseDshConfigModels(profile.content ?? profile.configContent ?? ""), selectedModel);
 }
 
 async function resolveGrokModelForRun(selectedModel: string | null): Promise<string> {
@@ -1211,6 +1255,140 @@ function getManagedModelOptionsForCli(cli: CliName, configId: string | null = ge
 
 function getModelOptionsForCli(cli: CliName, configId: string | null = getActiveConfigIdForCli(cli)): string[] {
   return cliModelSelectionStrategies[cli].getModelOptions(modelStore, configId);
+}
+
+function readVibeDelegationRestrictionReason(target: VibeDelegationTargetIdentity): string | undefined {
+  try {
+    const restriction = deps.readVibeDelegationTargetRestriction?.(target);
+    if (restriction?.scope !== "all-grants") return undefined;
+    const known = restriction.target;
+    if (known.cli !== target.cli || known.workspaceKey !== target.workspaceKey
+      || known.configuredCommand !== target.configuredCommand || known.resolvedCommand !== target.resolvedCommand
+      || known.configId !== target.configId || known.profileRevision !== target.profileRevision) return undefined;
+    return restriction.reason.trim() || undefined;
+  } catch {
+    // Failure to read a restriction is not evidence of a blocked target.
+    return undefined;
+  }
+}
+
+async function createVibeDelegationCapabilityService(): Promise<VibeDelegationCapabilityService> {
+  return createVibeDelegationCapabilities({
+    async readTarget(cli) {
+      const currentWorkspaceKey = deps.getActiveWorkspaceKey();
+      const shared = await configService.readSharedConfigSelection(cli).catch(() => undefined);
+      const configId = shared?.ready ? shared.configId : null;
+      const profile = configId ? await configService.getConfigById(cli, configId) : null;
+      const enabled = isCliEnabled(cli, readToolSettings());
+      const configuredCommand = getCliCommand(cli);
+      const command = resolveCliCommand(configuredCommand);
+      const installed = Boolean(command);
+      const active = Boolean(profile);
+      let unavailableReason = !enabled ? "CLI 已在设置中停用。"
+        : !installed ? "未找到已配置的 CLI 命令。"
+        : shared === undefined ? "无法读取当前 CLI 的激活配置状态。"
+        : !configId ? "当前 CLI 尚无已确认的激活配置。"
+        : !active ? "激活档案不存在或无法读取。" : undefined;
+      if (!unavailableReason && command && configId && shared?.ready && currentWorkspaceKey === deps.getActiveWorkspaceKey()) {
+        unavailableReason = readVibeDelegationRestrictionReason({
+          cli, workspaceKey: currentWorkspaceKey, configuredCommand, resolvedCommand: command.command,
+          configId, profileRevision: shared.revision,
+        });
+      }
+      return {
+        workspaceKey: currentWorkspaceKey,
+        configId,
+        profileRevision: shared?.revision ?? null,
+        capability: {
+          cli, displayName: getCliDisplayName(cli),
+          enabled, installed, active,
+          availability: unavailableReason ? "unavailable" : "pending_verification",
+          reason: unavailableReason ?? "委派执行权限需按本轮工作区和授权范围核验。",
+        },
+      };
+    },
+    async readOptions(target, input) {
+      const cli = input.cli;
+      const configId = target.configId;
+      const profile = configId ? await configService.getConfigById(cli, configId) : null;
+      const configContent = profile ? getCanonicalConfigContent(profile) : "";
+      if (configId && !profile) {
+        return { source: "none", model: createVibeSelection([], null, {}, null, false), thinkingMode: createVibeSelection([], null, {}, null, false), reason: "无法读取激活档案。", availability: "unavailable" };
+      }
+      const pi = cli === "pi" && configId
+        ? await configService.readPiProfileModelConfig(configId).then(projectPiLoopModels).catch(() => undefined) : undefined;
+      const shared = await configService.readSharedConfigSelection(cli).catch(() => undefined);
+      if (shared === undefined) {
+        return { source: "none", model: createVibeSelection([], null), thinkingMode: createVibeSelection([], null),
+          availability: "unavailable", reason: "无法读取当前 CLI 的激活配置状态。" };
+      }
+      if (target.workspaceKey !== deps.getActiveWorkspaceKey()
+        || (shared?.revision ?? null) !== target.profileRevision || (shared?.ready ? shared.configId : null) !== configId) {
+        return { source: "none", model: createVibeSelection([], null), thinkingMode: createVibeSelection([], null),
+          availability: "unavailable", reason: "工作区或激活档案已变化，请重新查询。" };
+      }
+      const store = deps.getModelStore();
+      const settings = deps.getWorkspaceSettings();
+      if (cli === "opencode") {
+        const parsed = parseOpenCodeConfigModels(configContent);
+        const mainModel = configId
+          ? getOpenCodeRoleModelFromStore(store, configId, "main") ?? parsed.mainModelRef
+          : parsed.mainModelRef;
+        const selected = input.model ?? mainModel;
+        const variant = selected ? getOpenCodeRoleVariantFromStore(store, configId, selected, "main") : null;
+        const model = projectVibeOpenCodeModelSelection(parsed.candidates, selected, mainModel);
+        if (parsed.issues.length) model.reason = parsed.issues[0].message;
+        return {
+          source: configId ? "profile" : "none",
+          model,
+          thinkingMode: { ...projectVibeThinkingSelection(cli, variant), editable: Boolean(selected) },
+        };
+      }
+      const grok = cli === "grok" ? parseGrokConfigModels(configContent) : undefined;
+      const dsh = cli === "dsh" ? parseDshConfigModels(configContent) : undefined;
+      const kimi = cli === "kimi-code" ? parseKimiCodeConfigModels(configContent) : undefined;
+      const zcode = cli === "zcode" ? readZcodeConfigModels(configContent) : undefined;
+      const codexModel = cli === "codex" ? parseCodexConfigModel(configContent) : null;
+      const strategy = createCliModelSelectionStrategies({
+        getCodexConfigModel: () => codexModel,
+        getGrokConfigModels: () => grok,
+        resolveDefaultGrokStoreKey: () => `grok:${resolveGrokConfigPath()}`,
+        getDshConfigModels: () => dsh,
+        getKimiCodeConfigModels: () => kimi,
+        getZcodeConfigModels: () => zcode,
+        getPiLoopModels: () => pi,
+      })[cli];
+      const modelOptions = strategy.getModelOptions(store, configId);
+      const selected = cli === "claude" ? null : input.model ?? strategy.getSelectedModel(store, configId);
+      const profileOptions = grok ?? dsh ?? kimi ?? zcode ?? pi;
+      const labels = profileOptions?.labels ?? {};
+      const thinkingPreference = (model: string | null) =>
+        getStoredCliModelThinkingMode(cli, model, store) ?? getWorkspaceThinkingMode(cli, settings);
+      if (cli === "kimi-code" || cli === "zcode" || cli === "pi") {
+        return projectVibeDelegationNativeOptions(target, { ...input, cli }, {
+          models: cli === "pi" ? pi?.models ?? [] : modelOptions,
+          labels,
+          selected: selected ?? profileOptions?.defaultModel ?? null,
+          defaultModel: profileOptions?.defaultModel ?? null,
+          thinkingPreference,
+        });
+      }
+      const model = projectVibeModelSelection(cli, modelOptions, labels, selected, codexModel ?? profileOptions?.defaultModel);
+      // The panel represents inheritance with an empty option. It is metadata
+      // in the query protocol, where a model override must be a nonempty ID.
+      model.options = model.options.filter((option) => option.value !== "");
+      model.editable = model.options.some((option) => option.enabled);
+      const reasoning = dsh?.reasoningOptionsByModelId;
+      const dshModelKey = Object.keys(reasoning ?? {}).find((candidate) => candidate.toLowerCase() === model.selected?.toLowerCase());
+      return {
+        source: configId ? "profile" : "none",
+        ...(cli === "grok" && !model.selected ? { availability: "unavailable" as const,
+          reason: "Grok 当前没有可用于只读委派的激活模型。" } : {}),
+        model,
+        thinkingMode: projectVibeThinkingSelection(cli, thinkingPreference(model.selected), dshModelKey ? reasoning?.[dshModelKey] : undefined),
+      };
+    },
+  });
 }
 
 function selectCliModel(cli: CliName, model: string | null, configId: string | null = getActiveConfigIdForCli(cli)): void {
@@ -1700,6 +1878,7 @@ function collectWorkspaceKeysForPromptHistoryCleanup(): string[] {
 }
 
 return {
+  createVibeDelegationCapabilityService: wrap(createVibeDelegationCapabilityService, []),
   getOpenCodeThinkingStateForRole: wrap(getOpenCodeThinkingStateForRole, (role) => normalizeOpenCodeModelRole(role) === "subtask" ? ["openCodeSmallThinkingState"] : ["openCodeThinkingState"]),
   setOpenCodeThinkingStateForRole: wrap(setOpenCodeThinkingStateForRole, (role) => normalizeOpenCodeModelRole(role) === "subtask" ? ["openCodeSmallThinkingState"] : ["openCodeThinkingState"]),
   persistOpenCodeVariant: wrap(persistOpenCodeVariant, ['modelStore']),

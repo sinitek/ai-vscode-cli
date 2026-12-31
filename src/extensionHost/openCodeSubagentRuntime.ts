@@ -1,3 +1,7 @@
+import { applyOpenCodeServerAuthEnvironment } from "../cli/openCodeRunArgs";
+import { randomBytes } from "crypto";
+import * as http from "http";
+import * as https from "https";
 import type { RunProcess } from "../cli/commandRunner";
 import type {
   OpenCodeSubagentConnection,
@@ -9,6 +13,31 @@ import type {
 } from "./promptExecutionShared";
 
 type OpenCodeSubagentRuntimeLogPayload = Record<string, unknown>;
+
+function requestOwnershipStatus(connection: OpenCodeSubagentConnection, directory: string, authorized: boolean): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const url = new URL("/config", `${connection.serverUrl.replace(/\/+$/u, "")}/`);
+    url.searchParams.set("directory", directory);
+    const client = url.protocol === "https:" ? https : http;
+    const request = client.get(url, {
+      ...(authorized && connection.authorization ? { headers: { Authorization: connection.authorization } } : {}),
+    }, (response) => {
+      response.resume();
+      response.once("end", () => resolve(response.statusCode ?? 0));
+    });
+    request.setTimeout(2000, () => request.destroy(new Error("opencode-managed-owner-check-timeout")));
+    request.once("error", reject);
+  });
+}
+
+async function verifyOpenCodeSubagentOwnership(connection: OpenCodeSubagentConnection, directory: string): Promise<boolean> {
+  try {
+    if (await requestOwnershipStatus(connection, directory, false) !== 401) return false;
+    return await requestOwnershipStatus(connection, directory, true) === 200;
+  } catch {
+    return false;
+  }
+}
 
 type OpenCodeSubagentServerHandlers = {
   onStderr?: (content: string) => void;
@@ -33,6 +62,7 @@ export type PrepareOpenCodeSubagentRuntimeOptions = {
   runId: string;
   runtime: OpenCodeRuntimePreparation;
   isolateProjectInstructions?: boolean;
+  signal?: AbortSignal;
 };
 
 export type OpenCodeSubagentRuntimeDeps = {
@@ -50,6 +80,7 @@ export type OpenCodeSubagentRuntimeDeps = {
     connection: OpenCodeSubagentConnection,
     directory: string,
   ) => Promise<void>;
+  verifyOwnership?: (connection: OpenCodeSubagentConnection, directory: string) => Promise<boolean>;
   buildServerProcessLabel: (runId: string) => string;
   getDefaultDirectory: () => string;
   logDebug: (event: string, payload: OpenCodeSubagentRuntimeLogPayload) => void;
@@ -64,23 +95,6 @@ export function createDisabledOpenCodeSubagentMonitor(): OpenCodeSubagentMonitor
     finish: () => undefined,
     dispose: () => undefined,
   };
-}
-
-function applyBasicAuthEnvOverrides(
-  envOverrides: Record<string, string>,
-  authorization: string | undefined,
-): Record<string, string> {
-  const nextEnvOverrides = { ...envOverrides };
-  if (!authorization?.startsWith("Basic ")) {
-    return nextEnvOverrides;
-  }
-  const credentials = Buffer.from(authorization.slice("Basic ".length), "base64").toString("utf8");
-  const separatorIndex = credentials.indexOf(":");
-  if (separatorIndex >= 0) {
-    nextEnvOverrides.OPENCODE_SERVER_USERNAME = credentials.slice(0, separatorIndex);
-    nextEnvOverrides.OPENCODE_SERVER_PASSWORD = credentials.slice(separatorIndex + 1);
-  }
-  return nextEnvOverrides;
 }
 
 export function createOpenCodeSubagentRuntimePreparer(
@@ -104,13 +118,27 @@ export function createOpenCodeSubagentRuntimePreparer(
         };
       }
 
-      const managedServerEnvOverrides = applyBasicAuthEnvOverrides(
+      if (options.signal?.aborted) throw new Error("opencode-managed-cancelled");
+
+      // Each process gets an unshared capability. A listener that already owns
+      // the port cannot pass readiness, and a later replacement cannot accept
+      // this connection's requests.
+      const username = `vibe-${randomBytes(12).toString("hex")}`;
+      const password = randomBytes(32).toString("hex");
+      const ownedConnection: OpenCodeSubagentConnection = Object.freeze({
+        ...connection,
+        authorization: `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`,
+      });
+      const verifyOwnership = deps.verifyOwnership ?? verifyOpenCodeSubagentOwnership;
+      const managedServerEnvOverrides = applyOpenCodeServerAuthEnvironment(
         options.runtime.envOverrides,
-        connection.authorization,
+        ownedConnection.authorization,
       );
 
-      let disposed = false;
       let serverReady = false;
+      let releasePromise: Promise<boolean> | undefined;
+      let processActive = true;
+      let abortOwner: (() => void) | undefined;
       let rejectServerLifecycle: ((error: Error) => void) | null = null;
       const serverLifecycleFailure = new Promise<never>((_resolve, reject) => {
         rejectServerLifecycle = reject;
@@ -120,7 +148,7 @@ export function createOpenCodeSubagentRuntimePreparer(
           if (content.trim()) {
             deps.logDebug("opencode-subagent-server-stderr", {
               runId: options.runId,
-              port: connection.serverPort,
+              port: ownedConnection.serverPort,
               contentLength: content.length,
             });
           }
@@ -128,7 +156,7 @@ export function createOpenCodeSubagentRuntimePreparer(
         onError: (error) => {
           deps.logError("opencode-subagent-server-error", {
             runId: options.runId,
-            port: connection.serverPort,
+            port: ownedConnection.serverPort,
             error: error.message,
           });
           if (!serverReady) {
@@ -136,9 +164,10 @@ export function createOpenCodeSubagentRuntimePreparer(
           }
         },
         onExit: (code) => {
+          processActive = false;
           deps.logInfo("opencode-subagent-server-exit", {
             runId: options.runId,
-            port: connection.serverPort,
+            port: ownedConnection.serverPort,
             code,
           });
           if (!serverReady) {
@@ -157,34 +186,70 @@ export function createOpenCodeSubagentRuntimePreparer(
         processLabel: deps.buildServerProcessLabel(options.runId),
       });
       managedServerProcess = serverProcess;
+      void serverProcess.lifecycle?.then(() => { processActive = false; });
       if (!serverProcess.pid) {
         throw new Error("OpenCode server process did not start.");
       }
 
-      await Promise.race([
-        deps.waitForServerReady(connection, directory),
-        serverLifecycleFailure,
-      ]);
+      let removeAbortListener = (): void => undefined;
+      const cancellation = options.signal
+        ? new Promise<never>((_resolve, reject) => {
+          const rejectCancelled = () => reject(new Error("opencode-managed-cancelled"));
+          removeAbortListener = () => options.signal?.removeEventListener("abort", rejectCancelled);
+          options.signal?.addEventListener("abort", rejectCancelled, { once: true });
+          if (options.signal?.aborted) rejectCancelled();
+        })
+        : new Promise<never>(() => undefined);
+      try {
+        await Promise.race([
+          deps.waitForServerReady(ownedConnection, directory),
+          serverLifecycleFailure,
+          cancellation,
+        ]);
+      } finally {
+        removeAbortListener();
+      }
+      if (!await verifyOwnership(ownedConnection, directory)) {
+        throw new Error("opencode-managed-owner-verification-failed");
+      }
       serverReady = true;
       deps.logInfo("opencode-subagent-server-ready", {
         runId: options.runId,
-        port: connection.serverPort,
+        port: ownedConnection.serverPort,
         pid: serverProcess.pid ?? null,
       });
+      if (options.signal) {
+        abortOwner = () => { void release(); };
+        options.signal.addEventListener("abort", abortOwner, { once: true });
+        if (options.signal.aborted) void release();
+      }
       return {
-        connection,
+        connection: ownedConnection,
         endpointSource: "managed-server",
         error: null,
         dispose: () => {
-          if (disposed) {
-            return;
-          }
-          disposed = true;
-          serverProcess.kill();
+          void release();
         },
+        release,
+        isOwned: () => processActive,
+        verifyOwnership: async () => processActive && await verifyOwnership(ownedConnection, directory),
       };
+
+      function release(): Promise<boolean> {
+        if (releasePromise) return releasePromise;
+        processActive = false;
+        if (abortOwner) options.signal?.removeEventListener("abort", abortOwner);
+        serverProcess.kill();
+        releasePromise = serverProcess.lifecycle
+          ? serverProcess.lifecycle.then((evidence) => evidence.processTerminal.status === "confirmed"
+            && evidence.streams.status === "confirmed"
+            && (evidence.temp?.status === "confirmed" || evidence.temp?.status === "not-applicable"), () => false)
+          : Promise.resolve(false);
+        return releasePromise;
+      }
     } catch (error) {
       managedServerProcess?.kill();
+      if (managedServerProcess?.lifecycle) await managedServerProcess.lifecycle.catch(() => undefined);
       const normalizedError = error instanceof Error ? error : new Error(String(error));
       deps.logError("opencode-subagent-server-unavailable", {
         runId: options.runId,

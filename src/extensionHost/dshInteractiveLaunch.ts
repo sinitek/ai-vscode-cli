@@ -139,6 +139,7 @@ export async function prepareDshIsolatedLaunch(input: {
   sessionKey: string;
   parentEnv?: NodeJS.ProcessEnv;
   patchSourcePath?: string | null;
+  expectedProfileId?: string;
 }): Promise<DshInteractiveLaunch> {
   const parentEnv = input.parentEnv ?? process.env;
   const paths = resolveDshConfigPaths(parentEnv);
@@ -146,6 +147,12 @@ export async function prepareDshIsolatedLaunch(input: {
   const sourcePath = input.patchSourcePath ?? await readActivePatchPath(paths);
   if (!sourcePath) {
     throw new Error("DSH profile patch is not active.");
+  }
+  if (input.expectedProfileId) {
+    const activation = await readDshActivation(paths);
+    if (activation.activeProfileId !== input.expectedProfileId) {
+      throw new Error("DSH active profile does not match the delegated target.");
+    }
   }
   const sourcePatchText = await fs.readFile(sourcePath, "utf8");
   let activeProfile: Extract<ReturnType<typeof commitDshDocument>, { ok: true }> | null = null;

@@ -242,6 +242,34 @@ test("normalizes legacy verified models and keeps custom reasoning opt-in", () =
   assert.match(parseDshConfigModels(JSON.stringify(custom)).error ?? "", /reasoningEfforts/);
 });
 
+test("keeps explicitly configured DeepSeek reasoning subsets in the document, patch, and options", () => {
+  const profile = JSON.parse(EXAMPLE);
+  const lowOnly = { ...profile.models[0], id: "fixture/low-only", reasoningEfforts: { low: "low" } };
+  profile.models = [lowOnly, ...profile.models];
+  const content = JSON.stringify(profile);
+  const committed = commitDshProfileDocument(content);
+  assert.ok(committed.ok, committed.ok ? undefined : committed.error);
+  assert.deepEqual(committed.document.models[0].reasoningEfforts, { low: "low" });
+  assert.deepEqual(commitDshProfileDocument(committed.content), committed);
+  assert.match(serializeDshPatchYaml(committed.document), /reasoningEfforts:\n +low: low\n +compat:/);
+  assert.deepEqual(parseDshConfigModels(content).reasoningOptionsByModelId, {
+    "fixture/low-only": ["low"],
+    [DSH_VERIFIED_MODEL_ID]: [...DSH_REASONING_OPTIONS],
+  });
+});
+
+test("rejects empty or invalid reasoning subsets and still requires DeepSeek compat for custom models", () => {
+  const profile = JSON.parse(EXAMPLE);
+  const model = { ...profile.models[0], id: "fixture/reasoning" };
+  profile.acpModel = model.id;
+  for (const reasoningEfforts of [{}, { low: "" }, { low: null }, { low: "high" }, { low: "low", ultra: "ultra" }]) {
+    profile.models = [{ ...model, reasoningEfforts }];
+    assert.match(parseDshConfigModels(JSON.stringify(profile)).error ?? "", /reasoningEfforts/);
+  }
+  profile.models = [{ ...model, reasoningEfforts: { low: "low" }, compat: undefined }];
+  assert.match(parseDshConfigModels(JSON.stringify(profile)).error ?? "", /compat/);
+});
+
 test("rejects slash splits, overrides, secrets, and unverified fields", () => {
   const split = commitDshDocument(JSON.stringify({
     ...JSON.parse(EXAMPLE),

@@ -197,7 +197,7 @@ export function createSessionLifecycleController(deps: {
     cli: CliName,
     sessionId: string,
     mappedId: string,
-    options?: { freezePrevious?: string; codexSelection?: CodexRunSelection | null }
+    options?: { freezePrevious?: string; codexSelection?: CodexRunSelection | null; piConversationId?: string }
   ) => void;
 } {
   const messagePathOptions = () => ({
@@ -817,6 +817,7 @@ export function createSessionLifecycleController(deps: {
         freezePrevious: options.freezePrevious,
         maxFrozen: deps.frozenThreadLimit,
         codexSelection: options.codexSelection,
+        piConversationId: options.piConversationId,
       });
       deps.writeSessionMetaStore(next);
     },

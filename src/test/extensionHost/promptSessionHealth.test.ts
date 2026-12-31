@@ -322,6 +322,44 @@ test("a rejected model prompt preparation prevents runner dispatch and start not
   assert.equal(starts, 0);
 });
 
+test("runPrompt forwards a fresh Grok child to the interactive adapter without a workspace-write prompt", async () => {
+  const harness = createHarness({ cli: "grok", runtime: "interactive", health: "normal",
+    worktreeEnabled: true, workspaceCwd: process.cwd() });
+  const tab = harness.tabs[0];
+  tab.sessionId = null;
+  tab.sessionIdByCli = {};
+  const verifyBeforeSend = async () => undefined;
+  const vibeChild: NonNullable<PromptRunInput["vibeChild"]> = {
+    workspaceKey: "test-workspace", configId: "selected-config", permission: "read",
+    boundary: { kind: "read-only" }, requiresSessionVerification: true,
+    recheckGrant: async () => undefined, verifyBeforeSend,
+    onWaitingUser: () => undefined, onStarted: () => undefined,
+  };
+  const input: PromptRunInput = {
+    displayPrompt: "独立 Grok 任务", modelPrompt: "仅核对所选例子", contextTags: [],
+    vibeChild, thinkingModeOverride: "high", model: "grok-model", throwOnError: true,
+  };
+
+  await harness.runPrompt(input);
+  assert.equal(harness.dispatched.length, 1);
+  const [dispatched] = harness.dispatched;
+  assert.deepEqual(dispatched.target, { tabId: "target-tab", cli: "grok", sessionId: null });
+  assert.equal(dispatched.input.modelPrompt, input.modelPrompt);
+  assert.equal(dispatched.input.model, "grok-model");
+  assert.equal(dispatched.input.thinkingModeOverride, "high");
+  assert.equal(dispatched.input.vibeChild, vibeChild);
+
+  harness.selectConfig("different-config");
+  await assert.rejects(harness.runPrompt(input), { code: "STALE_OPTIONS" });
+  assert.equal(harness.dispatched.length, 1);
+
+  const oneShot = createHarness({ cli: "opencode", runtime: "one-shot", health: "normal" });
+  oneShot.tabs[0].sessionId = null;
+  oneShot.tabs[0].sessionIdByCli = {};
+  await assert.rejects(oneShot.runPrompt(input), { code: "PERMISSION_UNAVAILABLE" });
+  assert.equal(oneShot.dispatched.length, 0);
+});
+
 test("dispatches a Vibe mode transition in the model prompt for every runtime reusing an orchestrated session", async () => {
   const input = { displayPrompt: "继续完成", modelPrompt: "继续完成并检查附加上下文", contextTags: [], preloadedUserMessageId: "current" };
   const workspaceCwd = path.resolve("test-workspace");

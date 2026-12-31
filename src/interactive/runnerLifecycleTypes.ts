@@ -104,13 +104,13 @@ export type ZcodeRunnerEntry = {
 export type PiRunnerEntry = {
   cli: "pi"; sessionId: string; runner: PiInteractiveRunner; thinkingMode: ThinkingMode;
   interactiveMode: InteractiveMode; model: string | null; command: string; args: string[];
-  cwd: string; sessionPath: string | null;
+  cwd: string; sessionPath: string | null; vibeReadOnlyWorkspaceRoot?: string;
   env?: NodeJS.ProcessEnv;
 } & RunnerLifecycleFields;
 export type PiRunnerCreateOptions = {
   configFingerprint?: string; sessionId: string; command: string; args: string[]; cwd: string;
   thinkingMode: ThinkingMode; interactiveMode: InteractiveMode; model: string | null;
-  sessionPath?: string | null; env?: NodeJS.ProcessEnv;
+  sessionPath?: string | null; vibeReadOnlyWorkspaceRoot?: string; env?: NodeJS.ProcessEnv;
 };
 export type PreparedPiCreate = { sessionId: string; options: PiRunnerCreateOptions };
 

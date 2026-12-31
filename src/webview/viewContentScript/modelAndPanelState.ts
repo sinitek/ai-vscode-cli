@@ -449,15 +449,23 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         const previousActiveTabId = typeof previousConversationTabs.activeTabId === "string"
           ? previousConversationTabs.activeTabId
           : null;
+        const nativeSessionChanged = previousConversationTabs.tabs?.find((tab) => tab.id === previousActiveTabId)?.sessionId
+          !== panelState.conversationTabs?.tabs?.find((tab) => tab.id === previousActiveTabId)?.sessionId;
         state.currentCli = panelState.currentCli;
         if (state.currentCli !== "zcode" || previousCli !== "zcode"
           || previousActiveTabId !== panelState.conversationTabs?.activeTabId
           || state.selectedModelsByCli?.zcode !== panelState.modelState?.selectedByCli?.zcode
-          || state.configState?.activeConfigId !== panelState.configState?.activeConfigId) {
+          || state.configState?.activeConfigId !== panelState.configState?.activeConfigId
+          || nativeSessionChanged) {
           state.zcodeThinkingOptions = null;
         }
-        if (state.currentCli !== "kimi-code" && Array.isArray(state.kimiThinkingOptions)) {
-          // 切换 CLI 后不能沿用上一个 Kimi 会话公布的档位。
+        if (state.currentCli !== "kimi-code" || (state.interactiveMode === "coding" && (
+          previousCli !== "kimi-code"
+          || previousActiveTabId !== panelState.conversationTabs?.activeTabId
+          || (state.selectedModelsByCli?.["kimi-code"] || "") !== (panelState.modelState?.selectedByCli?.["kimi-code"] || "")
+          || state.configState?.activeConfigId !== panelState.configState?.activeConfigId
+          || nativeSessionChanged
+        ))) {
           state.kimiThinkingOptions = [];
           state.kimiThinkingOptionsAdvertised = false;
         }
@@ -793,27 +801,16 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         selectElement.appendChild(option);
       }
 
-      function isOpenCodeThinkingEffort(value) {
-        return value === "low"
-          || value === "medium"
-          || value === "high"
-          || value === "xhigh"
-          || value === "max"
-          || value === "ultra";
-      }
-
       function syncOpenCodeThinkingSelect(selectElement, payload, titleFallback) {
         if (!selectElement || (typeof isSelectFocused === "function" && isSelectFocused(selectElement))) {
           return normalizeOpenCodeThinkingPayload(payload);
         }
         const normalizedPayload = normalizeOpenCodeThinkingPayload(payload);
+        const selection = projectVibeThinkingSelection("opencode", normalizedPayload.selectedVariant);
         selectElement.innerHTML = "";
-        appendCodexThinkingOptions(selectElement);
-        const selectedVariant = typeof normalizedPayload.selectedVariant === "string"
-          ? normalizedPayload.selectedVariant.trim()
-          : "";
-        selectElement.value = isOpenCodeThinkingEffort(selectedVariant) ? selectedVariant : "medium";
-        selectElement.disabled = false;
+        selection.options.forEach(({ value, label }) => appendThinkingOption(selectElement, value, label));
+        selectElement.value = selection.selected ?? "";
+        selectElement.disabled = !selection.editable;
         selectElement.title = titleFallback;
         return normalizedPayload;
       }
@@ -913,112 +910,41 @@ export const VIEW_CONTENT_SCRIPT_MODEL_AND_PANEL_STATE = `      function updateA
         }
       }
 
-      function syncGenericThinkingOptions() {
-        if (state.currentCli === "pi") {
-          const options = getCurrentPiSessionOptions();
-          const levels = options?.thinkingLevels || [];
-          elements.thinkingMode.innerHTML = "";
-          elements.thinkingMode.title = t("thinkingModeAria");
-          getWebviewCliModelStrategy("pi").getThinkingOptions({ scope: "generic" })
-            .forEach((option) => appendThinkingOption(elements.thinkingMode, option, option));
-          const choices = Array.from(elements.thinkingMode.options);
-          choices.forEach((option) => {
-            const nativeLevel = option.value === "ultra" ? "max" : option.value;
-            option.disabled = !levels.includes(nativeLevel);
-          });
-          elements.thinkingMode.disabled = choices.every((option) => option.disabled);
-          elements.thinkingMode.value = choices.some((option) => !option.disabled && option.value === options?.currentThinking)
-            ? options.currentThinking : "";
-          if (elements.thinkingMode.disabled) elements.thinkingMode.title = "当前模型的思考力度不可用";
-          return;
+      function syncGenericThinkingOptions(persistFallback = true) {
+        const select = elements.thinkingMode;
+        if (!select) return;
+        const cli = state.currentCli;
+        const piOptions = cli === "pi" ? getCurrentPiSessionOptions() : null;
+        const advertised = cli === "pi" ? piOptions?.thinkingLevels
+          : cli === "dsh" ? state.dshReasoningOptions
+          : cli === "zcode" ? state.zcodeThinkingOptions
+          : cli === "kimi-code" && state.kimiThinkingOptionsAdvertised ? state.kimiThinkingOptions
+          : undefined;
+        const current = cli === "pi" ? piOptions?.currentThinking : state.thinkingMode;
+        const selection = projectVibeThinkingSelection(cli, current, advertised);
+        select.innerHTML = "";
+        selection.options.forEach(({ value, label, enabled, reason }) => {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          option.disabled = !enabled;
+          if (reason) option.title = reason;
+          select.appendChild(option);
+        });
+        select.disabled = !selection.editable;
+        select.title = selection.reason
+          || (cli === "pi" && !selection.editable ? "当前模型的思考力度不可用" : t("thinkingModeAria"));
+        select.value = selection.options.some(({ value, enabled }) => enabled && value === selection.selected)
+          ? selection.selected : "";
+
+        if (!persistFallback || !selection.selected || selection.selected === current) return;
+        if (cli === "kimi-code") {
+          // The native fallback only applies to the current display.
+          state.thinkingMode = selection.selected;
+        } else if (cli === "dsh" || (cli === "zcode" && Array.isArray(advertised))
+          || (cli === "codex" && current === "off")) {
+          updateThinkingMode(selection.selected);
         }
-        if (state.currentCli === "zcode" && Array.isArray(state.zcodeThinkingOptions)) {
-          const strategy = getWebviewCliModelStrategy("zcode");
-          const advertised = strategy.getThinkingOptions({ scope: "generic", advertisedOptions: state.zcodeThinkingOptions });
-          elements.thinkingMode.innerHTML = "";
-          elements.thinkingMode.title = t("thinkingModeAria");
-          elements.thinkingMode.disabled = advertised.length === 0;
-          advertised.forEach((option) => appendThinkingOption(elements.thinkingMode, option, option));
-          if (advertised.length > 0) {
-            const selected = strategy.getDefaultThinkingValue({
-              scope: "generic", currentValue: state.thinkingMode, options: advertised,
-            });
-            elements.thinkingMode.value = selected;
-            if (selected !== state.thinkingMode) {
-              updateThinkingMode(selected);
-            }
-          }
-          return;
-        }
-        if (state.currentCli === "dsh") {
-          const strategy = getWebviewCliModelStrategy("dsh");
-          const advertised = strategy.getThinkingOptions({ scope: "generic", advertisedOptions: state.dshReasoningOptions });
-          elements.thinkingMode.innerHTML = "";
-          elements.thinkingMode.title = t("thinkingModeAria");
-          if (advertised.length === 0) {
-            elements.thinkingMode.disabled = true;
-            return;
-          }
-          elements.thinkingMode.disabled = false;
-          advertised.forEach((option) => {
-            appendThinkingOption(elements.thinkingMode, option, option);
-          });
-          const selected = strategy.getDefaultThinkingValue({
-            scope: "generic", currentValue: state.thinkingMode, options: advertised,
-          });
-          elements.thinkingMode.value = selected;
-          if (selected !== state.thinkingMode) {
-            updateThinkingMode(selected);
-          }
-          return;
-        }
-        if (state.currentCli === "kimi-code") {
-          // Kimi Code 的可用档位由 ACP 会话公布（取决于 config.toml 的 capabilities /
-          // support_efforts）；没有公布时保留官方默认五档，绝不发未公布值。
-          const strategy = getWebviewCliModelStrategy("kimi-code");
-          const kimiOptions = strategy.getThinkingOptions({
-            scope: "generic",
-            advertisedOptions: state.kimiThinkingOptions,
-            optionsAdvertised: state.kimiThinkingOptionsAdvertised,
-          });
-          elements.thinkingMode.innerHTML = "";
-          elements.thinkingMode.title = t("thinkingModeAria");
-          if (kimiOptions.length === 0) {
-            // 广告里只有 off/on（env-only 通道）时没有真实努力档，宁可禁用也不下发改写值。
-            elements.thinkingMode.disabled = true;
-            return;
-          }
-          elements.thinkingMode.disabled = false;
-          kimiOptions.forEach((option) => {
-            appendThinkingOption(elements.thinkingMode, option, option);
-          });
-          if (!kimiOptions.includes(state.thinkingMode)) {
-            // 只调整界面值，不写回 workspace 设置：用户原本可能选择了“沿用配置 effort”，
-            // 这里擅自持久化会把那个意图覆盖掉。下一轮 ACP 确认值会再对齐一次。
-            state.thinkingMode = strategy.getDefaultThinkingValue({
-              scope: "generic", currentValue: state.thinkingMode, options: kimiOptions,
-            });
-          }
-          elements.thinkingMode.value = state.thinkingMode;
-          return;
-        }
-        const isCodex = state.currentCli === "codex";
-        const options = getWebviewCliModelStrategy(state.currentCli).getThinkingOptions({ scope: "generic" });
-        const keepsExtendedThinking = options.includes("ultra");
-        elements.thinkingMode.innerHTML = "";
-        elements.thinkingMode.disabled = false;
-        elements.thinkingMode.title = t("thinkingModeAria");
-        options.forEach((option) => appendThinkingOption(elements.thinkingMode, option, option));
-        if (isCodex && state.thinkingMode === "off") {
-          updateThinkingMode("low");
-        }
-        if (!keepsExtendedThinking && state.thinkingMode === "xhigh") {
-          updateThinkingMode("high");
-        }
-        if (!keepsExtendedThinking && state.thinkingMode === "max") {
-          updateThinkingMode("high");
-        }
-        elements.thinkingMode.value = state.thinkingMode;
       }
 
       function syncThinkingOptions() {

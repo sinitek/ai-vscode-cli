@@ -90,6 +90,7 @@ export type ZcodeSettingsView = {
   modelOptions: string[];
   thinking: string | null;
   thinkingOptions: string[];
+  thinkingAdvertisement?: "unknown" | "ready" | "unsupported";
   thinkingEnabled: boolean;
   modeId: string | null;
 };
@@ -297,6 +298,7 @@ export function readZcodeSettings(snapshot: Record<string, unknown>): ZcodeSetti
     modelOptions,
     thinking: typeof thought.current === "string" ? thought.current : null,
     thinkingOptions,
+    thinkingAdvertisement: Array.isArray(thought.available) ? "ready" : thought.enabled === false ? "unsupported" : "unknown",
     thinkingEnabled: thought.enabled === true,
     modeId: typeof mode?.current === "string" ? mode.current : null,
   };

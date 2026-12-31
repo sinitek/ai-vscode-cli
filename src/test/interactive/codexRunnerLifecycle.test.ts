@@ -11,6 +11,7 @@ import { readCodexRuntimeConfigReadback } from "../../config/codexRuntimeConfigI
 import { CodexReviewBindingTrace } from "../../interactive/codexReviewBindingTrace";
 import type { CodexAppServerListener } from "../../interactive/codexAppServerPoolCore";
 import type { CodexAssistantDeltaMeta } from "../../interactive/codexRunnerRuntime";
+import * as TOML from "@iarna/toml";
 
 installVscodeMock();
 test.beforeEach(blockRealProcessSignals);
@@ -486,7 +487,10 @@ for (const reason of ["supported", "unsupported", "unknown"] as const) {
     assert.equal(JSON.parse(spec.key).exclusiveOwnerId, spec.exclusiveOwnerId);
     assert.deepEqual(spec.args.slice(-2), ["--listen", "stdio://"]);
     assert.ok(spec.args.includes("default_mode_request_user_input"));
-    assert.ok(spec.args.some((arg) => arg.startsWith("projects.") && arg.endsWith('.trust_level="trusted"')));
+    const trustOverride = spec.args.find((arg) => arg.startsWith("projects="));
+    assert.ok(trustOverride);
+    assert.equal(typeof spec.cwd, "string");
+    assert.deepEqual(TOML.parse(trustOverride), { projects: { [spec.cwd!]: { trust_level: "trusted" } } });
     assert.deepEqual(launches, [{ command: spec.command, args: spec.args }]);
     const key = JSON.parse(spec.key) as { args: string[]; configFingerprint: string };
     assert.deepEqual(key.args, spec.args);

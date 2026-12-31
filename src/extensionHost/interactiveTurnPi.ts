@@ -1,8 +1,10 @@
-import { applyPiPendingSelection, bindPiSessionOptions, syncPiSessionOptions } from "./piSessionOptions";
+import { relative } from "node:path";
+import { applyPiPendingSelection, applyVibePiSessionSelection, bindPiSessionOptions, readPiNativeOptions, syncPiSessionOptions } from "./piSessionOptions";
 import { createPiReplayStream, projectPiToolCompletion, projectPiToolInstruction } from "../interactive/piReplay";
 import type { InteractiveTurnAttemptPort, InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 import { piCompletedAssistantText, recordPiReviewBinding } from "./loopPlusPiReviewTransport";
 import { logPiPromptLifecycle } from "../logger";
+import { assertVibeNativeTargetCurrent, publishVibeDelegationNativeOptions, requestedVibeNativeThinking, verifyVibeDelegationNativeSend } from "./vibeDelegationNativeOptions";
 
 export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
@@ -11,7 +13,9 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       if (!profile) throw new Error("Pi profile was not prepared for this run.");
       const uiSessionIdAtStart = port.uiSessionId;
       const session = port.piSession;
+      const nativeTurn = port.vibeNativeTurn;
       const sessionPath = session?.fork ? null : session?.sessionPath ?? null;
+      assertVibeNativeTargetCurrent(nativeTurn, !port.originalSessionId && !uiSessionIdAtStart && !sessionPath && !session?.fork);
       const args = [...port.args];
       if (session?.fork && session.sessionPath) args.push("--fork", session.sessionPath);
       const manager = port.interactiveRunnerManager;
@@ -29,11 +33,13 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         interactiveMode: port.interactiveMode,
         model: port.selectedModel,
         sessionPath,
+        vibeReadOnlyWorkspaceRoot: nativeTurn?.child ? cwd : undefined,
         env,
       });
       await manager.waitForPendingDisposal("pi", uiSessionIdAtStart ?? port.runId);
 
       let started = false;
+      let acceptingChildAppend = false;
       let sawAssistantText = false;
       let completedAssistantText = false;
       let lastActivityAt = 0;
@@ -73,7 +79,20 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       });
       port.syncInteractiveRunEntry(port.stopFn);
 
-      const state = runner.status.kind === "ready" ? await runner.getState() : await runner.start();
+      const wasReady = runner.status.kind === "ready";
+      assertVibeNativeTargetCurrent(nativeTurn, !wasReady && port.isCurrentRunActive());
+      const state = wasReady ? await runner.getState() : await runner.start();
+      assertVibeNativeTargetCurrent(nativeTurn, port.isCurrentRunActive());
+      const continuationPath = port.piContinuationSessionPath;
+      const assertContinuationCurrent = () => {
+        if (!continuationPath) return;
+        const mapped = uiSessionIdAtStart && port.resolveInteractiveMappedId("pi", uiSessionIdAtStart);
+        if (!isCurrent() || !mapped || relative(mapped, continuationPath) !== ""
+          || !state.sessionFile || relative(state.sessionFile, continuationPath) !== "") {
+          throw new Error("原 Pi 会话或映射已变化，委派回传已停止。");
+        }
+      };
+      assertContinuationCurrent();
       if (state.sessionId !== uiSessionIdAtStart) {
         port.updateSessionForNewRun(state.sessionId);
       }
@@ -90,16 +109,20 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           localSessionId: file,
           env,
         });
-        if (port.uiSessionId && file) port.upsertInteractiveMapping("pi", port.uiSessionId, file);
+        if (port.uiSessionId && file && !continuationPath) port.upsertInteractiveMapping("pi", port.uiSessionId, file);
       };
       const nativeSessionPath = state.sessionFile || null;
       bindSession(nativeSessionPath);
-      if (port.piSelection) await applyPiPendingSelection(runner, port.piSelection, isCurrent);
-      bindPiSessionOptions(runner, port.activeConfigId);
-      await syncPiSessionOptions(runner, {
+      if (nativeTurn?.child) {
+        await applyVibePiSessionSelection(runner, state, nativeTurn.child.model, requestedVibeNativeThinking(nativeTurn),
+          () => isCurrent() && nativeTurn.isCurrent());
+      } else if (port.piSelection) await applyPiPendingSelection(runner, port.piSelection, isCurrent);
+      bindPiSessionOptions(runner, port.activeConfigId, Boolean(nativeTurn));
+      const binding = {
         tabId: port.tabId, sessionId: activeSessionId, configId: port.activeConfigId,
-      }, isCurrent, port.sendPanelMessage);
-      await runner.setAutoCompaction(port.autoCompactionEnabled);
+      };
+      await syncPiSessionOptions(runner, binding, isCurrent, port.sendPanelMessage);
+      await runner.setAutoCompaction(!nativeTurn?.child && port.autoCompactionEnabled);
       await sendUsage();
 
       const replay = createPiReplayStream((event) => {
@@ -116,11 +139,13 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
         replay.push(event);
         if (event.type === "agent_start") {
           started = true;
+          acceptingChildAppend = true;
           thinkingContentByIndex.clear();
           toolInstructions.clear();
           port.setPromptAppenderReady?.(true);
         }
         if (event.type === "agent_end") {
+          acceptingChildAppend = false;
           port.setPromptAppenderReady?.(false);
           thinkingContentByIndex.clear();
           toolInstructions.clear();
@@ -200,6 +225,51 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
       let nativeFinal = false;
       let mappedSessionPath = nativeSessionPath;
       try {
+        if (nativeTurn) {
+          const sessionIdentity = {
+            tabId: port.tabId, sessionId: state.sessionId,
+            freshSession: !wasReady && !uiSessionIdAtStart && !sessionPath && !session?.fork,
+          };
+          const tab = port.getConversationTabById(port.tabId);
+          const isLive = () => Boolean(tab && port.getConversationTabById(port.tabId) === tab && tab.cli === "pi"
+            && tab.sessionId === activeSessionId && manager.hasPiRunner(activeSessionId, runner));
+          const readOptions = () => readPiNativeOptions(runner, port.activeConfigId);
+          if (nativeTurn.child) {
+            const actualBoundary = await runner.getVibeDelegationReadOnlyBoundary(state);
+            await verifyVibeDelegationNativeSend(nativeTurn, sessionIdentity,
+              () => isLive() && isCurrent() ? readOptions() : null, actualBoundary);
+            nativeTurn.child.registerAppend?.(async (prompt, verify) => {
+              if (!acceptingChildAppend || !isCurrent() || !isLive()) return false;
+              const live = await runner.getState();
+              if (!live.isStreaming && live.pendingMessageCount === 0) return false;
+              const boundary = await runner.getVibeDelegationReadOnlyBoundary(live);
+              const profile = nativeTurn.profile;
+              const shared = await nativeTurn.readSelection();
+              const options = readOptions();
+              const liveModel = live.model ? `${live.model.provider}/${live.model.id}` : null;
+              if (!nativeTurn.isCurrent() || !isLive() || !isCurrent() || live.sessionId !== sessionIdentity.sessionId
+                || !shared?.ready || shared.configId !== profile.configId || shared.revision !== profile.profileRevision || !options
+                || options.model !== liveModel || options.thinkingMode !== (live.thinkingLevel || null)) {
+                throw Object.assign(new Error("Pi 已切换档案或委派会话，补充指令未发送。"), { code: "STALE_OPTIONS" });
+              }
+              if (!boundary) throw Object.assign(new Error("Pi 未能核验只读限制。"), { code: "PERMISSION_UNAVAILABLE" });
+              const snapshot = JSON.stringify(options);
+              await verify({
+                ...profile, ...options, boundary, sessionVerified: true, nativeSessionId: live.sessionId,
+              });
+              if (!acceptingChildAppend) return false;
+              if (!nativeTurn.isCurrent() || !isLive() || !isCurrent() || JSON.stringify(readOptions()) !== snapshot) {
+                throw Object.assign(new Error("Pi 委派会话或原生选项已变化，补充指令未发送。"), { code: "STALE_OPTIONS" });
+              }
+              if (live.pendingMessageCount > 0) await runner.followUp(prompt);
+              else await runner.steer(prompt);
+              return true;
+            });
+          } else if (isCurrent()) {
+            publishVibeDelegationNativeOptions(nativeTurn, sessionIdentity, runner, isLive, readOptions);
+          }
+        }
+        assertContinuationCurrent();
         const result = await runner.prompt(port.attemptPrompt, logPiPromptLifecycle);
         nativeFinal = result?.disposition === "started" && completedAssistantText;
         if (!nativeSessionPath && isCurrent()) {
@@ -210,6 +280,8 @@ export function createPiInteractiveTurnStrategy(): InteractiveTurnStrategy {
           }
         }
       } finally {
+        acceptingChildAppend = false;
+        nativeTurn?.child?.registerAppend?.();
         unsubscribe();
         port.setPromptAppender?.();
         port.setPromptAppenderReady?.(false);

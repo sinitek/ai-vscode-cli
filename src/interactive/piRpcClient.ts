@@ -216,6 +216,19 @@ export class PiRpcClient {
       return;
     }
     const value = record as PiRpcRecord;
+    if (value.type === "response" && value.id === undefined && value.success === false
+      && value.command === "get_available_thinking_levels"
+      && value.error === "Unknown command: get_available_thinking_levels") {
+      // Pi 0.73.1 omits the request ID on this unsupported discovery command.
+      // The process-wide rejection applies only to this optional capability probe.
+      for (const [id, pending] of this.pending) {
+        if (pending.method !== value.command) continue;
+        this.pending.delete(id);
+        this.clearTimer(pending.timer);
+        pending.reject(new Error(value.error));
+      }
+      return;
+    }
     if (value.type === "response" && (typeof value.id !== "string" || !this.pending.has(value.id))) {
       const late = this.timedOutPrompt;
       if (late && value.id === late.id) {

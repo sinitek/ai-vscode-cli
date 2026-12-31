@@ -1,7 +1,7 @@
 {
   "$schema": "../ontology.schema.json",
   "version": "1.0.0",
-  "as_of": "2026-12-28",
+  "as_of": "2026-12-30",
   "domain": {
     "id": "cli-plugin-runtime",
     "name": "VS Code CLI 插件运行时",
@@ -166,10 +166,18 @@
           "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
           "anchor": "当前清单"
         },
-        { "path": "src/webview/viewContentScript/runStreamAndQueue.ts" },
-        { "path": "src/webview/viewContentScript/messageRendering.ts" },
-        { "path": "src/webview/viewContentStyles/headerTabs.ts" },
-        { "path": "src/test/webview/clipagescriptruntimecoverage.test.ts" }
+        {
+          "path": "src/webview/viewContentScript/runStreamAndQueue.ts"
+        },
+        {
+          "path": "src/webview/viewContentScript/messageRendering.ts"
+        },
+        {
+          "path": "src/webview/viewContentStyles/headerTabs.ts"
+        },
+        {
+          "path": "src/test/webview/clipagescriptruntimecoverage.test.ts"
+        }
       ]
     },
     {
@@ -295,7 +303,7 @@
       "id": "plugin.cli_session",
       "name": "CLI 会话状态",
       "kind": "aggregate",
-      "description": "对话 Tab 与底层 CLI session/thread 的映射，承载续接、停止、恢复、消息持久化和跨运行时生命周期适配；Codex 模型或配置档案切换仍优先续接已映射 thread，并由当前配置提供 modelProvider。OpenCode 任务 tab 的用户可见 CLI 标签为 opcode，内部标识仍为 opencode。Grok 仅在 initialize 声明 loadSession 且会话 id 不是 local_ 前缀时，按 sessionId、cwd、mcpServers 续接；新建后用 ACP session id 接管原 local_ 会话。同一进程的后续 prompt 复用 runner。用户消息字段 ChatMessage.executionModel?: string | null 中，字符串为执行时的模型显示名快照（Grok 使用配置的 model label），null 表示无法确认名称的 CLI 默认模型，缺失表示旧记录“模型未记录”。预载用户消息在模型解析后补齐字段，随会话持久化并在恢复时保留；同一会话切换模型时各条提示词保留各自快照，不用当前模型回填历史名称。Pi runner 启动参数可包含 --session <path>，Pi CLI 管理原生 session file 与 sessionId；普通聊天面板已接入 profile launch/turn、session 恢复、模型/thinking、steer/follow_up、上下文统计和手动 compact。Pi 使用 canonical CLI 1.10.0，原生 session file 与 session ID 由 Pi 管理；流式正文仅在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段，agent_end 是阶段事件。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。abort() 的 RPC response 本身不表示 prompt 已结束；Pi「暂停并发送」先等 prompt 准入再 abort，避免准备中的提示词在停止请求后迟到启动；已启动时等待 agent_settled 并以 get_state 确认原生空闲。准入超时、Pi 报忙或停止/空闲无法确认时淘汰旧 runner，不自动重放原输入；后续同会话调用等待旧进程实际退出后复用原生 session file，无法证明退出时保留草稿并拒绝发送。compact 的 RPC response 与 compaction_end 事件分属命令响应和压缩结束。Pi stats 的 contextUsage 缺失或 null 按未知处理，手动压缩和插件成功后自动压缩均使用原生 compact。正常 Extension Development Host 联调仍待 PI-08。",
+      "description": "对话 Tab 与底层 CLI session/thread 的映射，承载续接、停止、恢复、消息持久化和跨运行时生命周期适配；Codex 模型或配置档案切换仍优先续接已映射 thread，并由当前配置提供 modelProvider。OpenCode 任务 tab 的用户可见 CLI 标签为 opcode，内部标识仍为 opencode。Grok 仅在 initialize 声明 loadSession 且会话 id 不是 local_ 前缀时，按 sessionId、cwd、mcpServers 续接；新建后用 ACP session id 接管原 local_ 会话。同一进程的后续 prompt 复用 runner。用户消息字段 ChatMessage.executionModel?: string | null 中，字符串为执行时的模型显示名快照（Grok 使用配置的 model label），null 表示无法确认名称的 CLI 默认模型，缺失表示旧记录“模型未记录”。预载用户消息在模型解析后补齐字段，随会话持久化并在恢复时保留；同一会话切换模型时各条提示词保留各自快照，不用当前模型回填历史名称。Pi runner 启动参数可包含 --session <path>，Pi CLI 管理原生 session file 与 sessionId；普通 Pi 新会话将首次分区用的 conversationId 与原生文件一同保存，沿用工作区、cwd、档案和任务分区校验；Vibe 工具续轮在发送前复核原 Pi 文件映射与当前 RPC 状态；交互运行在定时保存创建本地会话时同步用于正式绑定的消息引用；普通聊天面板已接入 profile launch/turn、session 恢复、模型/thinking、steer/follow_up、上下文统计和手动 compact。Pi 使用 canonical CLI 1.10.0，原生 session file 与 session ID 由 Pi 管理；流式正文仅在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段，agent_end 是阶段事件。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。abort() 的 RPC response 本身不表示 prompt 已结束；Pi「暂停并发送」先等 prompt 准入再 abort，避免准备中的提示词在停止请求后迟到启动；已启动时等待 agent_settled 并以 get_state 确认原生空闲。准入超时、Pi 报忙或停止/空闲无法确认时淘汰旧 runner，不自动重放原输入；后续同会话调用等待旧进程实际退出后复用原生 session file，无法证明退出时保留草稿并拒绝发送。compact 的 RPC response 与 compaction_end 事件分属命令响应和压缩结束。Pi stats 的 contextUsage 缺失或 null 按未知处理，手动压缩和插件成功后自动压缩均使用原生 compact。正常 Extension Development Host 联调仍待 PI-08。",
       "status": "active",
       "aliases": [
         "session",
@@ -343,6 +351,18 @@
         },
         {
           "path": "src/interactive/piRunner.ts"
+        },
+        {
+          "path": "src/interactive/metaStore.ts",
+          "anchor": "getPiMappedConversationId"
+        },
+        {
+          "path": "src/extensionHost/promptInteractiveRuntime.ts",
+          "anchor": "createPromptInteractiveRuntimeHost"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "createPiInteractiveTurnStrategy"
         },
         {
           "path": "src/extension.ts",
@@ -591,7 +611,7 @@
       "id": "plugin.loop_task",
       "name": "Loop 任务",
       "kind": "aggregate",
-    "description": "插件内采用主从多智能体的任务编排记录，包含主任务、子任务、群聊沟通文件、状态恢复和本地持久化。经典 Loop 主任务除每轮简单直办外负责拆分、派发、协调并信任子任务汇报判断完成，不亲自验收测试；用户或项目规则要求的验证优先复用子任务已通过且仍覆盖当前改动的结果，仅补缺失、失败或失效部分，明确要求独立验收或交叉复核时仍另派，均无要求时默认不做。经典子任务加载真实工作区规则并自主实施。经典同批子任务按 1 秒间隔错峰启动，互不冲突的任务仍可并行；局部中断或失败不会终止仍为 running 的父任务，等待期间尚未启动项标记 skipped；单项完成设置待续跑标记并唤醒现有主循环按剩余名额评估补派，补派和等待均按本轮新增汇报重估进度；主调用或 JSON 纠错期间的子任务完成不会中断当前有效回复；completed 或 blocked 决策先完成校验和结论写入；若仍有晚到未读汇报，同次原子写入保持父任务 running 且不发布群聊收束，唤醒原控制器先处理队列，之后再提交终态。经典主任务用内置 dist/loopMainDecisionHelper.js 生成并校验 JSON 决策。每次调用冻结 invocationId、当前字段要求、派发额度和子任务 ID 上下文，helper 与宿主共用严格校验；helper 可原子保存规范正文并返回短回执，宿主核验回执后在最新任务状态门禁前再次校验。完整 JSON 仍可直接提交，回执失败时给出阶段、错误码和字段诊断并进入同轮重新决策。主调用及同轮纠错回复通过运行回调按消息 ID 和 session 归属，再核对 assistant 角色、主任务 ID 与轮次；清理或规范化替换只操作该调用消息，不按正文相同或消息顺序推断归属。当前调用没有可读正文时进入本轮缺正文纠错与失败流程，不复用先前有效回复。回执的 invocationId、引用和摘要检查独立约束回执提交，不替代消息归属核验。主调用或 JSON 纠错期间的晚到子任务汇报按现有报告水位排队，不撤销当前有效回复；纠错冻结原汇报及 blocked ID，本轮仅消费调用开始时的汇报，blocked 处置不吞掉同期兄弟汇报。独立派发正常提交，同 ID 重派须先处理未读报告；continue 候选复用本次主调用期间到达且尚未读取的报告所属 ID 时，宿主保留原成员已完成状态和报告，不提交本批候选或启动子任务，但仍以群聊决策气泡展示本次 continue 决策，父任务保持运行并等待后续主调用读取报告后重新评估整批；仅 ID 重合触发整批暂缓，无关 ID 的晚到报告留待后续，独立候选仍可提交。晚到汇报未处理时，waiting 不误暂停；completed 或 blocked 决策先写入结论和冻结报告水位；有未读晚到汇报时同次写入保持 running、不发布群聊收束并唤醒原主循环，队列处理完后才允许最终结束。新补充需求仍使当前回复失效并重新决策。非完成决策需提交进度估算和本批交付类型，有效决策 JSON 气泡在主聊天和群聊中以 JSON 树展示。Loop+ 已派发工作保持事件驱动验收；简单直办与精简完成遵循 plugin.rule.loop_trivial_direct_execution。用户停止统一停止父子任务；缺失或未知持久化 status 不得恢复为 running。 中断恢复先订阅完成事件再交接恢复所有权，活动 blocked 子任务仍占名额；群聊主任务成员状态按主模型调用态投影。",
+      "description": "插件内采用主从多智能体的任务编排记录，包含主任务、子任务、群聊沟通文件、状态恢复和本地持久化。经典 Loop 主任务除每轮简单直办外负责拆分、派发、协调并信任子任务汇报判断完成，不亲自验收测试；用户或项目规则要求的验证优先复用子任务已通过且仍覆盖当前改动的结果，仅补缺失、失败或失效部分，明确要求独立验收或交叉复核时仍另派，均无要求时默认不做。经典子任务加载真实工作区规则并自主实施。经典同批子任务按 1 秒间隔错峰启动，互不冲突的任务仍可并行；局部中断或失败不会终止仍为 running 的父任务，等待期间尚未启动项标记 skipped；单项完成设置待续跑标记并唤醒现有主循环按剩余名额评估补派，补派和等待均按本轮新增汇报重估进度；主调用或 JSON 纠错期间的子任务完成不会中断当前有效回复；completed 或 blocked 决策先完成校验和结论写入；若仍有晚到未读汇报，同次原子写入保持父任务 running 且不发布群聊收束，唤醒原控制器先处理队列，之后再提交终态。经典主任务用内置 dist/loopMainDecisionHelper.js 生成并校验 JSON 决策。每次调用冻结 invocationId、当前字段要求、派发额度和子任务 ID 上下文，helper 与宿主共用严格校验；helper 可原子保存规范正文并返回短回执，宿主核验回执后在最新任务状态门禁前再次校验。完整 JSON 仍可直接提交，回执失败时给出阶段、错误码和字段诊断并进入同轮重新决策。主调用及同轮纠错回复通过运行回调按消息 ID 和 session 归属，再核对 assistant 角色、主任务 ID 与轮次；清理或规范化替换只操作该调用消息，不按正文相同或消息顺序推断归属。当前调用没有可读正文时进入本轮缺正文纠错与失败流程，不复用先前有效回复。回执的 invocationId、引用和摘要检查独立约束回执提交，不替代消息归属核验。主调用或 JSON 纠错期间的晚到子任务汇报按现有报告水位排队，不撤销当前有效回复；纠错冻结原汇报及 blocked ID，本轮仅消费调用开始时的汇报，blocked 处置不吞掉同期兄弟汇报。独立派发正常提交，同 ID 重派须先处理未读报告；continue 候选复用本次主调用期间到达且尚未读取的报告所属 ID 时，宿主保留原成员已完成状态和报告，不提交本批候选或启动子任务，但仍以群聊决策气泡展示本次 continue 决策，父任务保持运行并等待后续主调用读取报告后重新评估整批；仅 ID 重合触发整批暂缓，无关 ID 的晚到报告留待后续，独立候选仍可提交。晚到汇报未处理时，waiting 不误暂停；completed 或 blocked 决策先写入结论和冻结报告水位；有未读晚到汇报时同次写入保持 running、不发布群聊收束并唤醒原主循环，队列处理完后才允许最终结束。新补充需求仍使当前回复失效并重新决策。非完成决策需提交进度估算和本批交付类型，有效决策 JSON 气泡在主聊天和群聊中以 JSON 树展示。Loop+ 已派发工作保持事件驱动验收；简单直办与精简完成遵循 plugin.rule.loop_trivial_direct_execution。用户停止统一停止父子任务；缺失或未知持久化 status 不得恢复为 running。 中断恢复先订阅完成事件再交接恢复所有权，活动 blocked 子任务仍占名额；群聊主任务成员状态按主模型调用态投影。",
       "status": "active",
       "aliases": [
         "Loop",
@@ -707,6 +727,101 @@
       ]
     },
     {
+      "id": "plugin.vibe_cli_delegation",
+      "name": "普通 Vibe 跨 CLI 委派",
+      "kind": "capability",
+      "description": "普通 Vibe 可查询注册 CLI 和目标选项，并在本轮用户授权后提交指定目标或自主分工的子任务。宿主将轮次与工作区、父对话 Tab、父 CLI、父用户消息和已绑定的父会话关联。授权、提案及子任务视图由当前宿主轮次管理，Webview 按父用户消息 ID 绑定卡片并显示于对应请求下方。点名多目标并行只读比较时，父轮未提交完整方案可由宿主按原问题与当前选项补齐。正文与多个助手工具请求按序显示，回放不触发执行。",
+      "status": "active",
+      "aliases": [
+        "Vibe 委派",
+        "跨 CLI",
+        "普通发送委派",
+        "自主分工"
+      ],
+      "implementation_paths": [
+        "src/extensionHost/vibeDelegationHost.ts",
+        "src/extensionHost/vibeDelegationCapabilities.ts",
+        "src/vibeDelegationProtocol.ts",
+        "src/webview/vibeDelegationProtocol.ts"
+      ],
+      "source_refs": [
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "inferVibeProposalGrant"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "allowImmediateVibeRead"
+        },
+        {
+          "path": "src/webview/viewContentScript/traceRendering.ts",
+          "anchor": "renderVibeRequest"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "createVibeDelegationHost"
+        },
+        {
+          "path": "src/webview/vibeDelegationProtocol.ts",
+          "anchor": "VibeDelegationStateMessage"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "syncVibeCards"
+        },
+        {
+          "path": "src/test/webview/vibeDelegation.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.vibe_delegation_task",
+      "name": "Vibe 委派子任务",
+      "kind": "entity",
+      "description": "宿主在当前 Vibe 轮次内登记的独立调用，拥有任务 ID、目标 CLI 和实际提交的提示词。分配后关联独立子 Tab，执行结果可关联目标 CLI 的会话 ID，并携带摘要、证据、变更和未解决事项。状态模型以 queued 起步，发送确认后进入 running，回调可在 running 和 waiting_user 间切换。子任务首次请求直接内联适用规则。只返回规则补发标记时进入 failed，保留子 Tab。完成或失败进入 completed 或 failed，未分配子 Tab 的取消直接结束，已分配的经 stopping 等待执行器结算后进入 cancelled。成功时自动关闭所属子 Tab，保留父卡结果和历史。失败、中止或释放未确认时保留已有子 Tab。",
+      "status": "active",
+      "aliases": [
+        "委派子会话",
+        "子任务状态",
+        "vibe_run",
+        "vibe_wait",
+        "vibe_cancel",
+        "vibe_control",
+        "子任务补充提示词",
+        "子任务中止",
+        "子 Tab 关闭"
+      ],
+      "implementation_paths": [
+        "src/vibeDelegationRuntime.ts",
+        "src/extensionHost/vibeDelegationChild.ts",
+        "src/webview/vibeDelegationProtocol.ts"
+      ],
+      "source_refs": [
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "VibeTaskState"
+        },
+        {
+          "path": "src/promptRuntime.ts",
+          "anchor": "buildThinkingPrompt"
+        },
+        {
+          "path": "src/promptRuleIndex.ts",
+          "anchor": "promptRuleTicket"
+        },
+        {
+          "path": "src/webview/vibeDelegationProtocol.ts",
+          "anchor": "VibeDelegationTaskView"
+        },
+        {
+          "path": "src/test/vibeDelegationRuntime.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationChild.test.ts"
+        }
+      ]
+    },
+    {
       "id": "plugin.scheduled_attachment",
       "name": "定时任务附件",
       "kind": "value_object",
@@ -733,6 +848,138 @@
     }
   ],
   "relations": [
+    {
+      "id": "plugin.relation.panel_uses_vibe_cli_delegation",
+      "name": "普通对话面板使用 Vibe 委派",
+      "description": "普通 Vibe 面板通过普通发送提交查询和委派意图，通过父消息卡片确认提案，并按轮次展示父用户消息关联的子任务。托管子 Tab 无委派入口。 扩展宿主重启后按工作区、父会话及原用户消息身份展示失效授权的恢复状态，不能据快照恢复运行或再次派发。",
+      "status": "active",
+      "from": "plugin.chat_panel",
+      "type": "uses",
+      "to": "plugin.vibe_cli_delegation",
+      "cardinality": "1:1",
+      "source_refs": [
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "getVibeParentTab"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "runUserPrompt"
+        },
+        {
+          "path": "src/test/webview/vibeDelegation.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.relation.vibe_delegation_contains_tasks",
+      "name": "Vibe 父轮次包含独立子任务",
+      "description": "子任务由同一父轮次的任务表管理，状态消息带父 Tab、轮次和父用户消息 ID，查询、打开子会话和取消由宿主按所属轮次及任务 ID 定位。活动父轮的关闭还要求子 Tab 当前仍绑定原父轮与原任务，等待结算后在释放前复核。",
+      "status": "active",
+      "from": "plugin.vibe_cli_delegation",
+      "type": "contains",
+      "to": "plugin.vibe_delegation_task",
+      "cardinality": "1:N",
+      "source_refs": [
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "VibeTurnState"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "handleMessage"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "ownsChildTab"
+        }
+      ]
+    },
+    {
+      "id": "plugin.relation.vibe_task_routes_to_cli",
+      "name": "Vibe 子任务路由至指定 CLI",
+      "description": "每个已登记子任务持有一个经本轮授权和宿主校验的注册目标，即使目标与父 CLI 相同也使用独立子执行器。",
+      "status": "active",
+      "from": "plugin.vibe_delegation_task",
+      "type": "routes_to",
+      "to": "plugin.local_cli",
+      "cardinality": "N:1",
+      "source_refs": [
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "enqueue"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationChild.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.relation.vibe_task_uses_active_profile",
+      "name": "Vibe 子任务使用目标 CLI 的激活档案",
+      "description": "目标工作区和激活档案身份由宿主解析。调用携带选项修订及可选模型、思考力度；能力服务复核当前选项，执行器准备阶段再次校验绑定。",
+      "status": "active",
+      "from": "plugin.vibe_delegation_task",
+      "type": "uses",
+      "to": "plugin.config_profile",
+      "cardinality": "N:1",
+      "source_refs": [
+        {
+          "path": "src/extensionHost/modelSettings.ts",
+          "anchor": "createVibeDelegationCapabilityService"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationCapabilities.ts",
+          "anchor": "validateRun"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationCapabilities.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.relation.vibe_task_binds_child_session",
+      "name": "Vibe 子任务绑定独立子会话",
+      "description": "子执行器分配新的空 Tab，由目标适配器准备独立原生会话。正文发送前核对新会话、工作区、激活档案、适用的实际模型和力度及执行边界；原生提交后才标记启动。成功终态必须匹配子 Tab 的会话和发送前已确认的原生会话 ID（如适配器提供）。已启动的只读 Pi 任务在原生会话仍活动且通过发送前复核时，可沿用同一逻辑任务、子 Tab、尝试和原生会话追加。受限续派沿用逻辑任务和子 Tab，在旧尝试结算后解绑原会话，保留其历史，并在发送前核验新的独立原生会话。该关系描述当前绑定。",
+      "status": "active",
+      "from": "plugin.vibe_delegation_task",
+      "type": "binds",
+      "to": "plugin.cli_session",
+      "cardinality": "1:0..1",
+      "source_refs": [
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "tryAppendChild"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "registerAppend"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "resetTabSession"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "repromptChild"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "createVibeDelegationChildExecutor"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnCodex.ts",
+          "anchor": "createCodexInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationDsh.ts",
+          "anchor": "runDshVibeDelegation"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationChild.test.ts"
+        }
+      ]
+    },
     {
       "id": "plugin.relation.session_records_task_summary",
       "name": "会话保存任务摘要",
@@ -950,17 +1197,729 @@
   ],
   "rules": [
     {
+      "id": "plugin.rule.vibe_delegation_discovery_and_options",
+      "name": "Vibe 能力查询独立于执行授权",
+      "kind": "business_rule",
+      "description": "vibe_list_clis 按 CLI_LIST 枚举全部注册目标，保留已知不可用条目及原因。设置停用、命令无法解析或缺少可读且已确认的激活档案时标记 unavailable。查询可读取组合根提供的只读目标限制。仅在 CLI、工作区、配置命令、实际命令、档案及修订均匹配且限制适用于所有授权级别时，以该原因标记 unavailable。DSH 适配器仅为可解析的官方 @deepseek-ai/dsh 0.2.2-rc.5 命令提供只读计划，无写入计划。仅部分权限有计划时，查询维持 pending_verification。没有任何计划且限制与当前身份匹配时，查询以适配器公开原因标记 unavailable。两种状态均可保留 DSH 条目和匹配的模型与力度候选。命令和档案就绪且无其他已知阻断时，限制身份不匹配或只覆盖部分授权级别均保留 pending_verification。vibe_get_options 按激活档案及匹配快照投影普通 Vibe 的模型、默认或固定值及力度。选项只能收紧执行状态，已知不可用仍可返回匹配候选。原生力度未公告时禁用候选且无当前有效力度，有效公告有候选或为空均维持原执行状态。Kimi Code、ZCode 和 Pi 的 requiresSessionVerification 指目标新会话的模型和力度复核，执行权限由独立门禁校验。Codex 空串默认值用于描述继承，执行通过省略模型参数沿用默认。查询只读本地元数据和已有快照，不启动子任务。修订涵盖工作区、档案、快照及投影状态。validateRun 按顺序检查参数、修订与目标状态，分别返回 INVALID_OPTION、STALE_OPTIONS 或 TARGET_UNAVAILABLE；待核验的目标可通过参数校验，继续接受执行权限检查。",
+      "status": "active",
+      "applies_to": [
+        "plugin.vibe_cli_delegation",
+        "plugin.local_cli",
+        "plugin.config_profile"
+      ],
+      "source_refs": [
+        {
+          "path": "src/vibeDelegationTypes.ts",
+          "anchor": "VibeDelegationOptions"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationCapabilities.ts",
+          "anchor": "createVibeDelegationCapabilities"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationCapabilities.ts",
+          "anchor": "projectVibeDelegationNativeOptions"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationCapabilities.ts",
+          "anchor": "validateRun"
+        },
+        {
+          "path": "src/extensionHost/modelSettings.ts",
+          "anchor": "createVibeDelegationCapabilityService"
+        },
+        {
+          "path": "src/extensionHost/modelSettings.ts",
+          "anchor": "readVibeDelegationRestrictionReason"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "vibeDelegationHost"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "readVibeDelegationTargetRestriction"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationDsh.ts",
+          "anchor": "DSH_VIBE_DELEGATION_PERMISSION_REASON"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationDsh.ts",
+          "anchor": "resolveDshVibeDelegationBoundary"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationDsh.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationNativeOptions.ts",
+          "anchor": "verifyVibeDelegationNativeSend"
+        },
+        {
+          "path": "src/webview/viewContentScript/cliModelStrategies.ts",
+          "anchor": "projectVibeThinkingSelection"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationCapabilities.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationHost.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.vibe_delegation_turn_authorization",
+      "name": "Vibe 用户操作授予本轮委派权限",
+      "kind": "business_rule",
+      "description": "当前用户通过普通发送提交委派要求。输入区没有独立的委派表单，管理按钮只在有可操作子任务时出现。匹配 Tab 中的明确只读请求由宿主校验分工后自动执行。要求先确认或涉及写入时保留提案确认。授权绑定当前父 Tab 与用户消息，限定目标集合或自主选择、最多 8 次、读写级别和指定的模型、思考力度及修订。自动和手动批准均绑定逐项调用参数。宿主只接受匹配本轮挑战的完整最终协议帧作为模型调用。模型、子结果、协议引用和历史消息均不能授予权限。父轮次结束、停止、关闭或被替换时撤销授权。",
+      "status": "active",
+      "applies_to": [
+        "plugin.chat_panel",
+        "plugin.vibe_cli_delegation",
+        "plugin.vibe_delegation_task"
+      ],
+      "source_refs": [
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "parseVibeToolFrame"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "runUserPrompt"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "approve"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "getVibeManagementCard"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "renderVibeRound"
+        },
+        {
+          "path": "src/test/webview/vibeDelegation.test.ts"
+        },
+        {
+          "path": "src/test/webview/vibeDelegationGrantIntegration.test.ts"
+        },
+        {
+          "path": "src/test/vibeDelegationProtocol.test.ts"
+        },
+        {
+          "path": "src/test/vibeDelegationRuntime.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.vibe_delegation_child_boundary",
+      "name": "Vibe 委派需匹配宿主可强制的权限边界",
+      "kind": "business_rule",
+      "description": "宿主以当前工作区、绑定会话的可信父 VibeTurn 与本轮 grant 的权限交集为上限。父轮缺少原生写入证据时按只读处理。只读授权要求目标强制只读，写授权要求可信且有限的共同写入根。登记、启动前和正文发送前复核权限。原生执行权限必须落在计划边界和最新边界内。父轮失效或目标越界时拒绝。缺少可强制执行的目标限制时返回 PERMISSION_UNAVAILABLE。Claude Runner 可在收到 workspace-write 策略时复制并校验可写根快照，先解析工作区路径，并要求每个可写根位于其范围内且为规范目录，并在工具调用时复核路径；已覆盖路径穿越、区外目标、悬空链接及可写根被替换为指向兄弟目录的链接。写授权须按原提案 callId 绑定已确认目录，核心在登记与正文发送前将该目录与工作区和可信父 VibeTurn 的权限求交。目录缺失、无法核验、父轮没有写授权或超出共同上限时返回 NOT_AUTHORIZED；目标不能强制执行所需边界时返回 PERMISSION_UNAVAILABLE。Claude 的 getVibeTargetBoundary 可为通过交集核验的 taskWriteRoots 提供 workspace-write 计划，Runner 与发送策略会复核根快照和工具路径。正式组合根已向 createVibeDelegationHost 注入 resolveWriteScope。解析按绑定父轮的可信工作区、当前父轮写入边界和用户本次确认的相对目录进行，要求目标是存在的工作区内目录且位于父轮写入上限内，再以规范路径传递；无效或无法核验时拒绝。 Codex 组合根的只读计划仍须接受核心门禁。官方 app-server 0.178.0 的 readOnly=true、networkAccess=false 不能在发送正文前锁定并核验全部工具及自动发现来源。真实 DSH→Codex 创建新线程后，核心核对线程身份、空回合、cwd、审批与沙箱及模型和力度字段，再在 beforeSend、turn/start 和模型请求前以 PERMISSION_UNAVAILABLE 拒绝。两次独立探针观察到线程 MCP 清单仅列 read_file 和 grep，模型仍收到三个 MCP 资源工具，skills/list 仍发现工作区 skill；合成请求按夹具预设返回 400，未执行文件读写，不能推断发生区外读取或 skill 注入。策略保留原 Tab 与独立线程身份复核及模型、力度匹配检查，分别使用 STALE_OPTIONS 和 INVALID_OPTION，当前核心的读取边界拒绝先于该回调。普通 Codex 使用自身回合路径。 Grok 只读委派使用无工具的独立模型会话，复核档案、模型、力度与授权后由宿主发送获准文本。Grok 1.0.122 ACP 无法核验沙箱和工具限制，带工具的 ACP 委派仍被拒绝。ZCode CLI 4.2.0-54、runtime 0.18.4 的受测桌面链路已通过 options、run、wait 并登记独立子会话。两项受控工具预览、独占 MCP PID 回执及三次授权复核均到达，但 Protocol 1 仍不能完整核验执行来源，因此子会话在正文发送前以 PERMISSION_UNAVAILABLE 拒绝并关闭。该失败属于已登记任务，失败卡片的 taskId 关联原父消息；session/send、目标模型请求与工具调用均未发生。该结果只证明受测配置到发送前门禁，不证明只读工具可用、模型执行成功或普通 ZCode 会话受限。此前 ZCode 候选阶段曾在登记前以 TARGET_UNAVAILABLE 失败，这是另一阶段的历史观察，不是本次已登记任务的连续拒绝。普通父端能力与委派目标限制分开核验。DSH 原生只读可区外读取。官方 @deepseek-ai/dsh 0.2.2-rc.5 的委派只读计划要求进程专属配置禁用原生文件、搜索及执行入口，并在新 ACP 会话挂接只提供读取与搜索的工作区 MCP。工具核对真实路径，拒绝区外及越界链接。MCP 进程在握手时固定授权根目录的 dev、ino 和 birthtimeNs，并在每次后续 read_file、grep 及递归收集前后复核，根目录消失或同路径指向其他目录时停止操作。适配器发送前复核版本、授权与激活档案绑定、新会话及实际模型和力度。扩展组合根将 DSH 目标档案 ID 传给模型设置，按该 ID 解析模型参数，并在读取档案前后核对共享激活档案和修订。隔离启动准备继续核对激活档案。宿主在启动准备前后复核激活档案与共享修订，DSH 轮次在启动前、新 ACP 会话持久绑定前、应用模型与力度后及正文提交前再次复核。档案或修订漂移时返回 STALE_OPTIONS 并拒绝正文。通过选项校验后缺少可强制边界返回 PERMISSION_UNAVAILABLE，宿主能核对真实工作区时附 DSH 公开原因。当前 OpenCode 专属入口在 managed-server、configured-attach 和 unavailable 三种端点均于正文前拒绝，受管权限回调只覆盖实际发出的询问。Kimi Code 2.8.1 的 ACP initialize 与版本包协议核对没有发现可将原生工具限制到本次工作区读取及搜索的能力；additionalDirectories 扩展访问范围，plan 不执行工具。隔离空白档案 session/new 返回 Authentication required 仅是初始化观察。独立会话、模型和力度匹配的回归确认缺少边界时在正文前返回 PERMISSION_UNAVAILABLE，prompt 与 verifyBeforeSend 均未调用；此回归不说明在途 DSH 查询失败原因，也不改变 Kimi 父端结论。Pi 的只读入口核验 @earendil-works/pi-coding-agent 1.10.0 或 @mariozechner/pi-coding-agent 0.73.1 的真实 bin，专属扩展仅注册 vibe_read_file 与 vibe_search；会话证据绑定原生 sessionId、sessionFile、真实工作区、扩展/helper 哈希及活动工具清单，宿主发送前校验后才接受 read-only 边界。三次本机回环 RPC 中区内读取与搜索成功，区外路径及越界符号链接被拒绝，写入样本未生成。该工具探针的证据限于指定 canonical 包和隔离合成档案下的模型工具。Pi 只读适配不提供写入计划。没有匹配工作区、激活档案及修订的原生快照时，Pi 只投影已激活档案的模型候选并标记 pending_verification，未知力度禁用；匹配快照才提供该模型已公告的力度。候选不构成执行许可，validateRun 保留 requiresSessionVerification，发送前要求独立新会话及真实 read-only 证据，缺失或类型不符返回 PERMISSION_UNAVAILABLE。OpenCode 1.19.6 隔离合成目录的真实 serve、健康检查及 stdio MCP 连接成功；全局 deny 下工具枚举仍列 bash、edit、write，未列 MCP read_file、grep。枚举不能证明模型可调用内置工具或不能调用 MCP，尚无新会话、受控调用或原生权限事件证据，故 OpenCode 仍在正文前返回 PERMISSION_UNAVAILABLE。实际可执行性须结合当前宿主接线和原生会话证据核实。 共享运行时按各写任务绑定的 taskWriteRoots 比较范围。已知目录相同或存在祖先/后代包含关系时串行，路径组件比较不证明文件系统别名或目录身份等价；仅已授权、可证明互斥且各自目标边界可强制的写任务可并行。缺少逐任务范围的写调用在登记前以 NOT_AUTHORIZED 拒绝，范围重叠继续排队，读任务之间可并行且读写互斥。提示词、模型帧和模型自报路径不能补出范围。正式宿主组合已接通 resolveWriteScope，页面确认的相对目录会在绑定父轮的可信工作区内按当前父轮写入边界解析，并以规范路径交给共享调度；路径缺失、越界或无法核验时拒绝。6 项正式目录测试覆盖边界复核，并确认真实目录与指向该目录的 junction 经不同 callId 规范化为同一根后串行。8 项 Chromium 页面到正式宿主测试使用正式解析器，子执行器是替身。原 3 项 Claude 集成中的确认由夹具构造；本机合成 SSE 与官方 Claude Code 2.1.346 下，获准 Write 落盘，兄弟目录及其链接目标被拒绝。另有独立 Chromium 点击用例经正式宿主和解析器到真实 Claude，父端及消息桥为模拟；该用例与隔离副本中的旧 scoped Write 共 2 项通过，不把旧 3 项与新页面用例合计为 4 项完整链路通过。真实桌面 DSH→Claude 确认目录并发出 vibe_run 后，因父回合未传可信写边界而由宿主以 NOT_AUTHORIZED 拒绝，Claude 未启动且无写入回传。模型响应均来自本机合成服务。目标执行能力仍由各 CLI 的独立边界检查决定。 持久化的恢复快照仅供历史展示，剥离 grant、proposal 及写范围；历史记录不构成重新授权。 父轮仅可用本轮 vibe_run、vibe_wait 或控制回执返回的结构化 taskId 管理所属子任务；vibe_control 不增加原 grant，不可控制兄弟父轮、普通会话或失效任务。补充执行绑定原任务、子 Tab、工作区、目标档案及修订，须重新核对原轮授权、原任务权限范围、模型与力度。运行时只为已启动且仍活动的 Pi 子任务尝试原生追加。发送前再次核对原授权、任务和子 Tab 归属、活动 runner 和原生会话、工作区、目标档案及修订、模型、力度和会话只读证据。许可或绑定变化时拒绝追加；同会话追加的实际权限不得超出原任务边界。旧尝试结算后才可重建原生会话，发送前必须核验新会话身份，实际边界须同时符合原任务、续派计划及当前权限。",
+      "status": "active",
+      "applies_to": [
+        "plugin.extension_host",
+        "plugin.vibe_delegation_task",
+        "plugin.config_profile",
+        "plugin.cli_session"
+      ],
+      "source_refs": [
+        {
+          "path": "src/extensionHost/vibeGrokModelTurn.ts",
+          "anchor": "runVibeGrokModelTurn"
+        },
+        {
+          "path": "src/interactive/piDelegationEntrypoint.ts",
+          "anchor": "readPiDelegationEntrypoint"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "tryAppendChild"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "registerAppend"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "applyControl"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "createGrantRecheck"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "verifyControl"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "readBinding"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "vibeChildExecutor"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationPermissions.ts",
+          "anchor": "createVibeDelegationPermissionCheck"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationPermissions.ts",
+          "anchor": "intersectVibeWriteBoundaries"
+        },
+        {
+          "path": "src/interactive/codexRunnerCore.ts",
+          "anchor": "vibeCodexPermissionError"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnCodex.ts",
+          "anchor": "createCodexInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/test/interactive/codexRunnerVibeChild.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnCodex.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "verifyBeforeSend"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationDsh.ts",
+          "anchor": "resolveDshVibeDelegationBoundary"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationDsh.ts",
+          "anchor": "DSH_VIBE_DELEGATION_PERMISSION_REASON"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnDsh.ts",
+          "anchor": "createDshInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/extensionHost/interactiveLaunchStrategy.ts",
+          "anchor": "createInteractiveLaunchStrategies"
+        },
+        {
+          "path": "src/extensionHost/dshInteractiveLaunch.ts",
+          "anchor": "prepareDshIsolatedLaunch"
+        },
+        {
+          "path": "src/extensionHost/modelSettings.ts",
+          "anchor": "resolveDshModelWireForRun"
+        },
+        {
+          "path": "src/extensionHost/promptInteractiveRuntime.ts",
+          "anchor": "assertChildSelectionCurrent"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnDsh.ts",
+          "anchor": "assertDshDelegationProfileCurrent"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveLaunchStrategy.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/promptInteractiveRuntime.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/dshInteractiveHostWire.test.ts"
+        },
+        {
+          "path": "src/interactive/dshDelegationFiles.ts",
+          "anchor": "buildDshDelegationProfilePatch"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationOpenCode.ts",
+          "anchor": "assertOpenCodeVibeEndpoint"
+        },
+        {
+          "path": "src/extensionHost/openCodePromptRunTemplate.ts",
+          "anchor": "runOpenCodePromptAttemptStream"
+        },
+        {
+          "path": "src/cli/openCodeManagedPrompt.ts",
+          "anchor": "runOpenCodeManagedPrompt"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationNativeOptions.ts",
+          "anchor": "verifyVibeDelegationNativeSend"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationChild.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationHost.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationDsh.test.ts"
+        },
+        {
+          "path": "src/test/interactive/dshDelegationFiles.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationPermissions.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationOpenCode.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationNativeOptions.test.ts"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "普通 Vibe 委派的执行门禁"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationGrok.ts",
+          "anchor": "verifyGrokVibeDelegationSend"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationGrok.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationCapabilities.ts",
+          "anchor": "createVibeDelegationCapabilities"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationCapabilities.test.ts"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnZcode.ts",
+          "anchor": "createZcodeInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnZcode.test.ts"
+        },
+        {
+          "path": "src/interactive/piVibeDelegationReadOnlyExtension.ts",
+          "anchor": "registerPiVibeDelegationReadOnlyTools"
+        },
+        {
+          "path": "src/interactive/piRunner.ts",
+          "anchor": "getVibeDelegationReadOnlyBoundary"
+        },
+        {
+          "path": "src/test/interactive/piVibeDelegationReadOnlyExtension.test.ts"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "verifyVibeDelegationNativeSend"
+        },
+        {
+          "path": "src/test/interactive/piRunner.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationOpenCode.ts",
+          "anchor": "assertOpenCodeVibeEndpoint"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationOpenCode.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnKimi.test.ts"
+        },
+        {
+          "path": "src/interactive/kimiAppServerProtocol.ts"
+        },
+        {
+          "path": "src/interactive/kimiRunner.ts",
+          "anchor": "KimiInteractiveRunner"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnKimi.ts",
+          "anchor": "verifyVibeDelegationNativeSend"
+        },
+        {
+          "path": "src/test/extensionHost/piSessionOptions.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnPi.test.ts"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "getVibeTargetBoundary"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationPermissions.ts",
+          "anchor": "resolveVibeChildBoundary"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "enqueue"
+        },
+        {
+          "path": "src/interactive/claudeRunner.ts",
+          "anchor": "prepareClaudeVibeWritableRoots"
+        },
+        {
+          "path": "src/interactive/claudeRunner.ts",
+          "anchor": "isClaudeVibeWritablePath"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationClaude.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "createVibeDelegationHost"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "resolveWriteScope"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "VibeGrant"
+        },
+        {
+          "path": "src/test/vibeDelegationRuntime.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationWriteScope.ts",
+          "anchor": "resolveVibeDelegationWriteScope"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationWriteScope.test.ts"
+        },
+        {
+          "path": "src/test/webview/vibeDelegationGrantIntegration.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "recoverSnapshot"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "publish"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "revoke"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "renderVibeRound"
+        },
+        {
+          "path": "src/webview/vibeDelegationProtocol.ts",
+          "anchor": "VibeDelegationRecoverySnapshot"
+        },
+        {
+          "path": "src/test/webview/vibeDelegation.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationClaudeIntegration.test.ts"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "resolveZcodeVibeDelegationLaunch"
+        },
+        {
+          "path": "src/extensionHost/zcodeDelegationTrustLaunch.ts",
+          "anchor": "prepareZcodeDelegationTrustLaunch"
+        },
+        {
+          "path": "src/interactive/zcodeDelegationMcp.ts",
+          "anchor": "verifyZcodeDelegationMcpProcess"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "buildVibeBridgeInstruction"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "controlTask"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "handleMessage"
+        },
+        {
+          "path": "src/test/vibeDelegationProtocol.test.ts"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.vibe_delegation_child_lifecycle",
+      "name": "Vibe 子任务独立调度并向所属父轮次回传",
+      "kind": "business_rule",
+      "description": "Vibe 状态机可并行处理获准的只读项。共享运行时按逐任务确认的写根进行冲突调度：相同目录或祖先/后代范围串行，可证明互斥且边界可强制的写项并行，读写互斥；路径组件比较不证明文件系统别名等价。正式组合根已向 createVibeDelegationHost 注入 resolveWriteScope；页面对写提案按原始 callId 收集用户确认的工作区相对目录，宿主按绑定父轮的可信工作区和当前父轮写入边界解析为规范路径，缺失、越界或无法核验时拒绝登记。6 项正式目录测试核验规范解析、边界复核及真实目录/junction 的同根串行；8 项 Chromium 页面到正式宿主测试使用正式解析器但以替身执行子任务。原 3 项 Claude 集成的确认由夹具构造；在本机合成 SSE 与官方 Claude Code 2.1.346 下，获准 Write 落盘，兄弟目录和链接目标被拒。另有独立 Chromium 点击用例经正式宿主及解析器到真实 Claude，父端和消息桥为模拟；它与隔离副本中的旧 scoped Write 共 2 项通过，不将旧 3 项与新页面用例合计为 4 项完整链路通过。真实桌面 DSH→Claude 发出 vibe_run 后因父回合未传可信写边界而被宿主以 NOT_AUTHORIZED 拒绝，Claude 未启动且无写入回传。模型响应均来自本机合成服务。子执行器转交调用的独立提示词原文，并限制子 Tab 递归委派。Claude 委派在提示入队前向当前回合补发准备阶段已核实且尚未通知的原生会话 ID，同一 ID 在该回合只通知一次。发送绑定携带准备阶段返回的原生 ID。子执行器要求成功终态匹配子 Tab 及已有的原生会话绑定，身份不一致返回 INVALID_CHILD_TARGET。 Pi 当前有效回合观察到原生最终答复时，可将普通文本作为最终结论，无需 `[final_answer]` 前缀；观察标记按回合重置，旧回合标记、工具输出和无关文本不能替代本轮最终答复。Pi 子任务仅在当前运行有效且最新非空助手答复属于该原生最终答复时向所属父回合交付；真正缺少答复仍走既有重试或失败收尾。 父轮模型通过本轮 vibe_run/vibe_wait 或 vibe_control 结构化回执取得 taskId 后，可在同一父轮调用 vibe_control 的 reprompt、stop、close；宿主以父 Tab、turnId、taskId 和当前父轮绑定核验，控制不扩张本轮授权、不作用于兄弟任务。宿主按当前父轮与 taskId 实时发布 availableControls，父轮结束或撤销后不向模型开放控制；当前宿主仍持有完整父轮绑定并核验已结算任务、原子 Tab 与会话时，原父面板只可关闭该子 Tab，不能恢复授权。历史恢复不沿用旧控制权限，也不能据恢复快照关闭子 Tab。面板标记宿主绑定的子 Tab ⭐️，子 Tab 隐藏委派入口并禁止递归。宿主支持本轮内查询、单项取消及整轮撤销。reprompt 复核原授权、工作区、目标档案修订、原生选项和权限边界。已启动且仍活动的只读 Pi 子任务优先尝试原生追加：已有待处理消息时使用 follow_up，否则使用 steer。获原生接收确认后沿用同一任务、尝试、子 Tab、原生会话及结果等待。只有追加能力不可用或明确未发送，且原尝试及权限仍有效时，才从追加切换到受限续派。回执不明、缺少发送核验或原尝试在核验过程中失效时返回 CONTROL_UNAVAILABLE，不自动重发或替换原尝试。其他 CLI 沿用受限续派：旧尝试结算后保留任务 ID 与子 Tab，解绑旧会话并保留历史，复核新原生会话后才发送。stop 中止执行，保留已启动的子 Tab 与可用会话。close 等待结算及释放成功后关闭托管子 Tab，保留父卡片与历史。子执行器无法确认退出或释放时报告 CHILD_RELEASE_FAILED。活动父轮关闭失败返回 CONTROL_UNAVAILABLE，保留原任务终态和子 Tab。运行时在原父轮仍有效时主动发布更高序号的状态，宿主按当前 Tab 绑定和关闭能力恢复可用操作。失败后可用新请求显式重试，仍须通过执行器释放检查；关闭在途时并发请求共享结果，同一父工具 callId 的重放复用原回执。解绑后不再投影或执行旧子 Tab 的活动轮关闭，撤销或换轮后不恢复原轮执行权限。关闭失败不自动重试或授予权限。旧尝试释放未获确认时禁止续派。其余相同控制请求沿用去重。旧尝试迟到回调不能覆盖续跑状态，每个终态结果只回传一次。父轮次替换后隔离旧轮结果。宿主从父轮终态接收匹配当前挑战的完整最终帧，续轮核对父会话及激活档案；子结果只作为汇总证据，部分失败与成功项各自保留状态。OpenCode 委派父轮及回执续轮经自有受管 HTTP 通道发送，按规范工作目录、原生父会话、本次原生用户消息及提供商/模型核验完整回复。正文 POST 前保留适用重试。进入 POST 后响应丢失、无效或结果不明时等待实例释放后失败，不隐式重发或回退 CLI。配置指定的 attach 仍走 CLI stdin。受管实例的 CLI 认证只注入最终参数分隔符前存在唯一且精确匹配自有端点的 attach 进程。受测桌面 ZCode 调用已登记任务，独立子会话在正文前以 PERMISSION_UNAVAILABLE 失败并关闭；失败卡片的 taskId 关联原父消息，session/send、目标模型请求及工具调用均未发生。此链路不证明只读工具可用或普通 ZCode 会话受限。已有授权或明确识别委派意图时，登记前的 vibe_run 拒绝由逐调用回执投影为 VibeTurnState.rejectedCalls，含 callId、cli 及公开 code/message，不分配 taskId、子 Tab、子会话或启动时间。父续轮的工具回执可携带选项。相同调用重放复用回执，使用同一 callId 改参数返回 DUPLICATE_CALL，原记录保持。普通问题无委派记录。父消息卡片按 callId 逐条显示登记前拒绝及公开原因和错误码，可与已登记任务的状态、结果及可用操作并存。拒绝行没有任务操作。已登记调用的失败归 tasks；父运行失败、缺终态、协议错误或续轮身份失效走父轮错误收尾。仅有登记前拒绝的父轮自然收尾保留逐调用原因，不追加 PARENT_NO_DELEGATION。 发送前撤销会保留 revoked 状态，已登记子任务以 cancelled 和 NOT_AUTHORIZED 收尾，正文不发送且不回传剩余结果。冷重启后只恢复展示快照：已完成任务仅在原生会话身份和终态证据匹配时保留结果及打开入口；未完成或身份无法核验的任务转为 unknown，不自动重发且无打开或停止入口。恢复历史不等同于启动期间撤销。",
+      "status": "active",
+      "applies_to": [
+        "plugin.vibe_cli_delegation",
+        "plugin.vibe_delegation_task",
+        "plugin.cli_session"
+      ],
+      "source_refs": [
+        {
+          "path": "src/extensionHost/openCodePromptRunTemplate.ts",
+          "anchor": "runOpenCodePromptTemplate"
+        },
+        {
+          "path": "src/cli/openCodeManagedPrompt.ts",
+          "anchor": "runOpenCodeManagedPrompt"
+        },
+        {
+          "path": "src/extensionHost/openCodeSubagentRuntime.ts",
+          "anchor": "createOpenCodeSubagentRuntimePreparer"
+        },
+        {
+          "path": "src/cli/commandRunner.ts",
+          "anchor": "runCliStream"
+        },
+        {
+          "path": "src/cli/openCodeRunArgs.ts",
+          "anchor": "usesOpenCodeAttachEndpoint"
+        },
+        {
+          "path": "src/test/extensionHost/openCodePromptRunTemplate.test.ts"
+        },
+        {
+          "path": "src/test/cli/opencodeCommandRunner.test.ts"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "applyControl"
+        },
+        {
+          "path": "src/extensionHost/promptInteractiveRuntime.ts",
+          "anchor": "registerAppend"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "registerAppend"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "tryAppendChild"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "releaseTab"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "resetTabSession"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "closeChild"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "repromptChild"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "ownsChildTab"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "process"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "closeTaskTab"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "availableControls"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "VibeDelegationRuntime"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "VibeRejectedCall"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "runParent"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "createVibeRejectedCall"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationChild.ts",
+          "anchor": "createVibeDelegationChildExecutor"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "createPiInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/extensionHost/promptInteractiveRuntime.ts",
+          "anchor": "handleMissingFinalConclusionForTab"
+        },
+        {
+          "path": "src/test/extensionHost/promptInteractiveRuntime.test.ts"
+        },
+        {
+          "path": "src/interactive/claudeRunner.ts",
+          "anchor": "notifyTurnSessionId"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnClaude.ts",
+          "anchor": "onSessionId"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationClaude.ts",
+          "anchor": "verifyClaudeVibeDelegationSend"
+        },
+        {
+          "path": "src/test/interactive/claudeRunner.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationClaude.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationChild.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationClaudeIntegration.test.ts"
+        },
+        {
+          "path": "src/test/vibeDelegationRuntime.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationHost.test.ts"
+        },
+        {
+          "path": "src/test/webview/vibeDelegation.test.ts"
+        },
+        {
+          "path": "src/test/webview/vibeDelegationGrantIntegration.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationPermissions.ts",
+          "anchor": "createVibeDelegationPermissionCheck"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "enqueue"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationPermissions.test.ts"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "writeScopesConflict"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "createVibeDelegationHost"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "resolveWriteScope"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "getVibeTargetBoundary"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationWriteScope.ts",
+          "anchor": "resolveVibeDelegationWriteScope"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationWriteScope.test.ts"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "recoverSnapshot"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "publish"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "revoke"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "renderVibeRound"
+        },
+        {
+          "path": "src/webview/vibeDelegationProtocol.ts",
+          "anchor": "VibeDelegationRecoverySnapshot"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "resolveZcodeVibeDelegationLaunch"
+        },
+        {
+          "path": "src/extensionHost/zcodeDelegationTrustLaunch.ts",
+          "anchor": "prepareZcodeDelegationTrustLaunch"
+        },
+        {
+          "path": "src/interactive/zcodeDelegationMcp.ts",
+          "anchor": "verifyZcodeDelegationMcpProcess"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "buildVibeBridgeInstruction"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "controlTask"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationHost.ts",
+          "anchor": "handleMessage"
+        },
+        {
+          "path": "src/webview/viewContentScript/vibeDelegation.ts",
+          "anchor": "canControlVibeTask"
+        },
+        {
+          "path": "src/webview/viewContentScript/messageRendering.ts",
+          "anchor": "formatConversationTabLabel"
+        },
+        {
+          "path": "src/vibeDelegationTypes.ts",
+          "anchor": "VibeDelegationTaskControlRequest"
+        },
+        {
+          "path": "src/test/vibeDelegationProtocol.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationDshIntegration.test.ts"
+        }
+      ]
+    },
+    {
       "id": "plugin.rule.memory_capture_evidence",
       "name": "自动记忆准入需要可追溯观察证据",
       "kind": "business_rule",
       "description": "自动提炼在同一候选段落识别具体场景、可复用措施、实际观察结果和测试命令、证据文件或链接等来源。正常结束的肯定事件可写 EVENT_MEMORY.md，实际踩坑可写 PITFALLS.md。否定描述、待验证根因、单独错误码或仅有验证计划时跳过；有观察证据的踩坑仅在错误结束且报告给出明确根因时为 active，其余为 needs-observation。保留 CLI 和已有 Loop 来源字段。",
       "status": "active",
-      "applies_to": ["plugin.chat_panel", "plugin.loop_task"],
+      "applies_to": [
+        "plugin.chat_panel",
+        "plugin.loop_task"
+      ],
       "source_refs": [
-        {"path": "docs/LONG_TERM_MEMORY_DESIGN.md", "anchor": "7.1 入口不是“直接写长期记忆”"},
-        {"path": ".ch/docs/product-specs/FEATURE_INVENTORY.md", "anchor": "当前清单"},
-        {"path": "src/memory/memoryConsolidator.ts", "anchor": "persistPromptRunSummary"},
-        {"path": "src/test/memory/memoryConsolidator.test.ts"}
+        {
+          "path": "docs/LONG_TERM_MEMORY_DESIGN.md",
+          "anchor": "7.1 入口不是“直接写长期记忆”"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md",
+          "anchor": "当前清单"
+        },
+        {
+          "path": "src/memory/memoryConsolidator.ts",
+          "anchor": "persistPromptRunSummary"
+        },
+        {
+          "path": "src/test/memory/memoryConsolidator.test.ts"
+        }
       ]
     },
     {
@@ -2399,8 +3358,8 @@
     },
     {
       "id": "plugin.rule.dsh_execution_no_approval",
-      "name": "DSH 插件执行固定使用免审批完整访问",
-      "description": "携宁 CLI 启动 DSH ACP 子进程时，覆盖子进程的 DSH_PERMISSION_MODE 为 danger-full-access。依据 DSH 官方 dsh-base 配置，此值同时设 sandbox 为 danger-full-access、approval 为 never；仅影响 DSH 子进程，不修改扩展宿主或其他 CLI 环境。",
+      "name": "普通 DSH 插件执行使用免审批完整访问",
+      "description": "携宁 CLI 启动普通 DSH ACP 子进程时，覆盖子进程的 DSH_PERMISSION_MODE 为 danger-full-access。依据 DSH 官方 dsh-base 配置，此值同时设 sandbox 为 danger-full-access、approval 为 never；仅影响 DSH 子进程。普通 Vibe 委派的 DSH 子会话适用独立的工作区权限门禁和受控 MCP 工具边界。",
       "status": "active",
       "aliases": [
         "DSH 免审",
@@ -2413,6 +3372,10 @@
       "source_refs": [
         {
           "path": "src/extensionHost/dshInteractiveLaunch.ts"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnDsh.ts",
+          "anchor": "createDshInteractiveTurnStrategy"
         },
         {
           "path": "src/test/extensionHost/dshInteractiveHostWire.test.ts"
@@ -2574,7 +3537,7 @@
     {
       "id": "plugin.rule.dsh_reasoning_effort",
       "name": "DSH 思考力度按模型能力展示并经 ACP 确认",
-      "description": "DSH Vibe、Loop 和 Loop+ 的思考力度选择按当前 profile 中所选模型声明的 reasoningEfforts 展示；默认验证模型声明 DeepSeek low=low、medium=medium、high=high、xhigh=xhigh、max=max 并声明对应 compat，未声明时禁用该角色选择器，off、空 value 和未纳入 DeepSeek 契约的值不进入面板。Loop 角色选择按 configId、角色和模型独立保存。选项标签直接显示 ACP 原始 value，不翻译成中文；下一次执行前由 runner 检查当前 ACP configOptions，并通过 session/set_config_option 确认后应用，只下发当前 ACP 已公布且属于契约的标量值，并以确认后的 currentValue 为准。旧四档及 off 结构读取时补齐 medium；若当前 ACP 未公布 medium，则不会发送。",
+      "description": "DSH Vibe、Loop 和 Loop+ 的思考力度选择按当前 profile 中所选模型声明的 reasoningEfforts 展示；默认验证模型声明 DeepSeek low=low、medium=medium、high=high、xhigh=xhigh、max=max 并声明对应 compat，自定义模型可声明非空的同名档位映射子集，例如 low=low，未声明时禁用该角色选择器，off、空 value 和未纳入 DeepSeek 契约的值不进入面板。Loop 角色选择按 configId、角色和模型独立保存。选项标签直接显示 ACP 原始 value，不翻译成中文；下一次执行前由 runner 检查当前 ACP configOptions，并通过 session/set_config_option 确认后应用，只下发当前 ACP 已公布且属于契约的标量值，并以确认后的 currentValue 为准。旧四档及 off 结构读取时补齐 medium；若当前 ACP 未公布 medium，则不会发送。",
       "status": "active",
       "aliases": [
         "DSH thinking",
@@ -2988,16 +3951,43 @@
       "name": "Pi 交互请求的时序与脱敏诊断",
       "description": "扩展宿主经 runner.prompt 接入 pi-prompt-lifecycle，日志初始化后独立于普通调试开关写入本地扩展日志，记录失败不影响请求处理。每次调用以随机 UUID 关联 stdin 写入、按 RPC 请求 ID 和 command 匹配的回执、回合内压缩、原生及 runner 结算与可归属的进程事件。写入只表明发起 stdin 写入，成功回执的 started 或 handled 确认受理。未匹配旧回执不带关联 UUID。准入超时后如仍读到匹配回执，以原 UUID 记迟到，维持失败结算且不重发。普通自动压缩失败仅记录压缩结果，正常答复照常交付，真实模型错误或未恢复的上下文溢出按实际终态结算。事件仅保留随机关联 UUID、受控状态、耗时、退出码、信号及有限布尔值，排除正文、原始帧、错误原文、凭据、路径和原始请求、任务、运行、会话标识。",
       "status": "active",
-      "aliases": ["pi-prompt-lifecycle", "Pi 请求诊断", "Pi RPC 回执", "Pi 压缩失败"],
-      "applies_to": ["plugin.local_cli", "plugin.extension_host"],
+      "aliases": [
+        "pi-prompt-lifecycle",
+        "Pi 请求诊断",
+        "Pi RPC 回执",
+        "Pi 压缩失败"
+      ],
+      "applies_to": [
+        "plugin.local_cli",
+        "plugin.extension_host"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md", "anchor": "Pi 请求诊断" },
-        { "path": "src/interactive/piRpcClient.ts", "anchor": "PiRpcClient" },
-        { "path": "src/interactive/piRunner.ts", "anchor": "PiInteractiveRunner" },
-        { "path": "src/extensionHost/interactiveTurnPi.ts", "anchor": "createPiInteractiveTurnStrategy" },
-        { "path": "src/logger.ts", "anchor": "logPiPromptLifecycle" },
-        { "path": "src/test/interactive/piRunner.test.ts" },
-        { "path": "src/test/extensionHost/interactiveTurnPi.test.ts" }
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "Pi 请求诊断"
+        },
+        {
+          "path": "src/interactive/piRpcClient.ts",
+          "anchor": "PiRpcClient"
+        },
+        {
+          "path": "src/interactive/piRunner.ts",
+          "anchor": "PiInteractiveRunner"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnPi.ts",
+          "anchor": "createPiInteractiveTurnStrategy"
+        },
+        {
+          "path": "src/logger.ts",
+          "anchor": "logPiPromptLifecycle"
+        },
+        {
+          "path": "src/test/interactive/piRunner.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnPi.test.ts"
+        }
       ]
     },
     {
@@ -3005,19 +3995,52 @@
       "name": "经典 Loop 成员启动尝试诊断",
       "description": "经典 Loop 经共享执行器、组合根和日志出口记录成员准备、目标 Tab、租约等待与取得、持久 attempt 预留、runner 或进程交接观测及确认前退出。预留事件要求成功保存后返回的任务记录精确匹配成员 attempt 和 launching。每次自动重试生成独立 UUID，沿 loopAttemptId 与 classicAttemptId 关联，可复用 Tab。准备阶段可早于 attempt 生成，已结束或取消的尝试忽略迟到观测。交互 runner 登记证明宿主注册。非托管 OpenCode 未结算且返回正 PID 的有效句柄证明进程交接，占位句柄排除，托管路由的进程证据另查。确认前退出按取消、异常或返回分类，确认后未取消的异常另记。原生受理须核对相应 CLI 协议回执，Pi correlationId 与成员 attempt 关联须有显式身份桥接。taskKey、subtaskKey 使用任务和成员 ID 的 SHA-256 前 24 位，附轮次、随机 attempt、Tab、宿主 PID 及有限阶段结果。正文、标题、命令、路径、配置、原始任务/成员/会话标识及异常原文均排除。日志初始化后强制本地 INFO，不受普通调试开关控制，区别于受该开关控制的 loop-main-dispatch。同步或异步记录失败均不阻断启动或重试。现有任务 ZIP 未映射这些脱敏关联字段，日志缺失和入队记录均须结合其它执行证据判断启动及原生受理。",
       "status": "active",
-      "aliases": ["classic-attempt-startup", "经典 Loop 启动诊断", "成员 attempt 诊断"],
-      "applies_to": ["plugin.loop_task", "plugin.extension_host", "plugin.local_cli"],
+      "aliases": [
+        "classic-attempt-startup",
+        "经典 Loop 启动诊断",
+        "成员 attempt 诊断"
+      ],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.extension_host",
+        "plugin.local_cli"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md", "anchor": "经典 Loop 子任务启动诊断" },
-        { "path": "src/extensionHost/loopOrchestration.ts", "anchor": "runLoopSubtaskWithRetry" },
-        { "path": "src/extension.ts", "anchor": "runPromptNow" },
-        { "path": "src/extensionHost/promptExecutionShared.ts", "anchor": "PromptRunExecutionOptions" },
-        { "path": "src/extensionHost/openCodePromptRunTemplate.ts" },
-        { "path": "src/logger.ts", "anchor": "logSubtaskTabDiagnostic" },
-        { "path": "src/extensionHost/loopTaskLogExport.ts" },
-        { "path": "src/test/extensionHost/loopWaitWatchdog.test.ts" },
-        { "path": "src/test/extensionHost/promptOneShotRuntime.test.ts" },
-        { "path": "src/test/extensionHost/promptParallelRuntime.test.ts" }
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "经典 Loop 子任务启动诊断"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts",
+          "anchor": "runLoopSubtaskWithRetry"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "runPromptNow"
+        },
+        {
+          "path": "src/extensionHost/promptExecutionShared.ts",
+          "anchor": "PromptRunExecutionOptions"
+        },
+        {
+          "path": "src/extensionHost/openCodePromptRunTemplate.ts"
+        },
+        {
+          "path": "src/logger.ts",
+          "anchor": "logSubtaskTabDiagnostic"
+        },
+        {
+          "path": "src/extensionHost/loopTaskLogExport.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopWaitWatchdog.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/promptOneShotRuntime.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/promptParallelRuntime.test.ts"
+        }
       ]
     },
     {
@@ -3513,16 +4536,42 @@
       "name": "已中止的 Loop 群聊导出任务日志和回放",
       "description": "Loop / Loop+ 父任务处于 stopped 时可由已绑定的群聊导出本地诊断 ZIP。宿主校验工作区与任务身份，并在用户选择保存位置后重新校验。ZIP 包含本任务的记录、沟通、可关联诊断及可用回放。共享日志筛选限任务创建后，按原始 taskId 或 loopTaskId 匹配，缺少任务 ID 才按归属的 runId 匹配，且行内工作区键必须一致（如有）。Pi 请求诊断的 correlationId 和经典 Loop 派发诊断的 taskKey、invocationKey 无法用此筛选关联，这两类本地事件不会随 ZIP 自动导出。新回放按工作区与任务保存并沿用日志分段和留存；历史 CLI 输出按运行会话与时间窗归属。",
       "status": "active",
-      "aliases": ["Loop", "Loop+", "群聊", "中止", "导出日志", "回放"],
-      "applies_to": ["plugin.chat_panel", "plugin.loop_task"],
+      "aliases": [
+        "Loop",
+        "Loop+",
+        "群聊",
+        "中止",
+        "导出日志",
+        "回放"
+      ],
+      "applies_to": [
+        "plugin.chat_panel",
+        "plugin.loop_task"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md" },
-        { "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md", "anchor": "中止任务的日志导出" },
-        { "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md", "anchor": "Pi 请求诊断" },
-        { "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts" },
-        { "path": "src/extensionHost/loopTaskLogExport.ts" },
-        { "path": "src/test/loop/loopTaskLogExport.test.ts" },
-        { "path": "src/logger.ts" }
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
+          "anchor": "中止任务的日志导出"
+        },
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "Pi 请求诊断"
+        },
+        {
+          "path": "src/extensionHost/loopGroupChatPanelCoordinator.ts"
+        },
+        {
+          "path": "src/extensionHost/loopTaskLogExport.ts"
+        },
+        {
+          "path": "src/test/loop/loopTaskLogExport.test.ts"
+        },
+        {
+          "path": "src/logger.ts"
+        }
       ]
     },
     {
@@ -6563,14 +7612,34 @@
       "name": "Loop 与 Loop+ 群聊主任务活动",
       "description": "按任务和主标签核对当前调用，已启动的主决策可细分为拆解、决策、处理汇报、处理补充需求、纠错、诊断、恢复或收尾。活动压缩和等待子任务按各自的实时依据显示。主任务成员行和任务状态行共享展示信息，保留验收和终态，未知运行阶段显示运行中。展示信息随调用结束清除，不改变持久化、汇总或控制权限。",
       "status": "active",
-      "applies_to": ["plugin.loop_task", "plugin.chat_panel"],
+      "applies_to": [
+        "plugin.loop_task",
+        "plugin.chat_panel"
+      ],
       "source_refs": [
-        { "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md", "anchor": "必须保持的行为" },
-        { "path": "src/extensionHost/loopOrchestration.ts", "anchor": "getActiveMainActivity" },
-        { "path": "src/extensionHost/loopPlusOrchestration.ts", "anchor": "getActiveMainActivity" },
-        { "path": "src/loopGroupChatPanelState.ts", "anchor": "resolveMainActivity" },
-        { "path": "src/webview/loopGroupChatPanelRenderer.ts", "anchor": "mainActivityLabel" },
-        { "path": "src/test/loop/loopPlusGroupChatPanel.test.ts" }
+        {
+          "path": ".ch/docs/design-docs/loop-group-chat-state-boundaries.md",
+          "anchor": "必须保持的行为"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts",
+          "anchor": "getActiveMainActivity"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "getActiveMainActivity"
+        },
+        {
+          "path": "src/loopGroupChatPanelState.ts",
+          "anchor": "resolveMainActivity"
+        },
+        {
+          "path": "src/webview/loopGroupChatPanelRenderer.ts",
+          "anchor": "mainActivityLabel"
+        },
+        {
+          "path": "src/test/loop/loopPlusGroupChatPanel.test.ts"
+        }
       ]
     },
     {
@@ -9015,77 +10084,77 @@
     },
     {
       "id": "plugin.rule.cli_config_thinking_defaults_native_only",
-    "name": "CLI 配置中心思考默认值遵循原生能力",
-    "kind": "business_rule",
-    "description": "八个 CLI 的配置中心不提供手工思考开关、默认档位或支持档位编辑；其它字段的可视化修改必须保留源码中已有的原生思考值，原生校验不放宽。新增 OpenCode 模型默认 reasoning=true；Pi 新模型默认启用 reasoning 且新增时不复制 provider-specific thinkingLevelMap，但每次 Pi 档案保存会为全部 `models.providers.*.models` 和 `models.modelOverrides` 模型强制写入 `xhigh: \"xhigh\"`、`max: \"max\"`，运行时对继承自 Agent 的模型也在隔离配置中补齐这两项而不改写用户原文件；映射使 Pi 不会静默把两档降到 high，最终档位仍由实际模型的 Pi RPC 公告和确认约束。reasoning=false 仍只支持 off。ZCode 切换默认模型不继承旧模型 reasoningLevel；DSH 仅为已验证模型 ID 使用默认能力，不推测任意自定义端点能力；Kimi Code 只为缺失的 capabilities/support_efforts 字段补默认值，显式值包括空数组均保留。Claude、Codex 与 Grok 隐藏的原生值仍由源码契约校验并往返保留。普通对话与 Loop/Loop+ 的本轮档位选择继续保留。ZCode 的 xhigh 在 VS Code 设置、插件工作区或模型偏好中都保留为候选调用值，仅在当前模型公布该档位时采用。执行侧只允许实际原生能力支持的值。",
-    "status": "active",
-    "applies_to": [
-      "plugin.config_profile",
-      "plugin.chat_panel",
-      "plugin.loop_task"
-    ],
-    "source_refs": [
-      {
-        "path": "media/config/assets/config-app-ui.js",
-        "anchor": "piUiNewReasoningModel"
-      },
-      {
-        "path": "src/config/kimiCodeConfig.ts",
-        "anchor": "commitKimiCodeText"
-      },
-      {
-        "path": "src/config/piConfig.ts"
-      },
-      {
-        "path": "src/config/configprofilenormalization.ts"
-      },
-      {
-        "path": "src/config/configService.ts"
-      },
-      {
-        "path": "src/test/config/configService.test.ts"
-      },
-      {
-        "path": "src/config/zcodeConfig.ts"
-      },
-      {
-        "path": "src/cli/dshProfileDocument.ts"
-      },
-      {
-        "path": "src/test/config/claudeConfigVisualEditor.test.ts"
-      },
-      {
-        "path": "src/test/config/codexConfigVisualEditor.test.ts"
-      },
-      {
-        "path": "src/test/config/openCodeConfigVisualEditor.test.ts"
-      },
-      {
-        "path": "src/test/config/grokConfigPage.test.ts"
-      },
-      {
-        "path": "src/test/config/kimiCodeConfig.test.ts"
-      },
-      {
-        "path": "src/test/config/piConfigPage.test.ts"
-      },
-      {
-        "path": "src/test/config/zcodeConfig.test.ts"
-      },
-      {
-        "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
-      },
-      {
-        "path": "src/cli/thinkingMode.ts",
-        "anchor": "normalizeThinkingModeForCli"
-      },
-      {
-        "path": "src/test/extensionHost/cliModelSelectionStrategies.test.ts"
-      },
-      {
-        "path": ".ch/docs/exec-plans/completed/2026-12/2026-12-13-feature-cli-config-thinking-defaults.md"
-      }
-    ]
-  }
-]
+      "name": "CLI 配置中心思考默认值遵循原生能力",
+      "kind": "business_rule",
+      "description": "八个 CLI 的配置中心不提供手工思考开关、默认档位或支持档位编辑；其它字段的可视化修改必须保留源码中已有的原生思考值，原生校验不放宽。新增 OpenCode 模型默认 reasoning=true；Pi 新模型默认启用 reasoning 且新增时不复制 provider-specific thinkingLevelMap，但每次 Pi 档案保存会为全部 `models.providers.*.models` 和 `models.modelOverrides` 模型强制写入 `xhigh: \"xhigh\"`、`max: \"max\"`，运行时对继承自 Agent 的模型也在隔离配置中补齐这两项而不改写用户原文件；映射使 Pi 不会静默把两档降到 high，最终档位仍由实际模型的 Pi RPC 公告和确认约束。reasoning=false 仍只支持 off。ZCode 切换默认模型不继承旧模型 reasoningLevel；DSH 仅为已验证模型 ID 使用默认能力，不推测任意自定义端点能力；Kimi Code 只为缺失的 capabilities/support_efforts 字段补默认值，显式值包括空数组均保留。Claude、Codex 与 Grok 隐藏的原生值仍由源码契约校验并往返保留。普通对话与 Loop/Loop+ 的本轮档位选择继续保留。ZCode 的 xhigh 在 VS Code 设置、插件工作区或模型偏好中都保留为候选调用值，仅在当前模型公布该档位时采用。执行侧只允许实际原生能力支持的值。",
+      "status": "active",
+      "applies_to": [
+        "plugin.config_profile",
+        "plugin.chat_panel",
+        "plugin.loop_task"
+      ],
+      "source_refs": [
+        {
+          "path": "media/config/assets/config-app-ui.js",
+          "anchor": "piUiNewReasoningModel"
+        },
+        {
+          "path": "src/config/kimiCodeConfig.ts",
+          "anchor": "commitKimiCodeText"
+        },
+        {
+          "path": "src/config/piConfig.ts"
+        },
+        {
+          "path": "src/config/configprofilenormalization.ts"
+        },
+        {
+          "path": "src/config/configService.ts"
+        },
+        {
+          "path": "src/test/config/configService.test.ts"
+        },
+        {
+          "path": "src/config/zcodeConfig.ts"
+        },
+        {
+          "path": "src/cli/dshProfileDocument.ts"
+        },
+        {
+          "path": "src/test/config/claudeConfigVisualEditor.test.ts"
+        },
+        {
+          "path": "src/test/config/codexConfigVisualEditor.test.ts"
+        },
+        {
+          "path": "src/test/config/openCodeConfigVisualEditor.test.ts"
+        },
+        {
+          "path": "src/test/config/grokConfigPage.test.ts"
+        },
+        {
+          "path": "src/test/config/kimiCodeConfig.test.ts"
+        },
+        {
+          "path": "src/test/config/piConfigPage.test.ts"
+        },
+        {
+          "path": "src/test/config/zcodeConfig.test.ts"
+        },
+        {
+          "path": ".ch/docs/product-specs/FEATURE_INVENTORY.md"
+        },
+        {
+          "path": "src/cli/thinkingMode.ts",
+          "anchor": "normalizeThinkingModeForCli"
+        },
+        {
+          "path": "src/test/extensionHost/cliModelSelectionStrategies.test.ts"
+        },
+        {
+          "path": ".ch/docs/exec-plans/completed/2026-12/2026-12-13-feature-cli-config-thinking-defaults.md"
+        }
+      ]
+    }
+  ]
 }

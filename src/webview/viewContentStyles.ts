@@ -11,6 +11,8 @@ import { OVERLAYS_MODALS_STYLES } from './viewContentStyles/overlaysModals';
 import { TOAST_MISC_STYLES } from './viewContentStyles/toastMisc';
 import { TASKLIST_STYLES } from './viewContentStyles/tasklist';
 
+import { VIBE_DELEGATION_STYLES } from "./viewContentStyles/vibeDelegation";
+
 export const WEBVIEW_STYLES = [
   BASE_STYLES,
   HEADER_TABS_STYLES,
@@ -24,5 +26,6 @@ export const WEBVIEW_STYLES = [
   OVERLAYS_MODALS_STYLES,
   TOAST_MISC_STYLES,
   TASKLIST_STYLES,
+  VIBE_DELEGATION_STYLES,
   DISABLED_BUTTON_STYLES
 ].join('');

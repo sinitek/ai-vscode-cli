@@ -1,3 +1,6 @@
+import * as fs from "fs/promises";
+import * as os from "os";
+import * as path from "path";
 import { dispatchAcpInbound } from "./acpInboundDispatcher";
 import {
   AcpStdioTransport,
@@ -7,6 +10,10 @@ import {
 } from "./acpStdioTransport";
 import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
+import {
+  buildDshDelegationMcpServer,
+  buildDshDelegationProfilePatch,
+} from "./dshDelegationFiles";
 import {
   assertAdvertisedDshModel,
   assertAdvertisedDshReasoning,
@@ -67,6 +74,7 @@ export type DshKillTree = AcpStdioKillTree<DshChild>;
 export type DshTraceKind = "thinking" | "normal" | "tool-use" | "error";
 
 export type DshStreamHandlers = {
+  onPromptSent?: () => void;
   onRequest?: (request: { method: string; params?: unknown }) =>
     | Promise<{ result?: unknown; error?: unknown } | null | undefined>
     | { result?: unknown; error?: unknown }
@@ -93,6 +101,7 @@ export type DshRunnerOptions = {
   killTreeImpl?: DshKillTree;
   platform?: NodeJS.Platform;
   shutdownGraceMs?: number;
+  delegatedReadOnlyWorkspace?: string;
 };
 
 export type DshStartOptions = {
@@ -132,12 +141,17 @@ export class DshInteractiveRunner {
   private configOptions: DshConfigOption[] = [];
   private requestedThinkingMode: string | null = null;
   private readonly turnOutput = new AcpTurnOutputState<DshToolProjection>();
+  private delegationPatchDirectory: string | null = null;
+  private delegationPatchCleanup: Promise<void> | null = null;
   public constructor(private readonly options: DshRunnerOptions) {
     this.transport = new AcpStdioTransport({
       providerName: "DSH",
       command: options.command ?? DSH_DEFAULT_COMMAND,
       cwd: options.cwd,
-      buildArgs: () => buildDshLaunchArgs(options.agentArgs ?? []),
+      buildArgs: () => buildDshLaunchArgs([
+        ...(options.agentArgs ?? []),
+        ...(this.delegationPatchDirectory ? ["--patch", path.join(this.delegationPatchDirectory, "readonly.yml")] : []),
+      ]),
       buildEnv: () => buildDshChildEnv(options.env, process.env),
       platform: options.platform,
       shutdownGraceMs: options.shutdownGraceMs,
@@ -198,14 +212,23 @@ export class DshInteractiveRunner {
     const mappedSessionId = isDshResumableSessionId(this.options.localSessionId)
       ? String(this.options.localSessionId).trim()
       : null;
+    if (this.options.delegatedReadOnlyWorkspace && mappedSessionId) {
+      throw new DshProtocolError("DSH delegated read-only sessions must be fresh and cannot resume", "delegation-resume");
+    }
     if (requireResume && !mappedSessionId) {
       throw new DshProtocolError(
         "DSH resume requires an existing ACP session id and will not create a new session",
         "resume-required",
       );
     }
-    this.launch();
     try {
+      if (this.options.delegatedReadOnlyWorkspace) {
+        await this.prepareDelegationProfilePatch();
+      }
+      this.launch();
+      void this.transport.childClose
+        .then(() => this.cleanupDelegationProfilePatch())
+        .catch(() => undefined);
       const initialized = await this.request("initialize", buildDshInitializeParams());
       this.assertProtocolVersion(initialized);
       const created = await this.openSession(requireResume, mappedSessionId);
@@ -235,6 +258,9 @@ export class DshInteractiveRunner {
       if (!this.closed) {
         this.fail(error instanceof Error ? error : new Error(String(error)));
       }
+      if (!this.transport.hasChild) {
+        await this.cleanupDelegationProfilePatch();
+      }
       throw error;
     }
   }
@@ -253,7 +279,11 @@ export class DshInteractiveRunner {
     this.beginTurn(handlers);
     const epoch = this.turnEpoch;
     try {
-      const result = await this.request("session/prompt", buildDshSessionPromptParams(this.sessionId, text));
+      const params = buildDshSessionPromptParams(this.sessionId, text);
+      const result = await this.requestBroker.request((id) => {
+        this.write({ jsonrpc: "2.0", id, method: "session/prompt", params });
+        handlers.onPromptSent?.();
+      });
       const stopReason = readDshPromptStopReason(result);
       if (!stopReason) {
         throw new DshProtocolError("session/prompt completed without stopReason", "missing-stop-reason");
@@ -350,6 +380,7 @@ export class DshInteractiveRunner {
   public async disposeAndWait(): Promise<void> {
     if (!this.closed) this.dispose();
     await this.transport.childClose;
+    await this.cleanupDelegationProfilePatch();
   }
 
   public dispose(): void {
@@ -365,7 +396,10 @@ export class DshInteractiveRunner {
 
   private async openSession(requireResume: boolean, mappedSessionId: string | null): Promise<unknown> {
     if (!mappedSessionId) {
-      return this.request("session/new", buildDshSessionNewParams(this.options.cwd));
+      const mcpServers = this.options.delegatedReadOnlyWorkspace
+        ? [buildDshDelegationMcpServer(this.options.delegatedReadOnlyWorkspace)]
+        : [];
+      return this.request("session/new", buildDshSessionNewParams(this.options.cwd, mcpServers));
     }
     try {
       return await this.request(
@@ -379,6 +413,38 @@ export class DshInteractiveRunner {
       this.lastResumed = false;
       return this.request("session/new", buildDshSessionNewParams(this.options.cwd));
     }
+  }
+
+  private async prepareDelegationProfilePatch(): Promise<void> {
+    if (this.delegationPatchDirectory) {
+      return;
+    }
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "sinitek-dsh-vibe-readonly-"));
+    this.delegationPatchDirectory = directory;
+    try {
+      await fs.writeFile(path.join(directory, "readonly.yml"), buildDshDelegationProfilePatch(), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+    } catch (error) {
+      await this.cleanupDelegationProfilePatch();
+      throw error;
+    }
+  }
+
+  private cleanupDelegationProfilePatch(): Promise<void> {
+    if (this.delegationPatchCleanup) {
+      return this.delegationPatchCleanup;
+    }
+    const directory = this.delegationPatchDirectory;
+    if (!directory) {
+      return Promise.resolve();
+    }
+    this.delegationPatchDirectory = null;
+    this.delegationPatchCleanup = fs.rm(directory, { recursive: true, force: true }).finally(() => {
+      this.delegationPatchCleanup = null;
+    });
+    return this.delegationPatchCleanup;
   }
 
   private assertProtocolVersion(initialized: unknown): void {

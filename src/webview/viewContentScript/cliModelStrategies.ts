@@ -1,4 +1,5 @@
 import type { CliName } from "../../cli/types";
+import type { VibeDelegationSelection } from "../../vibeDelegationTypes";
 
 export type WebviewCliModelNormalizationScope = "generic" | "role-payload" | "subtask";
 export type WebviewCliModelThinkingScope = "generic" | "loop-role" | "subtask";
@@ -229,7 +230,8 @@ export function createWebviewCliModelStrategies(): Record<CliName, WebviewCliMod
         if (context.scope !== "generic") {
           return [...extendedOptions];
         }
-        return Array.isArray(context.advertisedOptions) ? copyOptions(context.advertisedOptions) : ["off", ...extendedOptions];
+        return Array.isArray(context.advertisedOptions)
+          ? filterOptions(context.advertisedOptions, nativeOptions) : ["off", ...extendedOptions];
       },
     }),
     pi: createStrategy({
@@ -261,10 +263,123 @@ export function getWebviewCliModelStrategy(cli: string): WebviewCliModelStrategy
     || WEBVIEW_CLI_MODEL_STRATEGIES.opencode;
 }
 
+export function projectVibeModelSelection(
+  cli: CliName,
+  models: readonly string[],
+  labels: Readonly<Record<string, string>> | undefined,
+  selected: string | null,
+  configuredDefaultModel?: string | null,
+): VibeDelegationSelection {
+  const strategy = getWebviewCliModelStrategy(cli).describeModelOptions({ configuredDefaultModel });
+  if (!strategy.supportsModelSelection) {
+    const fixedModel = configuredDefaultModel || selected || null;
+    return {
+      options: fixedModel ? [{ value: fixedModel, label: labels?.[fixedModel]?.trim() || fixedModel, enabled: false }] : [],
+      selected: fixedModel,
+      editable: false,
+      defaultValue: fixedModel,
+      reason: "模型跟随目标 CLI 的配置。",
+    };
+  }
+  const options = models.filter((value) => value.trim() && value !== "__manage__")
+    .map((value) => ({ value, label: labels?.[value]?.trim() || value, enabled: true }));
+  const defaultValue = strategy.usesConfigDeclaredModels ? configuredDefaultModel ?? null : "";
+  if (!strategy.usesConfigDeclaredModels) options.unshift({ value: "", label: "默认", enabled: true });
+  return {
+    options,
+    selected: options.some((option) => option.value === selected)
+      ? selected : strategy.usesConfigDeclaredModels ? options[0]?.value ?? null : "",
+    editable: options.length > 0,
+    defaultValue,
+  };
+}
+
+export function getOpenCodeModelOptionLabel(model: { ref?: string; label?: string; modelId?: string } | null): string {
+  const ref = typeof model?.ref === "string" ? model.ref.trim() : "";
+  const rawLabel = typeof model?.label === "string" ? model.label : "";
+  const label = rawLabel.trim();
+  const suffix = ref ? " (" + ref + ")" : "";
+  const normalizedLabel = label === suffix.trim()
+    ? ""
+    : suffix && rawLabel.trimEnd().endsWith(suffix)
+      ? rawLabel.trimEnd().slice(0, -suffix.length).trim()
+      : label;
+  if (normalizedLabel && normalizedLabel !== ref) return normalizedLabel;
+  const modelId = typeof model?.modelId === "string" ? model.modelId.trim() : "";
+  return modelId || ref.slice(ref.lastIndexOf("/") + 1);
+}
+
+export function projectVibeOpenCodeModelSelection(
+  models: readonly { ref: string; label?: string; modelId?: string }[],
+  selected: string | null,
+  defaultValue?: string | null,
+): VibeDelegationSelection {
+  return {
+    options: models.map((model) => ({ value: model.ref, label: getOpenCodeModelOptionLabel(model), enabled: true })),
+    selected: models.some((model) => model.ref === selected) ? selected : null,
+    editable: models.length > 0,
+    defaultValue,
+  };
+}
+
+export function projectVibePiModelSelection(
+  models: readonly { value: string; label: string }[],
+  selected: string | null,
+): VibeDelegationSelection {
+  return {
+    options: models.map(({ value, label }) => ({ value, label, enabled: true })),
+    selected,
+    editable: models.length > 0,
+  };
+}
+
+export function projectVibeThinkingSelection(
+  cli: CliName,
+  currentValue?: string | null,
+  advertisedOptions?: readonly string[] | null,
+): VibeDelegationSelection {
+  const strategy = getWebviewCliModelStrategy(cli);
+  const scope = "generic";
+  const awaitingNativeOptions = (cli === "kimi-code" || cli === "zcode" || cli === "pi")
+    && !Array.isArray(advertisedOptions);
+  const unavailableReason = awaitingNativeOptions ? "思考力度需由匹配的原生会话确认。" : undefined;
+  const values = cli === "pi" && advertisedOptions?.length === 0 ? []
+    : cli === "opencode"
+    ? getWebviewCliModelStrategy("codex").getThinkingOptions({ scope })
+    : strategy.getThinkingOptions({ scope, advertisedOptions, optionsAdvertised: Array.isArray(advertisedOptions) });
+  const options = values.map((value) => {
+    const enabled = !awaitingNativeOptions
+      && (cli !== "pi" || advertisedOptions?.includes(value === "ultra" ? "max" : value) === true);
+    return { value, label: value, enabled, ...(enabled ? {} : { reason: unavailableReason ?? "当前模型未公布此思考力度。" }) };
+  });
+  const enabled = options.filter((option) => option.enabled).map(({ value }) => value);
+  const current = cli === "codex" || cli === "kimi-code"
+    ? strategy.normalizeThinkingValue(currentValue, scope) : currentValue?.trim() ?? "";
+  let selected: string | null = null;
+  if (enabled.includes(current)) {
+    selected = current;
+  } else if (cli === "opencode") {
+    selected = "medium";
+  } else if (cli !== "pi" && enabled.length > 0) {
+    selected = strategy.getDefaultThinkingValue({ scope, options: enabled, currentValue: current });
+  }
+  return {
+    options, selected, editable: enabled.length > 0,
+    defaultValue: cli === "opencode" ? "medium" : null,
+    ...(awaitingNativeOptions ? { status: "unknown" as const, reason: unavailableReason }
+      : cli === "kimi-code" || cli === "zcode" || cli === "pi" ? { status: "ready" as const } : {}),
+  };
+}
+
 export function buildWebviewCliModelStrategyRuntimeSource(): string {
   return [
     createWebviewCliModelStrategies.toString(),
     "var WEBVIEW_CLI_MODEL_STRATEGIES = createWebviewCliModelStrategies();",
     getWebviewCliModelStrategy.toString(),
+    projectVibeModelSelection.toString(),
+    getOpenCodeModelOptionLabel.toString(),
+    projectVibeOpenCodeModelSelection.toString(),
+    projectVibePiModelSelection.toString(),
+    projectVibeThinkingSelection.toString(),
   ].join("\n");
 }

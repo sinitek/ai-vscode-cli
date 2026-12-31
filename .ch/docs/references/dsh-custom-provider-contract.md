@@ -87,7 +87,7 @@
 | `input` | `[text]` | 本次 `promptCapabilities.image` 为 false |
 | `maxTokens` | 可选 | 配置中存在时作为本次请求输出帽；数值按单个 token 计数，不是 `k`，也不是服务公布的输出容量。可视化和参考范例不生成该字段 |
 | `contextWindow` | 本次部署未设置；可按模型需要配置正整数 | 省略后走适配器 fallback `262144`。不能称作服务确认的窗口 |
-| `reasoningEfforts` | `low: low`、`medium: medium`、`high: high`、`xhigh: xhigh`、`max: max` | DSH ACP 仅公布 profile 中声明且当前适配器支持的标量；插件默认验证模型补齐该档位映射，不生成 `off` |
+| `reasoningEfforts` | 默认范例声明 `low: low`、`medium: medium`、`high: high`、`xhigh: xhigh`、`max: max` | 自定义模型可声明非空子集。DSH ACP 公布声明的档位，插件不生成 `off` |
 | `compat` | `thinkingFormat: deepseek`、`supportsReasoningEffort: true` | 告诉 `llm-pi-ai` 按 DeepSeek 思考格式支持 reasoning effort |
 
 未验证因而不要写进第一版 patch 的字段：`headers`、`thinkingBudgets`、`cacheRetention`、`transport`、`defaultContextWindow`、`defaultInput`。`retryPolicy.mode=always` 会无界重试，不要使用。
@@ -179,11 +179,14 @@ ACP 本次发出了 `usage_update`。字段存在，所以不是缺失。数值�
 
 - DSH 选择器不复用 Grok 的扩展档位，只展示适配器实际广告的规范值；当前验证模型的广告值是 `low`、`high`、`xhigh`、`max`，ACP 额外返回的 provider default 空 value 不进入面板。
 - DSH 配置使用 `low: low`、`medium: medium`、`high: high`、`xhigh: xhigh`、`max: max`，配合 `compat.thinkingFormat=deepseek` 与 `supportsReasoningEffort=true`；默认验证模型在旧 profile 缺字段、旧四档结构或使用旧 `off` 结构时归一为此能力。配置 patch 生成后，ACP 只会公布当前适配器实际接受的档位。
-- 其它自定义模型不会根据模型名称猜测能力：只有 profile 显式声明完整 `reasoningEfforts` 与 `compat` 才显示声明且被 ACP 公告的档位；`reasoningEfforts: false` 或 `off` 只会让选择器没有可用档位；两者均省略则不显示可选档。选项标签直接显示 ACP 原始 value，不翻译成中文。
+- 自定义模型须显式声明所支持的 `reasoningEfforts` 和 DeepSeek `compat`。DSH 0.2.2-rc.5 随包的 `docs/user/guide/providers.zh.md` 和 `dsh-llm-pi-ai/src/config.ts` 规定映射键为可选档位、值为发送给端点的拼写，至少声明一个启用思考的档位。插件档案接受规范档位的同名映射，例如仅支持 `low` 时写 `"reasoningEfforts": {"low": "low"}`，保存和运行 patch 均保留该子集。已识别的旧四档、旧 `off` 结构仍迁移为五档。自定义模型省略能力字段或仅声明 `reasoningEfforts: false` 时没有档位可选。
+- ACP 的空选项是提供方默认值。它独立于已声明的档位，且不会出现在插件力度候选中。Vibe 委派查询按目标激活档案展示档位，省略力度时沿用当前有效选择，显式选择只用于本次子任务。
 - `/v1/models` 不公布 reasoning 字段，不代表 DSH provider 不能按已验证的 DeepSeek 格式声明该能力；usage 中的 `reasoning_tokens` 也不是档位证据。
 - 面板只展示 ACP 当前公布且属于契约的规范档位 `low`、`medium`、`high`、`xhigh`、`max`，不展示 `off`、空 value 或其它别名。旧 DSH 思考值 `off` 或缺少 `medium` 的旧结构会归一到新档位；runner 仍以 ACP 当前公布值为最终依据，未公布档位不会发送。
 
 2026-10-25 用当前插件生成的五档 profile patch 在隔离 `DSH_HOME` 下启动 `dsh 0.2.1-rc.2`，`session/new` 的 `reasoning_effort` 公告为 `""`、`low`、`medium`、`high`、`xhigh`、`max`；其中空 value 仍被面板过滤，`medium` 可通过 ACP 确认。
+
+2026-12-29 用插件生成的单档 patch 在隔离 `DSH_HOME` 下启动 `dsh 0.2.2-rc.5`，`session/new` 公布 `""` 和 `low`，初始值为空。`session/set_config_option` 拒绝 `high` 并确认 `low`。探针到配置确认为止。
 
 来源： [DeepSeek Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode)；当前仓库记录的本机 DSH/`llm-pi-ai` 版本与 ACP 实测契约见本文件第 1 节和 `.ch/docs/references/deepseek-harness-api-reference.md`。
 

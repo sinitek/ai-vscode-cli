@@ -97,8 +97,9 @@ export async function resolveCodexProjectPath(projectRoot: string): Promise<stri
 }
 
 export function buildCodexWorkspaceTrustConfigOverride(workspaceDir: string): string {
-  const normalizedWorkspaceDir = path.resolve(String(workspaceDir || "").trim());
-  return `projects.${JSON.stringify(normalizedWorkspaceDir)}.trust_level="trusted"`;
+  // Codex splits dots in the -c key before parsing its TOML value.
+  const projects = TOML.stringify.value({ [workspaceDir]: { trust_level: "trusted" } });
+  return `projects=${projects}`;
 }
 
 function ensureCodexProjectTrustedContent(content: string, projectRoot: string): CodexProjectTrustContentResult {

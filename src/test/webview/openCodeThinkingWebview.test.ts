@@ -86,7 +86,6 @@ function buildThinkingSync() {
     "normalizeThinkingModeSelection",
     "normalizeOpenCodeThinkingPayload",
     "appendThinkingOption",
-    "isOpenCodeThinkingEffort",
     "syncOpenCodeThinkingSelect",
     "getDshReasoningOptionsForModel",
     "getLoopRoleModelsForCli",

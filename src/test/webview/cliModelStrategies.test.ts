@@ -73,7 +73,7 @@ test("thinking options preserve fixed, advertised, and model-specific sources", 
   assert.deepEqual(strategies.pi.getThinkingOptions({ scope: "generic" }), extended);
   assert.deepEqual(strategies.pi.getThinkingOptions({ scope: "loop-role", modelOptions: ["low", "max"] }), ["low", "max"]);
   assert.deepEqual(strategies.zcode.getThinkingOptions({ scope: "generic" }), ["off", ...extended]);
-  assert.deepEqual(strategies.zcode.getThinkingOptions({ scope: "generic", advertisedOptions: ["minimal", "high"] }), ["minimal", "high"]);
+  assert.deepEqual(strategies.zcode.getThinkingOptions({ scope: "generic", advertisedOptions: ["minimal", "off", "high"] }), ["high"]);
   assert.deepEqual(strategies.dsh.getThinkingOptions({
     scope: "loop-role", modelOptions: ["off", "low", "invalid", "max"],
   }), ["low", "max"]);

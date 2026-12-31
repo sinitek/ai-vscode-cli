@@ -26,6 +26,7 @@ import type { OpenCodeTabStreamAction } from "../openCodeTabStream";
 import type { CliAttemptResult } from "../promptRetry";
 import { isVibeTaskRunRecord, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus } from "../promptRunState";
 import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
+import { readVibeFinalText } from "../promptRuntime";
 import type { SubagentProgressLabels } from "../subagentProgress";
 import { projectTraceMessage } from "../traceDisplay";
 import type { ChatMessage } from "../webview/types";
@@ -79,7 +80,7 @@ type PromptParallelRuntimeRequiredHostDeps = {
   appendHiddenRetryErrorTraceMessage: typeof import("../promptRetry").appendHiddenRetryErrorTraceMessage;
   appendMessageToStore: typeof import("../promptRunState").appendMessageToStore;
   appendOpenCodeFinalTextToTabStream: typeof import("../openCodeTabStream").appendOpenCodeFinalTextToTabStream;
-  appendTaskRun: (record: TaskRunRecord) => void;
+  appendTaskRun: (record: TaskRunRecord, options?: { notifyCompletion?: boolean }) => void;
   onSubtaskRunStarted?: (taskId: string) => void;
   observeSubtaskProcess?: (process: RunProcess) => void;
   applyThinkingWorkspaceFiles: (cli: CliName, thinkingMode: ThinkingMode, cwd?: string) => void;
@@ -936,6 +937,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         void logError("runPrompt-parallel-missing-final-conclusion", payload);
       },
       finalizeMissingFinalConclusion: async ({ missingConclusionMessage, finalMessageTarget, hiddenRetryCount }) => {
+        input.onVibeFinal?.({ status: "error", sessionId });
         parallelRunsByTabId.delete(target.tabId);
         const taskRecord = buildParallelTaskRunRecord("error", missingConclusionMessage);
         appendTaskRun(taskRecord);
@@ -969,20 +971,27 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           throw new Error(userMessageText);
         }
       },
-      finalizeSuccessfulExit: async ({ finalMessageTarget }) => {
+      finalizeSuccessfulExit: async ({ finalMessageTarget, currentAttemptHasAssistantAnswer, openCodeOutput }) => {
+        const holdVibeTurn = input.onVibeFinal?.({
+          status: "end", sessionId,
+          content: currentAttemptHasAssistantAnswer && !openCodeOutput.errorText
+            ? openCodeOutput.finalText ?? readVibeFinalText(finalMessageTarget, userMessageId) : undefined,
+        }) === true;
         parallelRunsByTabId.delete(target.tabId);
         const taskRecord = buildParallelTaskRunRecord("end");
-        appendTaskRun(taskRecord);
-        const completionMessage: ChatMessage = {
-          id: createMessageId(),
-          role: "system",
-          content: buildTaskRunCompletionText("end", taskRecord.durationMs, taskRecord, finalMessageTarget),
-          createdAt: Date.now(),
-          ...(isVibeTaskRunRecord(taskRecord)
-            ? { vibeTaskCompleted: true as const } : {}),
-        };
-        appendMessageToStore(finalMessageTarget, completionMessage);
-        sendPanelMessage({ type: "appendMessage", message: completionMessage, tabId: target.tabId });
+        appendTaskRun(taskRecord, { notifyCompletion: !holdVibeTurn });
+        if (!holdVibeTurn) {
+          const completionMessage: ChatMessage = {
+            id: createMessageId(),
+            role: "system",
+            content: buildTaskRunCompletionText("end", taskRecord.durationMs, taskRecord, finalMessageTarget),
+            createdAt: Date.now(),
+            ...(isVibeTaskRunRecord(taskRecord)
+              ? { vibeTaskCompleted: true as const } : {}),
+          };
+          appendMessageToStore(finalMessageTarget, completionMessage);
+          sendPanelMessage({ type: "appendMessage", message: completionMessage, tabId: target.tabId });
+        }
         persistMessagesForTab(runCli, sessionId, target.tabId, finalMessageTarget);
         handOffClassicMainReply(finalMessageTarget);
         maybePersistLongTermMemoryFromRun({
@@ -999,6 +1008,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         return {
           sessionId,
           durationMs: taskRecord.durationMs,
+          holdVibeTurn,
         };
       },
       maybeAutoCompactContextAfterPromptSuccess,
@@ -1027,6 +1037,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         sendPanelMessage({ type: "appendMessage", message: systemMessage, tabId: target.tabId });
       },
       finalizeFailedAttempt: async ({ attemptResult, failureMessage, hiddenRetryCount, openCodeOutput }) => {
+        input.onVibeFinal?.({ status: "error", sessionId });
         const failureMessageTarget = resolveParallelMessageTarget();
         parallelRunsByTabId.delete(target.tabId);
         if (openCodeOutput.finalText) {

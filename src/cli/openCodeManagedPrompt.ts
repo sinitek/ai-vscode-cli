@@ -11,7 +11,7 @@ const record = (value: unknown): RecordValue => {
   return value as RecordValue;
 };
 
-/** Classic Loop compatibility for managed-server run --attach clients that exit
+/** Compatibility for managed-server run --attach clients that exit
  * before consuming SSE. Execute ONCE through the native synchronous message API,
  * never export/search history or replay a decision. Independent Owners do not use this. */
 export function runOpenCodeManagedPrompt(options: {
@@ -27,6 +27,11 @@ export function runOpenCodeManagedPrompt(options: {
   onSession: (sessionId: string) => void;
   maxBytes: number;
   timeoutMs?: number;
+  /** Called immediately before submitting the native message. */
+  onPromptSubmission?: () => void;
+  beforeSend?: (evidence: { sessionId: string; directory: string; model: string; variant: string | null }) => Promise<void>;
+  checkPermission?: (input: { permission: string; patterns: readonly string[]; directory: string }) => Promise<void> | void;
+  onAccepted?: (sessionId: string) => void;
 }, handlers: {
   onStdout: (chunk: string) => void;
   onActivity?: () => void;
@@ -184,6 +189,11 @@ export function runOpenCodeManagedPrompt(options: {
             if (!tool || tool.sessionID !== props.sessionID || tool.messageID !== props.tool?.messageID
               || messages.get(tool.messageID) !== props.sessionID || typeof props.id !== "string") return;
             if (!Array.isArray(props.patterns) || typeof props.permission !== "string") throw new Error("opencode-managed-permission-conflict");
+            await options.checkPermission?.({
+              permission: props.permission,
+              patterns: props.patterns.filter((pattern: unknown): pattern is string => typeof pattern === "string"),
+              directory,
+            });
             const identity = JSON.stringify([props.sessionID, props.tool, props.permission, props.patterns]);
             if (replied.has(props.id)) {
               if (replied.get(props.id) !== identity) throw new Error("opencode-managed-permission-conflict");
@@ -228,6 +238,14 @@ export function runOpenCodeManagedPrompt(options: {
       closeEvents = () => req.destroy();
     });
     current();
+    await options.beforeSend?.({
+      sessionId: session.id,
+      directory,
+      model: selection.model,
+      variant: selection.variant,
+    });
+    current();
+    options.onPromptSubmission?.();
     const response = record(await requestJson("POST", `/session/${encodeURIComponent(session.id)}/message`, directory, {
       messageID, model, ...(selection.variant ? { variant: selection.variant } : {}),
       ...(selection.agent ? { agent: selection.agent } : {}), parts: [{ type: "text", text: options.prompt }],
@@ -255,6 +273,7 @@ export function runOpenCodeManagedPrompt(options: {
     if (!response.parts.some((part: RecordValue) => part.type === "text" && typeof part.text === "string" && part.text.trim())) {
       throw new Error("opencode-managed-empty-output");
     }
+    options.onAccepted?.(session.id);
     const stdout = output.join("");
     if (Buffer.byteLength(stdout) > options.maxBytes) throw new Error("opencode-managed-output-budget");
     current();
