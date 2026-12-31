@@ -134,7 +134,7 @@ export function createVibeDelegationChildExecutor<Tab extends ChildTab>(
 
   const execute = async (
     cli: CliName, tabId: string, turn: VibeTurn | undefined,
-    { signal, run, request, scope, recheckGrant, verifyBeforeSend, onWaitingUser, onStarted, onDiscardingTab }: RunInput,
+    { signal, run, request, scope, siblingWriteConflict, recheckGrant, verifyBeforeSend, onWaitingUser, onStarted, onDiscardingTab }: RunInput,
     taskId?: string,
     existing?: { tab: Tab; binding: Binding },
   ): Promise<VibeFinal | undefined> => {
@@ -239,6 +239,8 @@ export function createVibeDelegationChildExecutor<Tab extends ChildTab>(
           configId: run.configId,
           profileRevision: run.profileRevision,
           permission: scope.permission,
+          writeScope: { writeFiles: request.writeFiles, conflictGroup: request.conflictGroup },
+          siblingWriteConflict,
           boundary: planned.boundary,
           requiresSessionVerification: run.requiresSessionVerification,
           registerAppend: append => {

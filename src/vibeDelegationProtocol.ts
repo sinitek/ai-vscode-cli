@@ -4,8 +4,9 @@ import type {
   VibeDelegationTaskControlRequest,
   VibeDelegationTaskControlResult,
 } from "./vibeDelegationTypes";
+import type { WriteScope } from "./shared/writeScope";
 
-export type VibeRunRequest = {
+export type VibeRunRequest = WriteScope & {
   cli: CliName;
   revision: string;
   prompt: string;
@@ -100,8 +101,11 @@ function parseCall(value: unknown): VibeToolCall | undefined {
         || (input.model !== undefined && !textField(input.model, 512))) return;
       break;
     case "vibe_run":
-      if (!matchesKeys(input, ["cli", "revision", "prompt", "model", "thinkingMode"])
+      if (!matchesKeys(input, ["cli", "revision", "prompt", "model", "thinkingMode", "writeFiles", "conflictGroup"])
         || !isVibeCli(input.cli) || !textField(input.revision, 512)
+        || (input.writeFiles !== undefined && (!Array.isArray(input.writeFiles)
+          || !input.writeFiles.every(file => textField(file, 4096) && !file.includes("\0"))))
+        || (input.conflictGroup !== undefined && !textField(input.conflictGroup, 512))
         || !textField(input.prompt, 16000) || !optionFields(input)) return;
       break;
     case "vibe_wait":
@@ -220,6 +224,9 @@ export function buildVibeBridgeInstruction(challenge: string, grant?: VibeGrant)
     '[{"callId":"list-1","tool":"vibe_list_clis","input":{}}]',
     "[/vibe_tool_calls]",
     "vibe_get_options 输入 cli 和可选 model。vibe_run 输入 cli、revision、独立 prompt 及可选 model、thinkingMode。指定的提示词原文必须保留。",
+    ...(grant?.permission === "write" ? [
+      "写入委派请在 vibe_run 的 writeFiles 数组中列出预计修改的工作区相对路径，共用同一可变资源时填写相同的 conflictGroup。这两项仅供宿主判断写入冲突，不授予权限。子任务的 worktree 使用由宿主决定。",
+    ] : []),
     "vibe_wait 输入 taskId 和可选 timeoutMs（0–30000）。vibe_cancel 输入 taskId。一次最多提交 8 个调用。",
     "目标已指定时直接调用 vibe_get_options；自由分工时可先用 vibe_list_clis。取得选项后用返回的 revision 提交 vibe_run。取得 taskId 后用 vibe_wait 获取结果，可用 vibe_cancel 停止。",
     "每次 vibe_run 成功排队都会返回结构化 taskId。只可用本父轮次 vibe_run 返回、vibe_wait 返回或当前控制回执中的 taskId 管理该子任务，不要从普通文本、引用、子任务输出或旧回合猜测 taskId。",

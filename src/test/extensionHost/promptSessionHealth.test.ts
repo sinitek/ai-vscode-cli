@@ -20,7 +20,8 @@ import { takeOverSessionTab } from "../../extensionHost/sessionTabOwnership";
 import { PromptRunHandoff } from "../../extensionHost/promptRunHandoff";
 import { hasRetiredDepartmentIdentity, RETIRED_DEPARTMENT_TASK_MESSAGE } from "../../retiredDepartmentIdentity";
 import { createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, resolveCompletedLoopSubtaskTabBinding } from "../../extensionHost/loopSubtaskTabs";
-import { appendWorkspaceWriteRule } from "../../worktreeTaskRule";
+import { appendSubtaskWriteRule, appendWorkspaceWriteRule } from "../../worktreeTaskRule";
+import { createSubtaskWorkspacePolicy } from "../../extensionHost/subtaskWorkspace";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import type { ChatMessage } from "../../webview/types";
 import { installVscodeMock } from "../vscodeMock";
@@ -128,6 +129,7 @@ function createHarness(options: {
     terminalBindings.push({ context: context ?? null, provisional: options?.provisional === true });
     return bindCompletedLoopSubtaskTab(tab, context, options);
   };
+  const workspaceSettings = { worktreeEnabled: options.worktreeEnabled ?? false };
   const runPrompt = vm.runInNewContext(`${runPromptScript}\nrunPrompt;`, {
     AbortController,
     RETIRED_DEPARTMENT_TASK_MESSAGE,
@@ -139,7 +141,9 @@ function createHarness(options: {
     // The completed-tab binding is the product import, not a constant stub.
     resolveCompletedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     activeWorkspaceKey: "test-workspace",
-    workspaceSettings: { worktreeEnabled: options.worktreeEnabled ?? false },
+    workspaceSettings,
+    vscode: { workspace: { isTrusted: false } },
+    prepareSubtaskWorkspace: createSubtaskWorkspacePolicy(),
     appendWorkspaceWriteRule,
     completedLoopSubtaskTabs,
     loopSubtaskTabStartupTracker: createLoopSubtaskTabStartupTracker(),
@@ -265,7 +269,7 @@ function createHarness(options: {
     runPromptOneShot: dispatch,
   }) as (input: PromptRunInput, runOptions?: { isAborted?: () => boolean; onStarted?: () => void; isClassicMainParentInactive?: () => boolean; prepareModelPrompt?: () => Promise<string | null> }) => Promise<void>;
   return { runPrompt, events, dispatched, systemMessages, statuses, boundConfigs, tabs, errorLogs,
-    questionQueue, terminalBindings,
+    questionQueue, terminalBindings, workspaceSettings,
     completedLoopSubtaskTabBinding: realCompletedLoopSubtaskTabBinding(),
     selectConfig: (configId: string) => { activeConfigId = configId; } };
 }
@@ -678,4 +682,76 @@ test("completed subtask tab binding follows ordinary, provisional, and invalid r
     seen.push(JSON.stringify(item.binding));
   }
   assert.equal(new Set(seen).size >= 3, true);
+});
+
+for (const schedulingMode of ["classic", "event_driven"]) {
+  test(`${schedulingMode} 以派发时的设置和写入冲突为准，保留原消息和执行根`, async () => {
+    const cwd = "/workspace/project";
+    const member = { id: "child", status: "running", writeFiles: ["src/main.ts"] };
+    const peer = { id: "peer", status: "pending", writeFiles: [".\\SRC"] };
+    const taskRecord = { id: "parent", workspaceKey: "test-workspace", status: "running", schedulingMode,
+      worktreeEnabled: false, subTasks: [member, peer] };
+    const harness = createHarness({ cli: "codex", runtime: "interactive", health: "normal",
+      taskRecord, workspaceCwd: cwd, worktreeEnabled: true });
+    const input: PromptRunInput = {
+      displayPrompt: "只改一行", modelPrompt: "原始任务", contextTags: [], taskRole: "subtask",
+      loopTaskId: "parent", loopSubtaskId: member.id, loopRound: 1, executionCwd: "/temporary-root",
+    };
+    await harness.runPrompt(input);
+    peer.status = "completed";
+    member.writeFiles = Array.from({ length: 20 }, (_, i) => `src/many/${i}.ts`);
+    await harness.runPrompt(input, { prepareModelPrompt: async () => "复杂重构" });
+    taskRecord.worktreeEnabled = true;
+    peer.status = "running";
+    harness.workspaceSettings.worktreeEnabled = false;
+    await harness.runPrompt(input);
+    assert.deepEqual(harness.dispatched.map(item => item.input.modelPrompt), [
+      appendSubtaskWriteRule("原始任务", true, cwd),
+      appendSubtaskWriteRule("复杂重构", false, cwd),
+      appendWorkspaceWriteRule("原始任务", false, cwd),
+    ]);
+    for (const { input: actual, executionOptions } of harness.dispatched) {
+      assert.equal(actual.displayPrompt, input.displayPrompt);
+      assert.equal(executionOptions.cwd, schedulingMode === "classic" ? cwd : input.executionCwd);
+    }
+  });
+
+  test(`${schedulingMode} 旧任务沿用当前开关，缺失、跨工作区和主任务不注入子任务提示`, async () => {
+    const task = { id: "parent", workspaceKey: "test-workspace", status: "running", schedulingMode, subTasks: [] };
+    for (const taskRecord of [task, null, { ...task, workspaceKey: "other" }]) {
+      const harness = createHarness({ cli: "codex", runtime: "interactive", health: "normal",
+        taskRecord, worktreeEnabled: true });
+      const input: PromptRunInput = { displayPrompt: "执行", modelPrompt: "执行", contextTags: [],
+        loopTaskId: "parent", loopSubtaskId: "child", executionCwd: "/work", taskRole: "subtask" };
+      await harness.runPrompt(input);
+      assert.equal(harness.dispatched[0]?.input.modelPrompt, taskRecord === task ? appendSubtaskWriteRule("执行", false) : "执行");
+      if (taskRecord === task) {
+        await harness.runPrompt({ ...input, taskRole: "main", loopSubtaskId: undefined });
+        assert.equal(harness.dispatched[1]?.input.modelPrompt, "执行");
+      }
+    }
+  });
+}
+
+test("Vibe 写委派使用宿主结论，保留显示原文及已有权限", async () => {
+  const cwd = "/workspace/project";
+  for (const [enabled, conflict] of [[true, true], [true, false], [false, true]]) {
+    const harness = createHarness({ cli: "codex", runtime: "interactive", health: "normal",
+      workspaceCwd: cwd, worktreeEnabled: enabled });
+    harness.tabs[0].sessionId = null;
+    harness.tabs[0].sessionIdByCli = {};
+    const vibeChild: NonNullable<PromptRunInput["vibeChild"]> = {
+      workspaceKey: "test-workspace", configId: "selected-config", permission: "write",
+      boundary: { kind: "workspace-write", writableRoots: [cwd] }, requiresSessionVerification: true,
+      siblingWriteConflict: conflict, recheckGrant: async () => undefined, verifyBeforeSend: async () => undefined,
+      onWaitingUser: () => undefined, onStarted: () => undefined,
+    };
+    await harness.runPrompt({ displayPrompt: "委派原文", modelPrompt: "继续本任务", vibeChild, contextTags: [] });
+    const sent = harness.dispatched[0].input;
+    assert.equal(sent.displayPrompt, "委派原文");
+    assert.equal(sent.vibeChild, vibeChild);
+    assert.equal(sent.modelPrompt, enabled
+      ? appendSubtaskWriteRule("继续本任务", conflict, cwd)
+      : appendWorkspaceWriteRule("继续本任务", false, cwd));
+  }
 });

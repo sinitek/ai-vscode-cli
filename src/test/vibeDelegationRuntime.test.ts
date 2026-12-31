@@ -391,6 +391,30 @@ test("现有提案确认未提交经宿主核验的目录时回传拒绝而不�
   strictEqual(runtime.state(turn.tabId)?.tasks.length, 0);
 });
 
+test("自动写委派按同批预计路径和冲突组区分高冲突，共用授权根仍保持串行", async () => {
+  for (const [left, right, conflict] of [
+    [{ writeFiles: ["src/a.ts"] }, { writeFiles: ["./SRC"] }, true],
+    [{ writeFiles: ["src/a.ts"] }, { writeFiles: ["src/b.ts"] }, false],
+    [{ writeFiles: ["a"], conflictGroup: "Build" }, { writeFiles: ["b"], conflictGroup: " build " }, true],
+    [{}, {}, true],
+  ] as [Partial<VibeRunRequest>, Partial<VibeRunRequest>, boolean][]) {
+    const { runtime, children } = createHarness();
+    const turn = open(runtime, { inferred: { ...grant, permission: "write" } });
+    const calls = [runCall("first", "codex", left), runCall("second", "claude", right)];
+    const replies = await runtime.process(turn, calls, { permission: "write", writeRoots: ["/workspace"] });
+    strictEqual(replies.length, 2);
+    await setImmediate();
+    for (let i = 0; i < 2; i++) {
+      strictEqual(children.length, i + 1);
+      strictEqual(children[i].input.siblingWriteConflict, conflict);
+      deepStrictEqual(children[i].input.scope.taskWriteRoots, ["/workspace"]);
+      children[i].finish({ status: "end", sessionId: "session-" + i });
+      await setImmediate();
+    }
+    await runtime.remainingResults(turn);
+  }
+});
+
 test("user-confirmed disjoint write roots run in parallel and pass the call-specific root to permission checks", async () => {
   const { runtime, children, permissionChecks } = createHarness();
   const turn = open(runtime, { grant: {
@@ -401,6 +425,7 @@ test("user-confirmed disjoint write roots run in parallel and pass the call-spec
   await setImmediate();
 
   strictEqual(children.length, 2);
+  ok(children.every(child => child.input.siblingWriteConflict === false));
   ok(permissionChecks.length >= 2);
   ok(permissionChecks.every(check => JSON.stringify(check.scope.taskWriteRoots)
     === JSON.stringify(check.cli === "pi" ? ["/workspace/src/first"] : ["/workspace/src/second"])));
@@ -428,6 +453,7 @@ test("包含范围和缺少范围不会被当作互斥写任务并行", async ()
   strictEqual(responses[2].error?.code, "NOT_AUTHORIZED");
   await setImmediate();
   strictEqual(children.length, 1);
+  strictEqual(children[0].input.siblingWriteConflict, true);
   children[0].finish({ status: "end", sessionId: "parent-write-session" });
   await setImmediate();
   strictEqual(children.length, 2);

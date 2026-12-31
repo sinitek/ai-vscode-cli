@@ -252,10 +252,11 @@ test("ordinary Vibe prompts and proposals are admitted against current host opti
       });
 
       if (scenario.writeScope) {
-        const originalPrompt = "请让 DSH 修改 src 下的两个指定目录并核对结果。";
+        const originalPrompt = "请让 DSH 修改 src 下的两个指定目录并核对结果，等我确认后再执行。";
         const options = await fixture.service.getOptions({ cli: "dsh" });
         const request: VibeRunRequest = {
           cli: "dsh", revision: options.revision, prompt: "修改用户明确指定的目录。",
+          writeFiles: ["src/review/change.ts"],
         };
         calls = [{ callId: "write-dsh-call", tool: "vibe_run", input: request }];
         await host.runUserPrompt({

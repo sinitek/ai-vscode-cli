@@ -48,3 +48,37 @@ function normalizeWriteFilePath(value: unknown): string | null {
 function isPathAncestor(parent: string, child: string): boolean {
   return Boolean(parent && child.startsWith(`${parent}/`));
 }
+
+export type WriteScope = {
+  conflictGroup?: string;
+  writeFiles?: string[];
+};
+
+export function getWriteScopeConflict(
+  left: WriteScope,
+  right: WriteScope,
+): { reason: "conflictGroup" | "writeFiles"; value: string } | null {
+  const leftConflictGroup = normalizeConflictGroup(left.conflictGroup);
+  const rightConflictGroup = normalizeConflictGroup(right.conflictGroup);
+  if (leftConflictGroup && rightConflictGroup && leftConflictGroup === rightConflictGroup) {
+    return {
+      reason: "conflictGroup",
+      value: leftConflictGroup,
+    };
+  }
+
+  const leftFiles = normalizeWriteFiles(left.writeFiles);
+  const rightFiles = normalizeWriteFiles(right.writeFiles);
+  for (const leftFile of leftFiles) {
+    for (const rightFile of rightFiles) {
+      if (writeFilePathsOverlap(leftFile, rightFile)) {
+        return {
+          reason: "writeFiles",
+          value: leftFile === rightFile ? leftFile : `${leftFile} <-> ${rightFile}`,
+        };
+      }
+    }
+  }
+
+  return null;
+}

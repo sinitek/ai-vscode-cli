@@ -209,6 +209,7 @@ import {
 } from "./contextCompactionRunner";
 import { buildHiddenRetryPrompt, buildThinkingPrompt, collectCodexImagePathsFromPrompt, resolveRecordedExecutionModel } from "./promptRuntime";
 import { appendWorkspaceWriteRule } from "./worktreeTaskRule";
+import { createSubtaskWorkspacePolicy } from "./extensionHost/subtaskWorkspace";
 import { configurePromptRuleIndex, type PromptRuleDelivery } from "./promptRuleIndex";
 import { createTraceLineFilterState, getTraceSegmentKind, isTraceSegmentStart, projectTraceMessage, resetTraceLineFilterState, shouldIgnoreTraceLine, type TraceMessageKind } from "./traceDisplay";
 import { getSessionKey, writeSessionFile, type SessionStore } from "./sessionStore";
@@ -6864,6 +6865,8 @@ type RunPromptOptions = { targetTabId?: string | null; isAborted?: () => boolean
   registerQuestionRun?: (runId: string) => void;
   firstMainExecution?: FirstLoopMainExecution };
 
+const prepareSubtaskWorkspace = createSubtaskWorkspacePolicy();
+
 async function runPrompt(
   input: PromptRunInput,
   options: RunPromptOptions = {},
@@ -6872,12 +6875,8 @@ async function runPrompt(
   const task = input.loopTaskId ? readLoopTaskRecord(input.loopTaskId) : null;
   const mode = options.performanceMode ?? (task?.schedulingMode === "event_driven" ? "loop_plus" : input.loopTaskId ? "loop" : "vibe");
   const isVibeTurn = mode === "vibe" && !input.loopAsk && !input.loopTaskId && !input.vibeChild;
-  const isLoopSubtaskTurn = mode !== "vibe" && input.taskRole === "subtask"
-    && task?.workspaceKey === activeWorkspaceKey;
-  const appliesWorkspaceWriteRule = isVibeTurn || isLoopSubtaskTurn;
-  const worktreeEnabled = appliesWorkspaceWriteRule && workspaceSettings.worktreeEnabled === true;
-  if (appliesWorkspaceWriteRule) {
-    input = { ...input, modelPrompt: appendWorkspaceWriteRule(input.modelPrompt, worktreeEnabled, resolveWorkspaceCwd()) };
+  if (isVibeTurn) {
+    input = { ...input, modelPrompt: appendWorkspaceWriteRule(input.modelPrompt, workspaceSettings.worktreeEnabled === true, resolveWorkspaceCwd()) };
   }
   const tabId = options.targetTabId ?? getActiveConversationTabId();
   const tab = tabId ? getConversationTabById(tabId) : null;
@@ -7211,6 +7210,7 @@ async function runPromptNow(
         }
         let finishFirstMainQueue: (() => void) | undefined;
         let finishRunner: ReturnType<PerformanceTrace["start"]> | undefined;
+        let releaseSubtaskWorkspace: (() => void) | undefined;
         try {
           if (executionOptions.isAborted() || (input.vibeChild && isPreparationAborted())) {
             return;
@@ -7242,6 +7242,17 @@ async function runPromptNow(
             const modelPrompt = await options.prepareModelPrompt();
             if (modelPrompt === null || executionOptions.isAborted()) return;
             currentAttemptInput = { ...currentAttemptInput, modelPrompt };
+          }
+          if (currentAttemptInput.taskRole === "subtask" || currentAttemptInput.vibeChild?.permission === "write") {
+            const prepared = await prepareSubtaskWorkspace({
+              input: currentAttemptInput,
+              task: currentAttemptInput.loopTaskId ? readLoopTaskRecord(currentAttemptInput.loopTaskId) : null,
+              workspaceKey, cwd: resolveWorkspaceCwd(), enabled: workspaceSettings.worktreeEnabled === true,
+              trusted: vscode.workspace.isTrusted,
+            });
+            releaseSubtaskWorkspace = prepared?.release;
+            if (executionOptions.isAborted() || isPreparationAborted()) return;
+            if (prepared) currentAttemptInput = { ...currentAttemptInput, modelPrompt: prepared.modelPrompt };
           }
           if (!firstMainExecution && !notifyAtRegistration) options.onStarted?.();
           assertPromptTargetAvailable(attemptTarget.tabId, currentAttemptInput.loopTaskId);
@@ -7290,6 +7301,7 @@ async function runPromptNow(
           finishRunner?.("threw");
           throw error;
         } finally {
+          releaseSubtaskWorkspace?.();
           finishRunner?.();
           finishFirstMainQueue?.();
         }

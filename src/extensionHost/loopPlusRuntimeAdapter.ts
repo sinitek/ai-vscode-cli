@@ -1092,7 +1092,7 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             const root = executionRoot;
             promptInput.executionCwd = root?.cwd;
             if (request.writeFiles.length && root?.workspaceCwd && root.workspaceCwd !== root.cwd) {
-              promptInput.modelPrompt += `\n本轮 writeFiles 的交付根目录是 ${JSON.stringify(root.workspaceCwd)}。请以该目录为基准创建、修改和验证声明的文件。CLI 的临时启动目录仅映射了启动时已有的条目。`;
+              promptInput.modelPrompt += `\n本轮 writeFiles 的交付根目录是 ${JSON.stringify(root.workspaceCwd)}。CLI 的临时启动目录仅映射了启动时已有的条目。项目文件的开发位置以本轮宿主写入规则为准。`;
             }
             promptInput.isolateProjectInstructions = root && "isolateProjectInstructions" in root
               ? root.isolateProjectInstructions

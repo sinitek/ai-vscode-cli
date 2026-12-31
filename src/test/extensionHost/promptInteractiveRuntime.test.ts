@@ -2968,6 +2968,7 @@ test("Grok child reaches the restricted adapter from runPrompt only with matchin
   }).outputText;
   const { supportsInteractiveLaunch } = require("../../extensionHost/interactiveLaunchStrategy");
   const { shouldUseClassicLoopProjectInstructions } = require("../../extensionHost/promptExecutionShared");
+  const { createSubtaskWorkspacePolicy } = require("../../extensionHost/subtaskWorkspace");
   const { createPromptAutoRepairController } = require("../../extensionHost/promptAutoRepair");
   const { PromptRunHandoff } = require("../../extensionHost/promptRunHandoff");
   const { createLoopMainSessionActivityTracker } = require("../../extensionHost/loopMainSessionIdle");
@@ -2981,6 +2982,10 @@ test("Grok child reaches the restricted adapter from runPrompt only with matchin
     const runPrompt = runInNewContext(entry, {
       isExtensionDeactivating: false,
       activeWorkspaceKey: "test-workspace",
+      prepareSubtaskWorkspace: createSubtaskWorkspacePolicy(),
+      workspaceSettings: { worktreeEnabled: true },
+      resolveWorkspaceCwd: () => workspaceCwd,
+      vscode: { workspace: { isTrusted: true } },
       resolvePromptRunTarget: () => ({ ...target }),
       getConversationTabById: (tabId: string) => harness.tabs.get(tabId),
       getConversationTabSessionIdForCli: (tab: ConversationTabRecord, cli: CliName) => tab.sessionIdByCli?.[cli] ?? null,

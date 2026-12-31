@@ -364,7 +364,7 @@ ${webviewStyles}    </style>
                 <input id="worktreeEnabled" type="checkbox" aria-describedby="worktreeTooltip" />
                 <span>worktree</span>
               </label>
-              <span id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>为多任务提供独立工作区，减少并行修改的冲突和相互干扰，核对后再回写到当前工作区。</span>
+              <span id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>如果是高冲突任务为任务提供独立工作区，减少并行修改的冲突和相互干扰。</span>
             </div>
             <svg id="commonCommandButton" class="icon icon-action" role="button" tabindex="0" title="${i18n.commonCommandButton}" aria-label="${i18n.commonCommandButton}" viewBox="0 0 24 24" fill="currentColor">
               <text x="12" y="17" text-anchor="middle" font-size="15.6" font-family="monospace" font-weight="700">&gt;_</text>

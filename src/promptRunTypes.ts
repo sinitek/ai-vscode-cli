@@ -35,6 +35,8 @@ export type PromptRunInput = {
     configId: string;
     profileRevision?: string | null;
     permission: "read" | "write";
+    writeScope?: import("./shared/writeScope").WriteScope;
+    siblingWriteConflict?: boolean;
     model?: string | null;
     thinkingMode?: string | null;
     boundary: import("./extensionHost/vibeDelegationPermissions").VibeChildBoundary;

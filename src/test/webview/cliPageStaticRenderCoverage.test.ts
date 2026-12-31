@@ -277,7 +277,7 @@ test("worktree checkbox sits before common commands and links to its usage toolt
   assert.ok(checkbox >= 0 && checkbox < commonCommand);
   assert.match(html, /<label class="worktree-toggle" for="worktreeEnabled">\s*<input id="worktreeEnabled" type="checkbox" aria-describedby="worktreeTooltip"\s*\/>\s*<span>worktree<\/span>/u);
   const tooltip = html.match(/id="worktreeTooltip" class="header-hover-tooltip worktree-tooltip" role="tooltip" hidden>([^<]*)/u)?.[1] ?? "";
-  assert.match(tooltip, /独立工作区.*并行修改.*冲突.*相互干扰.*核对.*回写.*当前工作区/u);
+  assert.match(tooltip, /高冲突任务.*独立工作区.*并行修改.*冲突.*相互干扰/u);
   assert.match(VIEW_CONTENT_SCRIPT_MODEL_MANAGER, /key: "worktreeEnabled"/u);
 });
 

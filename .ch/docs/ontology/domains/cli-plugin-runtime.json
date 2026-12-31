@@ -1949,11 +1949,12 @@
       "id": "plugin.rule.worktree_task_execution",
       "name": "工作区 Worktree 写入任务设置",
       "kind": "business_rule",
-      "description": "AI 对话输入区 worktree 复选框按工作区保存，默认关闭。Vibe 每轮按当前设置生成写入提示。关闭时除非本轮明确要求使用 Git worktree，否则默认直接写入当前工作区。同一会话以当前轮为准。开启时提示要求模型写入前核对目标文件、Git 状态和并行写入。仅少数文件的简单小改动且确认无冲突时直接修改，范围或风险变化时重新判断。用户要求隔离或不满足直接修改条件时，创建独立 worktree（默认 `.worktree/<任务名>`），只回写本任务的文件差异，核对后清理，冲突时保留现场。开启规则中的两种路径均默认保留原工作区已有改动和暂存区，新变更未暂存、未提交。暂存、提交、合并分支、移动原分支或推送须分别获得用户明确授权。新建 Loop / Loop+ 父任务记录创建时的开关值作为历史元数据；后续每次派发或续跑子任务均按其当前所属工作区设置生成 Worktree 或直接写入规则，运行中切换影响后续提示、不改写已提交的提示。旧任务缺少快照时也按当前工作区设置执行。",
+      "description": "worktree 开关按工作区保存，默认关闭。每次派发和续跑使用当前设置，切换不改写已发提示，Loop 和 Loop+ 父任务快照仅供回顾。关闭时默认写当前工作区，保留本轮明确要求 Git worktree 的例外。开启时普通 Vibe 主对话仅在简单、局部且确认无冲突时允许直接修改。Vibe 写入委派、Loop 和 Loop+ 写入子任务由宿主按冲突决定写入位置，不考虑任务复杂度。同批或同一工作区运行中的子任务写入路径重叠、共用非空冲突组，或可信工作区目标已有 Git 改动时，强制使用独立 worktree。Vibe 缺少预计路径时再比较同批已核验的授权目录。预计范围不授予权限。无法隔离时停写并报告。其他写入子任务直接修改当前工作区，遇覆盖风险停写并报告。只读任务保持只读。隔离时默认在 .worktree/<任务名> 开发，仅按差异回写，核对后清理，冲突时保留现场。保留已有改动和暂存区，新增变更未暂存、未提交，其他 Git 写操作须分别获得用户明确授权。",
       "status": "active",
       "applies_to": [
         "plugin.chat_panel",
         "plugin.loop_task",
+        "plugin.vibe_delegation_task",
         "plugin.extension_host"
       ],
       "source_refs": [
@@ -1972,6 +1973,30 @@
         {
           "path": "src/worktreeTaskRule.ts",
           "anchor": "appendWorkspaceWriteRule"
+        },
+        {
+          "path": "src/worktreeTaskRule.ts",
+          "anchor": "appendSubtaskWriteRule"
+        },
+        {
+          "path": "src/extensionHost/subtaskWorkspace.ts",
+          "anchor": "createSubtaskWorkspacePolicy"
+        },
+        {
+          "path": "src/shared/writeScope.ts",
+          "anchor": "getWriteScopeConflict"
+        },
+        {
+          "path": "src/vibeDelegationProtocol.ts",
+          "anchor": "VibeRunRequest"
+        },
+        {
+          "path": "src/vibeDelegationRuntime.ts",
+          "anchor": "hasSiblingWriteConflict"
+        },
+        {
+          "path": "src/extension.ts",
+          "anchor": "runPromptNow"
         },
         {
           "path": "src/extension.ts",

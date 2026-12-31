@@ -662,6 +662,8 @@ test("a write child is bound to the exact parent and cannot send after its permi
   };
   const childInputWithWrite = {
     ...childInput,
+    request: { ...childInput.request, writeFiles: ["src/file.ts"], conflictGroup: "shared" },
+    siblingWriteConflict: true,
     scope: { ...scope, permission: "write" as const, taskWriteRoots: [source] },
   };
   await assert.rejects(executor.prepareChild("codex").run(childInputWithWrite), { code: "NOT_AUTHORIZED" });
@@ -670,6 +672,8 @@ test("a write child is bound to the exact parent and cannot send after its permi
   const ordinaryRun = deps.runPrompt;
   deps.runPrompt = async (input, options) => {
     assert.deepEqual(input.vibeChild.boundary, { kind: "workspace-write", writableRoots: [source] });
+    assert.deepEqual(input.vibeChild.writeScope, { writeFiles: ["src/file.ts"], conflictGroup: "shared" });
+    assert.equal(input.vibeChild.siblingWriteConflict, true);
     await ordinaryRun(input, options);
   };
   const entered = deferred();

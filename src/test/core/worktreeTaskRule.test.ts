@@ -1,11 +1,6 @@
 import test = require("node:test");
 import assert = require("node:assert/strict");
-import * as fs from "node:fs";
-import * as path from "node:path";
-import * as vm from "node:vm";
-import * as ts from "typescript";
-
-import { appendWorkspaceWriteRule, WORKTREE_TASK_RULE } from "../../worktreeTaskRule";
+import { appendSubtaskWriteRule, appendWorkspaceWriteRule, WORKTREE_TASK_RULE } from "../../worktreeTaskRule";
 
 test("worktree 规则要求写入前检查改动范围，仅对简单且无冲突的小改动直接写入", () => {
   assert.match(WORKTREE_TASK_RULE, /写入前[^。]*目标文件[^。]*git status --short/u);
@@ -58,59 +53,21 @@ test("关闭 worktree 时默认直接写入当前工作区，保留本轮明确�
   }
 });
 
-test("实际 runPrompt 让 Vibe 和 Loop 子任务使用当前设置，主任务及独立提问不注入", async () => {
-  const source = fs.readFileSync(path.join(process.cwd(), "src/extension.ts"), "utf8");
-  const file = ts.createSourceFile("extension.ts", source, ts.ScriptTarget.Latest, true);
-  const declaration = file.statements.find((node): node is ts.FunctionDeclaration =>
-    ts.isFunctionDeclaration(node) && node.name?.text === "runPrompt");
-  assert.ok(declaration?.body);
-  const code = ts.transpileModule(`async function runPrompt(input, options = {}) ${declaration.body.getText(file)}; runPrompt;`,
-    { compilerOptions: { target: ts.ScriptTarget.ES2020 } }).outputText;
-  const cases: Array<{ mode: string; enabled?: boolean; role?: string; taskExists?: boolean; legacyTask?: boolean; question?: boolean;
-    expected: "direct" | "worktree" | "unchanged" }> = [
-    { mode: "vibe", expected: "direct" },
-    { mode: "vibe", enabled: true, expected: "worktree" },
-    { mode: "vibe", enabled: false, expected: "direct" },
-    { mode: "vibe", enabled: false, question: true, expected: "unchanged" },
-    ...["loop", "loop_plus"].flatMap(mode => [
-      { mode, enabled: true, role: "main", expected: "unchanged" },
-      { mode, enabled: true, role: "subtask", taskExists: false, expected: "unchanged" },
-      { mode, enabled: true, role: "subtask", legacyTask: true, expected: "worktree" },
-      { mode, enabled: false, role: "subtask", expected: "direct" },
-      { mode, enabled: true, role: "subtask", expected: "worktree" },
-      { mode, enabled: false, role: "subtask", expected: "direct" },
-    ] as const),
-  ];
-  const tab = { id: "same-tab", cli: "codex" };
-  const task: { workspaceKey: string; worktreeEnabled?: boolean } = { workspaceKey: "workspace", worktreeEnabled: false };
-  const legacyTask = { workspaceKey: "workspace" };
-  let currentTask: typeof task | typeof legacyTask | null = task;
-  const dispatched: Array<{ modelPrompt: string; displayPrompt: string }> = [];
-  const runtimeContext = {
-    assertPromptTargetAvailable: () => undefined,
-    getActiveConversationTabId: () => tab.id,
-    activeWorkspaceKey: "workspace",
-    readLoopTaskRecord: () => currentTask,
-    workspaceSettings: { worktreeEnabled: false as boolean | undefined },
-    appendWorkspaceWriteRule,
-    resolveWorkspaceCwd: () => "/original-workspace",
-    getConversationTabById: (id: string) => id === tab.id ? tab : null,
-    resolveCompletedLoopSubtaskTabBinding: () => null,
-    completedLoopSubtaskTabs: { bindPrompt: () => undefined },
-    createPerformanceTrace: () => ({ start: () => () => undefined, measure: (_: string, run: () => unknown) => run() }),
-    runPromptQueued: async (input: (typeof dispatched)[number]) => { dispatched.push(input); },
-    loopSubtaskTabStartupTracker: { clear: () => undefined },
-  };
-  const runtime = vm.runInNewContext(code, runtimeContext);
-  for (const scenario of cases) {
-    runtimeContext.workspaceSettings = { worktreeEnabled: scenario.enabled };
-    currentTask = scenario.taskExists === false ? null : scenario.legacyTask ? legacyTask : task;
-    const input = { modelPrompt: "原始任务", displayPrompt: "原始任务", taskRole: scenario.role, loopAsk: scenario.question,
-      loopTaskId: scenario.mode === "vibe" ? undefined : "task" };
-    await runtime(input, { performanceMode: scenario.mode });
-    const expectedPrompt = scenario.expected === "unchanged" ? input.modelPrompt
-      : appendWorkspaceWriteRule(input.modelPrompt, scenario.expected === "worktree", "/original-workspace");
-    assert.equal(dispatched.length, 1, JSON.stringify(scenario));
-    assert.deepEqual({ ...dispatched.pop() }, { ...input, modelPrompt: expectedPrompt }, JSON.stringify(scenario));
+test("开启时子任务只收到宿主确定的写入位置，隔离失败不得改为直接写入", () => {
+  const cwd = "C:\\workspace\\project";
+  const isolated = appendSubtaskWriteRule("原始指令", true, cwd);
+  const direct = appendSubtaskWriteRule("原始指令", false, cwd);
+  for (const prompt of [isolated, direct]) {
+    assert.ok(prompt.startsWith("原始指令\n\n"));
+    assert.ok(prompt.includes(JSON.stringify(cwd)));
+    assert.match(prompt, /宿主决定.*历史会话/u);
+    assert.match(prompt, /git status --short/u);
+    assert.match(prompt, /未经用户明确授权.*禁止暂存.*git merge/u);
+    assert.doesNotMatch(prompt, /任务简单|少数文件|少量局部|重新判断|选项已关闭/u);
   }
+  assert.match(isolated, /高冲突。项目文件写入必须使用独立 Git worktree/u);
+  assert.match(isolated, /停止写入.*不得改为直接写入/u);
+  assert.match(isolated, /git worktree add --detach[\s\S]*按差异回写[\s\S]*git worktree remove/u);
+  assert.match(direct, /直接在当前工作区修改，不创建、复用或继续/u);
+  assert.doesNotMatch(direct, /git worktree add|git worktree remove/u);
 });

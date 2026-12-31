@@ -1,15 +1,12 @@
 import {
-  normalizeConflictGroup,
+  getWriteScopeConflict,
   normalizeDeclaredWriteFiles,
-  normalizeWriteFiles,
-  writeFilePathsOverlap,
+  type WriteScope,
 } from "./shared/writeScope";
 
-export type LoopParallelCandidate = {
+export type LoopParallelCandidate = WriteScope & {
   id: string;
   title?: string;
-  conflictGroup?: string;
-  writeFiles?: string[];
   continueFromSubtaskId?: string;
 };
 
@@ -105,31 +102,6 @@ function getLoopSubtaskConflict(
   left: LoopParallelCandidate,
   right: LoopParallelCandidate,
 ): LoopParallelConflict | null {
-  const leftConflictGroup = normalizeConflictGroup(left.conflictGroup);
-  const rightConflictGroup = normalizeConflictGroup(right.conflictGroup);
-  if (leftConflictGroup && rightConflictGroup && leftConflictGroup === rightConflictGroup) {
-    return {
-      leftId: left.id,
-      rightId: right.id,
-      reason: "conflictGroup",
-      value: leftConflictGroup,
-    };
-  }
-
-  const leftFiles = normalizeWriteFiles(left.writeFiles);
-  const rightFiles = normalizeWriteFiles(right.writeFiles);
-  for (const leftFile of leftFiles) {
-    for (const rightFile of rightFiles) {
-      if (writeFilePathsOverlap(leftFile, rightFile)) {
-        return {
-          leftId: left.id,
-          rightId: right.id,
-          reason: "writeFiles",
-          value: leftFile === rightFile ? leftFile : `${leftFile} <-> ${rightFile}`,
-        };
-      }
-    }
-  }
-
-  return null;
+  const conflict = getWriteScopeConflict(left, right);
+  return conflict && { leftId: left.id, rightId: right.id, ...conflict };
 }

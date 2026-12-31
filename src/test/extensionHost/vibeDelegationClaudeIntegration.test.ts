@@ -13,6 +13,7 @@ import { getCliDisplayName } from "../../cli/installer";
 import type { CliName } from "../../cli/types";
 import { FINAL_ANSWER_TEXT_MARKER } from "../../finalAnswerProtocol";
 import type { InteractiveTabRun } from "../../extensionHost/promptExecutionShared";
+import { createSubtaskWorkspacePolicy } from "../../extensionHost/subtaskWorkspace";
 import { LOOP_PLUS_DECISION_SUBTASK_MAX, LOOP_PLUS_DECISION_SUBTASK_MIN, LOOP_PLUS_DECISION_SUBTASK_LIMIT } from "../../loopPlusDecision";
 import type { createVibeDelegationHost as CreateVibeDelegationHost } from "../../extensionHost/vibeDelegationHost";
 import { CLI_LIST } from "../../cli/types";
@@ -305,6 +306,7 @@ async function createFixture(registerCleanup: (cleanup: () => Promise<void>) => 
   let runPromptNow: (input: PromptRunInput, options: Options) => Promise<void>;
   const composition = runInNewContext(readProductionComposition(), {
     fs, path, resolveVibeDelegationWriteScope,
+    prepareSubtaskWorkspace: createSubtaskWorkspacePolicy(),
     vscode: { workspace: { isTrusted: true, workspaceFolders: [{ uri: { scheme: "file", fsPath: workspace } }] } },
     activeWorkspaceKey: workspace, buildWorkspaceKey: (cwd: string) => cwd, resolveWorkspaceCwd: () => workspace,
     currentCli: "codex", modelStore: ensureCliModelStore(), workspaceSettings: {}, sessionStore: {},

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAbsolute, relative, sep } from "node:path";
 import { promptRuleTicket } from "./promptRuleIndex";
+import { getWriteScopeConflict } from "./shared/writeScope";
 import type { CliName, ThinkingMode } from "./cli/types";
 import type {
   VibeDelegationTaskControlAction,
@@ -83,17 +84,7 @@ export type VibeTurnState = {
 
 type ChildExecution = {
   tabId: string;
-  run: (input: {
-    signal: AbortSignal;
-    run: VibeResolvedRun;
-    request: VibeRunRequest;
-    scope: VibeGrant;
-    recheckGrant: () => Promise<void>;
-    verifyBeforeSend: () => Promise<void>;
-    onWaitingUser: (question: string | undefined) => void;
-    onStarted: () => void;
-    onDiscardingTab?: () => void;
-  }) => Promise<VibeFinal | undefined>;
+  run: (input: VibeChildRepromptInput & { onDiscardingTab?: () => void }) => Promise<VibeFinal | undefined>;
 };
 
 export type VibeChildRepromptInput = {
@@ -101,6 +92,7 @@ export type VibeChildRepromptInput = {
   run: VibeResolvedRun;
   request: VibeRunRequest;
   scope: VibeGrant;
+  siblingWriteConflict?: boolean;
   recheckGrant: () => Promise<void>;
   verifyBeforeSend: () => Promise<void>;
   onWaitingUser: (question: string | undefined) => void;
@@ -209,7 +201,8 @@ function authorizationKey(grant: VibeGrant, callId: string): string {
 }
 
 function runKey(request: VibeRunRequest) {
-  return JSON.stringify([request.cli, request.revision, request.prompt, request.model, request.thinkingMode]);
+  return JSON.stringify([request.cli, request.revision, request.prompt, request.model, request.thinkingMode,
+    request.writeFiles, request.conflictGroup]);
 }
 
 function callKey(call: VibeToolCall): string {
@@ -790,6 +783,22 @@ export class VibeDelegationRuntime {
     return { assertCurrent, recheckGrant };
   }
 
+  private hasSiblingWriteConflict(owner: RegisteredTurn, child: Child): boolean {
+    const grant = child.grantScope;
+    if (grant.permission !== "write") return false;
+    // The first invocation can start before its siblings are enqueued. Use the
+    // approved batch, not just the runners left after root-based serialization.
+    return Object.entries(grant.writeScopes ?? {}).some(([callId, roots]) => {
+      if (callId === child.callId || !roots.length) return false;
+      const peer = [...owner.children.values()].find(other => other.callId === callId);
+      if (child.attempt > 1 && (!peer || terminal(peer))) return false;
+      const scope = peer?.request ?? owner.exact?.get(callId);
+      if (scope && getWriteScopeConflict(child.request, scope)) return true;
+      if (child.request.writeFiles?.length && scope?.writeFiles?.length) return false;
+      return this.writeScopesConflict({ permission: "write", roots }, grant);
+    });
+  }
+
   private async execute({ owner, child, run, grant, request, continuation }: QueuedChild): Promise<void> {
     const attempt = child.attempt;
     const abort = child.abort;
@@ -813,6 +822,7 @@ export class VibeDelegationRuntime {
       }
       const input = {
         signal: abort.signal, run, request, scope: grant, recheckGrant, verifyBeforeSend,
+        siblingWriteConflict: this.hasSiblingWriteConflict(owner, child),
         onDiscardingTab: () => { if (isCurrentAttempt()) child.discardingTab = true; },
         onStarted: () => {
           if (!isCurrentAttempt() || abort.signal.aborted) return;

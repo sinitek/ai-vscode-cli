@@ -33,6 +33,20 @@ test("完整最终帧按顺序解析工具调用，保留指定提示词、模�
   deepStrictEqual(parseVibeToolFrame(frame([defaults]), challenge), [defaults]);
 });
 
+test("Vibe 仅接受预计写入范围和冲突组，不能指定隔离结论", () => {
+  const input = { ...request, writeFiles: ["src/a.ts", "docs"], conflictGroup: "shared" };
+  const calls = [{ ...run, input }];
+  deepStrictEqual(parseVibeToolFrame(frame(calls), challenge), calls);
+  for (const invalid of [{ writeFiles: "src" }, { writeFiles: [""] }, { writeFiles: [null] },
+    { conflictGroup: 123 }, { siblingWriteConflict: true }, { highConflict: false }, { worktreeEnabled: true }]) {
+    strictEqual(parseVibeToolFrame(frame([{ ...run, input: { ...input, ...invalid } }]), challenge), undefined);
+  }
+  const instructions = buildVibeBridgeInstruction(challenge, { targets: "auto", maxCalls: 2, permission: "write", scope: "修改" });
+  strictEqual(instructions.includes("writeFiles"), true);
+  strictEqual(instructions.includes("conflictGroup"), true);
+  strictEqual(instructions.includes("不授予权限"), true);
+});
+
 test("普通文本、引用示例、非本轮挑战和不完整帧均无法生成调用", () => {
   const valid = frame([run]);
   const invalid = {
