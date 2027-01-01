@@ -7,7 +7,7 @@
     {"id":"topics/ui-handoff","when":"发现交付涉及布局、视觉状态或交互时"},
     {"id":"topics/git-delivery","when":"涉及经授权的 Git 提交或推送时"},
     {"id":"topics/asset-license","when":"拟使用图片或许可不清的素材时"},
-    {"id":"topics/summary-svg","when":"决定在最终总结中加入图示或图片时"},
+    {"id":"topics/summary-svg","when":"最终总结时，前端任务直接用 SVG 展示功能增改，其他任务在图比文字更清楚时主动用 SVG。用 svg 代码围栏，用户要求纯文字时不画图。引用图片时也读本项。"},
     {"id":"vibe/interaction","when":"需要用户决定范围、补充信息或选择偏好时"},
     {"id":"vibe/progress","when":"需更新 Codex 任务状态或维护 Grok 多步任务时"},
     {"id":"vibe/delegation","when":"普通 Vibe 判断是否查询 CLI 或使用委派工具时"},

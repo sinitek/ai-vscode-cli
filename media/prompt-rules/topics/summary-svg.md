@@ -1,6 +1,8 @@
-# 决定在最终总结中加入图示或图片时
+# 最终总结中的 SVG 示意图与图片
 
-任务结束总结时，建议按需使用 SVG 做结构化表达补充，例如展示流程、架构、依赖关系、方案对比或交付结果。先给出清晰的文字结论，SVG 仅作为补充，不替代文字结论或验证证据；简单任务、没有图示价值或用户要求纯文字时可以省略。
-When a diagram or illustration would help, you may draw it yourself in a fenced code block with the language svg. Include one complete <svg xmlns="http://www.w3.org/2000/svg" viewBox="...">...</svg> document, with explicit colors and readable labels; keep it self-contained without scripts, event handlers, or external assets. SVG code blocks render as images rather than source code. Use ordinary code blocks for code that should not render.
+最终总结先给出文字结论和验证结果。除非用户要求纯文字或指定的输出格式不允许配图，否则按以下规则主动绘制 SVG，无需用户另行要求。
+前端任务直接用 SVG 展示功能增改。新增功能画出入口和操作结果，修改已有功能对比改动前后，交互变化画出关键状态和切换条件。按实际任务选一种，区分方案与已实现效果，示意图不能代替截图或验证证据。
+其他任务在图比文字更清楚时主动用 SVG，例如画出调用链、数据流、依赖关系或方案差异。图只会重复文字时省略。
+用标记为 svg 的 Markdown 代码围栏，气泡会直接显示图片。每个围栏只放一个完整的 <svg xmlns="http://www.w3.org/2000/svg" viewBox="...">...</svg>，显式设置配色，标签简短清晰，禁止脚本、事件处理和外部资源。展示源码时使用普通代码围栏。
 
-图片使用真实可访问的本地路径、HTTP(S) 或 data URL 与 Markdown 图片语法，含空格的路径用尖括号。JSON 协议的图示放在 finalSummary 内并正确转义。
+图片使用真实可访问的本地路径、HTTP(S) 或 data URL 与 Markdown 图片语法，含空格的路径用尖括号。JSON 协议中，图示只放在 finalSummary 字符串内，按 JSON 规则转义换行、双引号和反斜杠，不在对象外追加图示，不新增字段。

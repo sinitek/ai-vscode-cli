@@ -741,7 +741,7 @@ AI 对话标签最大宽度为 86 px，足够完整显示 `Claude10`。面板变
 
 ## 对话图片展示、内容区预览与下载
 
-- Vibe、Loop、Loop+ 在任务结束总结时，统一建议按需使用 SVG 补充流程、架构、依赖、方案对比或交付结果等结构化表达；先给出文字结论，图示不替代验证证据，简单任务、无图示价值或用户要求纯文字时可省略。Loop 和 Loop+ 将图示放在 `finalSummary`，正确转义 JSON，不新增协议字段或在 JSON 外追加图示，也不向子任务额外注入建议。
+- Vibe、经典 Loop 和 Loop+ 的最终总结先给出文字结论和验证结果。前端任务直接用 SVG 展示功能增改，例如新增入口与操作结果、改动前后对比或关键交互状态。其他任务在图比文字更清楚时主动用 SVG 说明流程、依赖或方案差异，避免重复文字。用户要求纯文字或输出格式不允许配图时省略。示意图应区分方案与已实现效果，不能替代截图或验证证据。Loop 和 Loop+ 只在 `finalSummary` 内放置正确转义的图示，不新增协议字段或在 JSON 外追加图示，也不向子任务额外注入要求。
 - 总结提示实现：`src/finalAnswerProtocol.ts`、`src/loopPromptBuilders.ts`、`src/extensionHost/loopOrchestration.ts`、`src/extensionHost/loopPlusPromptBuilders.ts`。验证：`node --test dist/test/extensionHost/promptRuntime.test.js dist/test/extensionHost/subtaskCliExecution.test.js dist/test/extensionHost/loopPlusPromptBuilders.test.js dist/test/loop/loopPromptBuilders.test.js`。
 - 状态：active；面向终端用户。普通对话与隐藏重试的最终回复规则允许按需以 `![图片说明](图片地址)` 输出真实图片，复用现有 Markdown，不强制生成图片。
 - Loop / Loop+ 群聊气泡与普通 AI 对话复用同一 Markdown 运行时及主题样式，覆盖时间线正文、总结、“我要提问”回复、初始载入及增量更新；支持标题、列表、表格、引用、代码、JSON 树、图片和 SVG。保留沟通文件受限预览入口及思考动画，不将代码块中的路径转换为预览按钮；图片解析、预览和下载复用同一扩展宿主处理器。

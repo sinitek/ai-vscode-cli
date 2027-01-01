@@ -4456,8 +4456,8 @@
     },
     {
       "id": "plugin.rule.task_summary_svg",
-      "name": "任务结束总结按需使用 SVG 补充结构化表达",
-      "description": "Vibe、经典 Loop 和 Loop+ 任务总结统一建议按需以自包含 svg 代码围栏补充流程、架构、依赖、方案对比或交付结果。文字结论和验证证据优先，简单任务、无图示价值或用户要求纯文字时可省略；禁止脚本、事件处理和外部资源。Loop/Loop+ 将图示置于 finalSummary，正确转义 JSON，不在对象外追加图示或新增字段。该协议内建议不引入 final_answer 标记，不额外注入子任务和非 summary 节点。",
+      "name": "最终总结主动用 SVG 展示前端增改和适合图解的内容",
+      "description": "Vibe、经典 Loop 和 Loop+ 的最终总结先给文字结论和验证结果。前端任务用 SVG 展示入口与结果、改动前后或交互状态，其他任务在图比文字更清楚时主动配图。用户要求纯文字或输出格式不允许时省略。示意图不能代替验证证据。使用自包含 svg 代码围栏，禁止脚本、事件处理和外部资源。Loop/Loop+ 仅在 finalSummary 内正确转义图示，不新增字段或 final_answer 标记，不额外注入子任务。",
       "status": "active",
       "aliases": [
         "SVG 总结",
@@ -4473,6 +4473,15 @@
       "source_refs": [
         {
           "path": "src/finalAnswerProtocol.ts"
+        },
+        {
+          "path": "media/prompt-rules/manifest.json"
+        },
+        {
+          "path": "media/prompt-rules/topics/summary-svg.md"
+        },
+        {
+          "path": "src/promptRuntime.ts"
         },
         {
           "path": "src/loopPromptBuilders.ts"

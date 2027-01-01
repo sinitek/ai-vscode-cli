@@ -108,12 +108,12 @@ test("guides final replies to use real Markdown images in ordinary and hidden re
       assert.match(prompt, /actual image file path/);
       assert.match(prompt, /relative paths resolve from the workspace root/);
       assert.match(prompt, /download link below each image or SVG/);
-      assert.match(prompt, /fenced code block with the language svg/);
-      assert.match(prompt, /self-contained without scripts, event handlers, or external assets/);
       assert.ok(prompt.includes(SVG_SUMMARY_PROMPT_INSTRUCTION));
-      assert.match(prompt, /建议按需使用 SVG 做结构化表达补充/u);
-      assert.match(prompt, /先给出清晰的文字结论/u);
-      assert.match(prompt, /简单任务、没有图示价值或用户要求纯文字时可以省略/u);
+      assert.match(prompt, /前端任务直接用 SVG 展示功能增改.*入口和操作结果.*改动前后.*关键状态/u);
+      assert.match(prompt, /其他任务在图比文字更清楚时主动用 SVG/u);
+      assert.match(prompt, /先给出文字结论.*用户要求纯文字.*输出格式/u);
+      assert.match(prompt, /示意图不能代替截图或验证证据/u);
+      assert.match(prompt, /标记为 svg 的 Markdown 代码围栏.*viewBox=.*禁止脚本、事件处理和外部资源/u);
     }
   }
 });

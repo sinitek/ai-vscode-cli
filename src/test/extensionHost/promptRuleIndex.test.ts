@@ -2,6 +2,7 @@ import test = require("node:test");
 import assert = require("node:assert/strict");
 import * as path from "node:path";
 import { installVscodeMock } from "../vscodeMock";
+import { SVG_SUMMARY_PROMPT_INSTRUCTION } from "../../finalAnswerProtocol";
 import { configurePromptRuleIndex, promptRuleSupplement } from "../../promptRuleIndex";
 import { buildLoopPlusMainModelPrompt, buildLoopPlusSubtaskModelPrompt, type LoopPlusMainPromptContext } from "../../extensionHost/loopPlusPromptBuilders";
 import { buildLoopPlusFinishEventId, createLoopPlusScheduler, type LoopPlusReviewItem, type LoopPlusSchedulerView } from "../../loopPlusScheduler";
@@ -53,6 +54,22 @@ test("普通 Vibe 主回合内联禁止推断委派授权的规则", () => {
   assert.match(prompt, /没有明确请求时，不调用任何 Vibe 委派工具/u);
 });
 
+test("索引在读取正文前就提示配图条件，内联和补发与完整模式使用相同的 SVG 规则", () => {
+  for (const mode of ["indexed", "inline"] as const) {
+    assert.ok(configurePromptRuleIndex(root, mode));
+    const chat = buildThinkingPrompt("codex", "medium", "调整筛选栏");
+    const main = buildLoopPlusMainModelPrompt(context());
+    for (const prompt of [chat, main]) {
+      assert.match(prompt, /topics\/summary-svg\.md — .*前端任务直接用 SVG.*图比文字更清楚时主动用 SVG.*svg 代码围栏.*纯文字/u);
+      const marker = prompt.match(/RULES_UNREADABLE:[a-f0-9]{16}/)?.[0];
+      const expanded = mode === "inline" ? prompt : promptRuleSupplement(prompt, marker ?? "");
+      assert.ok(expanded);
+      assert.ok(expanded.replace(/\r\n/g, "\n").includes(SVG_SUMMARY_PROMPT_INSTRUCTION));
+      assert.match(expanded, /图示只放在 finalSummary 字符串内/u);
+    }
+  }
+});
+
 test("初轮和纯报告保留冻结契约并满足字符预算", () => {
   const report = context({ kind: "continue", reportOnly: true, reportEventIds: ["r2", "r1"], reportQueue: [review] });
   for (const [input, budget] of [[context(), 4000], [report, 1000]] as const) {
@@ -70,7 +87,7 @@ test("初轮和纯报告保留冻结契约并满足字符预算", () => {
     if (input.reportOnly) {
       assert.deepEqual(helpers(indexed).statuses, ["wait"]);
       assert.deepEqual(helpers(indexed).reportEventIds, ["r2", "r1"]);
-      assert.doesNotMatch(indexed, /loop-plus\/(review|repair|dispatch)\.md/);
+      assert.doesNotMatch(indexed, /loop-plus\/(review|repair|dispatch)\.md|topics\/summary-svg\.md/);
       assert.doesNotMatch(indexed, /派发或改派时|从首次验收起/);
       assert.match(indexed, /即使无运行项/);
     }
