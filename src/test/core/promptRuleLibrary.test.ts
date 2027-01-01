@@ -33,10 +33,13 @@ test("清单、规则正文和安装摘要一致，不保留已退役的选择�
   assert.deepEqual(bodyIds.sort(), [...library.rules.keys()].sort());
   assert.match(library.rules.get("loop/main")!.body, /尽量补满宿主给出的当前可派名额/u);
   assert.match(library.rules.get("loop/dispatch")!.body, /工作足够时用满宿主给出的当前可派名额/u);
+  assert.match(library.rules.get("vibe/delegation")!.body, /或为执行本轮明确要求的委派而需要核验目标时/u);
+  assert.match(library.rules.get("vibe/delegation")!.body, /复杂、需要调查或验证.*都不构成本轮授权/u);
   assert.ok([...library.rules.keys()].every((id) => !id.startsWith("department/")));
   assert.equal(configurePromptRuleIndex(root, "indexed"), true);
   assert.match(renderPromptRuleIndex("经典 Loop", ["loop/main"], ["loop/blocked"])!, /按需 loop\/blocked\.md — 经典 Loop 主任务/);
   assert.match(renderPromptRuleIndex("混合验收", ["loop-plus/review"], ["examples/mixed-review"])!, /按需 examples\/mixed-review\.md/);
+  assert.match(renderPromptRuleIndex("Vibe", ["vibe/delegation"], [])!, /必读 vibe\/delegation\.md/);
   for (const id of retired) {
     assert.equal(library.rules.has(id), false);
     assert.equal(fs.existsSync(path.join(library.root, `${id}.md`)), false);

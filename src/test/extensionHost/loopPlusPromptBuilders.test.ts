@@ -61,6 +61,20 @@ test("Loop+ reports and model prompts use current requirements and observable ev
   }
 });
 
+test("Loop+ main prompt exposes an on-demand peer progress API without inlining progress", () => {
+  for (const kind of ["initial", "review", "closeout", "continue", "user"] as const) {
+    const prompt = buildLoopPlusMainModelPrompt(mainContext({
+      kind,
+      decisionHelperScriptPath: path.join(path.sep, "verified-extension", "dist", "loopPlusDecisionHelper.js"),
+    }));
+    assert.match(prompt, /running-subtasks argv/u);
+    assert.match(prompt, /loopMainDecisionHelper.js/u);
+    assert.match(prompt, /task-token/u);
+    assert.match(prompt, /只有本轮确实需要了解子任务实时执行状态时才调用/u);
+    assert.doesNotMatch(prompt, /接口已连通/u);
+  }
+});
+
 test("Loop+ prompts assign root requirements to owners and keep attempt review locally scoped", () => {
   const report = loopPlusAttemptReportInstructions("attempt.md");
   assert.match(report, /每项需求 ID 分别记录实现位置/u);

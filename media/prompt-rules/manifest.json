@@ -10,6 +10,7 @@
     {"id":"topics/summary-svg","when":"决定在最终总结中加入图示或图片时"},
     {"id":"vibe/interaction","when":"需要用户决定范围、补充信息或选择偏好时"},
     {"id":"vibe/progress","when":"需更新 Codex 任务状态或维护 Grok 多步任务时"},
+    {"id":"vibe/delegation","when":"普通 Vibe 判断是否查询 CLI 或使用委派工具时"},
     {"id":"loop/main","when":"经典 Loop 主任务按汇报推进、处理待确认事项或收尾"},
     {"id":"loop/dispatch","when":"经典 Loop 返回 continue，选择并发、补派或续接来源"},
     {"id":"loop/worker","when":"经典 Loop 子任务执行、复用验证或报告待确认事项"},

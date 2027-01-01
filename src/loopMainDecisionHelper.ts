@@ -6,6 +6,7 @@ import { diagnoseJsonFormat } from "./shared/jsonFormatDiagnostic";
 import { unwrapSingleJsonObjectText } from "./shared/jsonObjectText";
 import { createClassicDecisionContext, parseClassicDecisionContext, writeClassicDecisionReceipt } from "./loopMainDecisionReceipt";
 import type { ClassicDecisionContext } from "./loopMainDecisionReceipt";
+import { readRunningLoopSubtaskProgress, type RunningLoopSubtaskProgress } from "./loopRunningSubtaskProgress";
 
 const STATUSES = ["completed", "continue", "waiting", "blocked", "clarify", "steer"] as const;
 type DecisionStatus = typeof STATUSES[number];
@@ -17,7 +18,15 @@ type HelperIo = {
   readInput?: () => string;
   stdout?: (value: string) => void;
   stderr?: (value: string) => void;
+  readRunningSubtasks?: (taskId: string) => { taskId: string; runningSubtasks: RunningLoopSubtaskProgress[] };
 };
+
+function readRunningSubtasksTaskId(argv: readonly string[]): string | undefined {
+  if (argv.length !== 3 || argv[1] !== "--task-id") return undefined;
+  const taskId = argv[2];
+  return typeof taskId === "string" && taskId.trim() === taskId && taskId.length > 0 && taskId.length <= 200
+    ? taskId : undefined;
+}
 
 function parseArguments(argv: readonly string[], readInput: () => string): HelperArguments | null {
   const command = argv[0];
@@ -141,9 +150,24 @@ export function runLoopMainDecisionHelper(io: HelperIo = {}): number {
   const argv = io.argv ?? process.argv.slice(2);
   const stdout = io.stdout ?? ((value) => process.stdout.write(value));
   const stderr = io.stderr ?? ((value) => process.stderr.write(value));
+  if (argv[0] === "running-subtasks") {
+    const taskId = readRunningSubtasksTaskId(argv);
+    if (!taskId) {
+      stderr("用法：node loopMainDecisionHelper.js running-subtasks --task-id <当前 Loop 父任务 ID>\n");
+      return 2;
+    }
+    try {
+      const result = io.readRunningSubtasks?.(taskId) ?? readRunningLoopSubtaskProgress(taskId);
+      stdout(`${JSON.stringify({ ok: true, ...result })}\n`);
+      return 0;
+    } catch {
+      stderr("running-subtasks：当前父任务或成员进度暂不可用。\n");
+      return 1;
+    }
+  }
   const args = parseArguments(argv, io.readInput ?? (() => fs.readFileSync(0, "utf8")));
   if (!args) {
-    stderr("用法：node loopMainDecisionHelper.js <template|build> --status <completed|continue|waiting|blocked|clarify|steer> --max-subtasks <数量> [--context-file <路径> --receipt-dir <路径>]\n");
+    stderr("用法：node loopMainDecisionHelper.js <template|build> --status <completed|continue|waiting|blocked|clarify|steer> --max-subtasks <数量> [--context-file <路径> --receipt-dir <路径>]；或 running-subtasks --task-id <当前 Loop 父任务 ID>\n");
     return 2;
   }
   if (args.command === "template") {

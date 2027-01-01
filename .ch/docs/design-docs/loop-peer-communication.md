@@ -34,6 +34,8 @@ Pi 保留原档案的工具限制。已验证的 Pi 0.73.1 中，`--tools read`�
 
 数据存于 `~/.sinitek_cli/loop-communications/<taskId>/peer-communication/<scope-digest>.json`，沿用任务沟通目录留存。按工作区和父任务分区，提交复用进程级文件锁与原子替换。缺少旧记录时查询为空。内容损坏或身份不一致时返回不可用。替代执行的旧凭据失效。静默进度保存每个逻辑成员最新的一条摘要，并带实际提交的 attempt ID。同一次执行重放较早的进度请求时返回原回执，当前最新摘要保持原值。
 
-`onMessage` 返回精确接收租约，宿主通过原生回合追加提醒对应活动执行查收。宿主可以通过 `binding.execute` 使用相同的收件与确认边界。`onProgress` 只公布工作区键和父任务 ID，供对应群聊刷新。进度提交没有报告、验收、完成计数或主模型调度动作。`readConversation(scope)` 为已核验归属的群聊提供消息和进度只读快照。快照按存储提交读取，消息含逻辑成员 ID，进度仍保留原 attempt ID 供界面匹配。
+`onMessage` 返回精确接收租约，宿主通过原生回合追加提醒对应活动执行查收。宿主可以通过 `binding.execute` 使用相同的收件与确认边界。`onProgress` 只公布工作区键和父任务 ID，供对应群聊刷新。进度提交没有报告、验收、完成计数或主模型调度动作。`readConversation(scope)` 为已核验归属的群聊提供消息和进度只读快照，`readProgress(scope)` 为主任务按需查询提供进度只读快照。快照按存储提交读取，消息含逻辑成员 ID，进度保留原 attempt ID 供界面和按需查询匹配。
+
+Classic Loop 和 Loop+ 主提示词只说明可按需运行只读命令 `node <扩展 dist 目录>/loopMainDecisionHelper.js running-subtasks --task-id <父任务 ID>`。helper 读取指定父任务与其工作区范围内的进度，只返回仍运行的 Classic Loop attempt 或 Loop+ 当前调度快照中的 running attempt，并按 attempt ID 匹配进度；没有匹配进度时保留子任务并返回 `progress: null`。不读取已结束、待启动或历史 attempt 的进度。主提示词构造不读取或注入业务进度，主任务只在明确调用 API 时取得结果。进度以不可信状态数据呈现，只辅助理解执行情况，不替代正式完成汇报或验收证据，不参与父任务百分比，也不改变调度和完成门禁。进度提交本身不会唤醒主模型。
 
 服务验证位于 `src/test/loop/loopPeerCommunication.test.ts` 与 `src/test/loop/loopPeerCommunicationHelper.test.ts`。两种调度模式的执行身份和撤销回归位于 `src/test/extensionHost/loopPeerCommunicationIntegration.test.ts`。宿主 MCP、Pi 管道及混合成员覆盖位于 `src/test/extensionHost/loopPeerCommunicationRuntime.test.ts`。CLI 回合接入覆盖见 `src/test/interactive/codexRunnerReuse.test.ts` 与 `src/test/extensionHost/interactiveTurnPi.test.ts`。

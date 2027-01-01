@@ -175,7 +175,7 @@ export function buildThinkingPrompt(
   const promptWithRuntimeHistoryInstruction = mergePromptSections("", promptWithThinkingInstructions, RUNTIME_HISTORY_PROMPT_INSTRUCTION);
   if (options.includeFinalAnswerInstruction !== false) {
     const interact = options.includeHumanInteractionInstruction === true;
-    const index = renderPromptRuleIndex("Vibe", [], [
+    const index = renderPromptRuleIndex("Vibe", options.vibeChild ? [] : ["vibe/delegation"], [
       ...(track ? ["vibe/progress"] : []), ...(interact ? ["vibe/interaction"] : []), "topics/ui-handoff", "topics/summary-svg",
     ], options.vibeChild);
     if (index) return [promptWithRuntimeHistoryInstruction, index,

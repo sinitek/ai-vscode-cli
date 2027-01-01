@@ -32,6 +32,7 @@ test.afterEach(() => { configurePromptRuleIndex(root, "full"); });
 test("单次发送的委派直接附规则正文，普通 Grok 仍使用索引和任务工具", () => {
   assert.ok(configurePromptRuleIndex(root, "indexed"));
   const parent = buildThinkingPrompt("grok", "high", "普通问题");
+  assert.match(parent, /必读 vibe\/delegation\.md/);
   assert.match(parent, /RULES_UNREADABLE:[a-f0-9]{16}/);
   assert.match(parent, /todo_write/);
   for (const cli of ["grok", "pi"] as const) {
@@ -41,6 +42,15 @@ test("单次发送的委派直接附规则正文，普通 Grok 仍使用索引�
     assert.doesNotMatch(prompt, /RULES_UNREADABLE|规则根目录|todo_write/);
   }
   assert.equal(buildThinkingPrompt("grok", "high", "普通问题"), parent);
+});
+
+test("普通 Vibe 主回合内联禁止推断委派授权的规则", () => {
+  assert.ok(configurePromptRuleIndex(root, "inline"));
+  const prompt = buildThinkingPrompt("codex", "medium", "修复一个普通问题");
+  assert.match(prompt, /普通 Vibe 默认直接处理用户当前请求/u);
+  assert.match(prompt, /查询选项本身不授权创建子任务/u);
+  assert.match(prompt, /任务复杂、需要调查或验证.*都不构成本轮授权/u);
+  assert.match(prompt, /没有明确请求时，不调用任何 Vibe 委派工具/u);
 });
 
 test("初轮和纯报告保留冻结契约并满足字符预算", () => {

@@ -2794,8 +2794,13 @@ test("classic Loop renders peer messages as timeline bubbles and updates only th
   assert.match(update.rosterPanelHtml, /正在验证回滚/u);
   assert.doesNotMatch(update.rosterPanelHtml, /接口已实现/u);
   assert.equal(update.timelineHtml, initial.timelineHtml);
-  member.status = "completed";
-  assert.match(buildLoopGroupChatPanelContentPatch(state, 3).rosterPanelHtml, /末次业务进度：<span>正在验证回滚/u);
+  for (const finishedStatus of ["split", "reviewed", "acceptance_cancelled", "closed", "acceptance_passed", "acceptance_failed", "no_acceptance", "stopped", "completed", "skipped"]) {
+    member.status = finishedStatus;
+    const finishedRoster = buildLoopGroupChatPanelContentPatch(state, 3).rosterPanelHtml;
+    assert.equal(finishedRoster.includes(`data-member-business-progress="${member.id}"`), false);
+    assert.doesNotMatch(finishedRoster, /正在验证回滚/u);
+  }
+  member.status = "running";
   member.executionAttemptId = "attempt-2";
   assert.doesNotMatch(buildLoopGroupChatPanelContentPatch(state, 4).rosterPanelHtml, /正在验证回滚/u);
   member.executionAttemptId = "attempt-1";

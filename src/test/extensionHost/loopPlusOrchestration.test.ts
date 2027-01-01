@@ -367,6 +367,29 @@ test("ordinary Loop+ identities retain dependency-gated FIFO dispatch and comple
   assert.equal(env.attempts.length, 2);
 });
 
+test("Loop+ main wakes expose an on-demand progress query without reading progress into the prompt", async () => {
+  const env = harness({ loadedExtensionInstallPath: () => path.resolve(__dirname, "../../..") });
+  const run = env.host.tryRun({ displayPrompt: "完成 Loop+ 任务" }, env.target, { schedulingMode: "event_driven" });
+  await flush();
+  assert.match(env.mains[0].request.modelPrompt, /running-subtasks argv/u);
+  assert.match(env.mains[0].request.modelPrompt, /loopMainDecisionHelper\.js/u);
+  assert.match(env.mains[0].request.modelPrompt, new RegExp(run.taskId!, "u"));
+  assert.doesNotMatch(env.mains[0].request.modelPrompt, /接口联调/u);
+
+  env.mains[0].resolve(decisionJson({ status: "dispatch", subtasks: [subtask("worker", ["src/worker.ts"])] }));
+  await flush();
+  env.attempts[0].resolve({ outcome: "completed", detail: "子任务交付完成" });
+  await flush();
+
+  const nextWake = env.mains[1].request.modelPrompt;
+  assert.match(nextWake, /running-subtasks argv/u);
+  assert.match(nextWake, new RegExp(run.taskId!, "u"));
+  assert.doesNotMatch(nextWake, /接口联调|旧 attempt 进度/u);
+
+  env.host.stopParent(run.taskId ?? "");
+  await run.done;
+});
+
 test("main admission rejects a legacy department identity before invoking the model", async () => {
   const legacy = { ...baseTask("legacy-admission"), departmentInvalid: true } as unknown as LoopTaskRecord;
   let calls = 0;

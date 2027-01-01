@@ -155,6 +155,49 @@ test("classic Loop main prompt reflects only the configured per-dispatch limit",
   } finally { configurePromptRuleIndex(install, "full"); }
 });
 
+test("classic Loop main prompt exposes the on-demand peer progress API without inlining progress", async () => {
+  const task: LoopTaskRecord = {
+    ...createNeedsReviewTask(),
+    status: "running",
+    subTasks: [{
+      id: "worker-a", title: "执行子任务", status: "running",
+      classicAttemptId: "attempt-current", classicAttemptPhase: "running",
+    }],
+  };
+  const prompts: string[] = [];
+  const install = path.resolve(__dirname, "../../..");
+  const host = createLoopOrchestrationHost({
+    getLoopCommunicationPaths: () => ({ dir: "comm", mainFile: "main.md", subtasksDir: "subtasks" }),
+    normalizeLoopContinuePromptForPrompt: () => null,
+    buildLoopSupplementalRequirementsLines: () => [],
+    isLoopTaskExecutionInterrupted: () => false,
+    readLoopTaskRecord: () => task,
+    updateLoopTaskRecord: (_taskId, patch) => ({ ...task, ...patch }),
+    loadedExtensionInstallPath: () => install,
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+    resolvePromptRunModelForRole: () => undefined,
+    resolvePromptRunThinkingModeForRole: () => undefined,
+    runPrompt: async (input, options) => {
+      const prompt = options?.prepareModelPrompt ? await options.prepareModelPrompt() : input.modelPrompt;
+      if (prompt) prompts.push(prompt);
+    },
+    resolveLoopTaskSessionId: () => null,
+    getLoopRoundRunStatus: () => "stopped",
+    appendLoopRound: () => null,
+    buildLoopRoundSummary: () => "本轮判断",
+  });
+  configurePromptRuleIndex(install, "full");
+  await host.runClassicLoopMainDecision({
+    input: { displayPrompt: task.rootPrompt, modelPrompt: task.rootPrompt, contextTags: [] },
+    target: { tabId: "tab-peer-progress", cli: "codex", sessionId: null },
+    task,
+    round: 2,
+  });
+  assert.match(prompts[0] ?? "", /running-subtasks argv/u);
+  assert.match(prompts[0] ?? "", new RegExp(task.id, "u"));
+  assert.doesNotMatch(prompts[0] ?? "", /当前进度已完成接口联调|旧进度不应显示/u);
+});
+
 test("classic Loop supplies the installed helper and retries an invalid JSON response without removing the valid decision", async () => {
   let stored: LoopTaskRecord = {
     ...createNeedsReviewTask(),

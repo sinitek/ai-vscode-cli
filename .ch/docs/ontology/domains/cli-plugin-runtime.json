@@ -7665,7 +7665,7 @@
     {
       "id": "plugin.rule.loop_group_chat_peer_communication",
       "name": "Loop 与 Loop+ 群聊成员通信和业务进度",
-      "description": "群聊按同一工作区和父任务接收成员通信快照。成员区只显示当前执行尝试最近的业务进度。原尝试恢复或结束可显示最近汇报，新尝试重新匹配。进度与运行状态、验收和父任务完成百分比独立。经过任务、工作区、成员校验和去重的提问、答复及变更通知按消息时间显示为主时间线气泡，带发送者头像，以 @ 接收者开头并以纯文本呈现消息内容。",
+      "description": "群聊按同一工作区和父任务接收成员通信快照。成员区只显示当前执行尝试最近的业务进度，状态归入“完结任务”组后不再显示。新尝试重新匹配。进度数据与验收和父任务完成百分比独立。经过任务、工作区、成员校验和去重的提问、答复及变更通知按消息时间显示为主时间线气泡，带发送者头像，以 @ 接收者开头并以纯文本呈现消息内容。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -7689,7 +7689,7 @@
     {
       "id": "plugin.rule.loop_peer_execution_communication",
       "name": "Loop 与 Loop+ 子任务执行身份和成员通信",
-      "description": "经典 Loop 与 Loop+ 的交互式 Codex 和 Pi 子任务在共同入口 runPromptNow 按实际 CLI 接入同一宿主通信运行时。宿主按工作区、父任务、逻辑成员、当前 attempt 和确切执行租约绑定通信，并核对已登记的执行、会话及取消状态。Codex 使用当前线程确认加载的 MCP 工具，Pi 使用当前原生会话中启用的扩展工具与专属子进程管道。只有已确认工具可用的执行参与跨 CLI 发现和收发，可提问、回复关联问题、提交多目标变更通知并确认自己收件箱的前缀。消息寻址精确到接收租约，替代执行不接手旧收件。提交按发送执行与 requestId 去重，旧执行不能提交。静默进度按成员保存最新摘要及提交 attempt，通知仅供群聊刷新。消息和进度独立于群聊主时间线、父任务控制、调度、验收和完成汇报。",
+      "description": "经典 Loop 与 Loop+ 的交互式 Codex 和 Pi 子任务在共同入口 runPromptNow 按实际 CLI 接入同一宿主通信运行时。宿主按工作区、父任务、逻辑成员、当前 attempt 和确切执行租约绑定通信，并核对已登记的执行、会话及取消状态。Codex 使用当前线程确认加载的 MCP 工具，Pi 使用当前原生会话中启用的扩展工具与专属子进程管道。只有已确认工具可用的执行参与跨 CLI 发现和收发，可提问、回复关联问题、提交多目标变更通知并确认自己收件箱的前缀。消息寻址精确到接收租约，替代执行不接手旧收件。静默进度按成员保存最新摘要及提交 attempt，通知供群聊刷新。主提示词只提供只读按需查询命令，主任务可调用 `loopMainDecisionHelper.js running-subtasks --task-id <父任务 ID>` 获取当前仍运行的子任务及其匹配当前 attempt 的进度，没有进度时返回 null；不自动读取或注入业务进度，也不返回已结束、待启动或历史 attempt。进度只作非正式状态参考，不当作汇报或验收证据，不触发唤醒，也不改变父任务进度和门禁。消息和进度独立于群聊主时间线、父任务控制、调度、验收和完成汇报。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -7719,6 +7719,26 @@
         {
           "path": "src/loopPeerCommunicationStore.ts",
           "anchor": "createLoopPeerCommunicationStore"
+        },
+        {
+          "path": "src/loopPeerProgressPrompt.ts",
+          "anchor": "buildLoopPeerProgressApiPromptLines"
+        },
+        {
+          "path": "src/extensionHost/loopOrchestration.ts",
+          "anchor": "buildClassicLoopDecisionHelperPrompt"
+        },
+        {
+          "path": "src/extensionHost/loopPlusOrchestration.ts",
+          "anchor": "buildMainRequest"
+        },
+        {
+          "path": "src/loopRunningSubtaskProgress.ts",
+          "anchor": "readRunningLoopSubtaskProgress"
+        },
+        {
+          "path": "src/loopMainDecisionHelper.ts",
+          "anchor": "runLoopMainDecisionHelper"
         }
       ]
     },

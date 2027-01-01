@@ -6,6 +6,7 @@ import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../loopProgressEstimate";
 import { renderPromptRuleIndex } from "../promptRuleIndex";
 import * as path from "path";
 import type { CliName, ThinkingMode } from "../cli/types";
+import { buildLoopPeerProgressApiPromptLines } from "../loopPeerProgressPrompt";
 import type { LoopMainActivity } from "../loopConversationPresentation";
 import type { I18nKey } from "../i18n";
 import type { ChatMessage } from "../webview/types";
@@ -622,7 +623,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         directory = undefined;
         void logError("loop-main-decision-receipt-unavailable", { taskId: task.id, round, stage: "create", error: errorToMessage(error) });
       }
-      return { context, directory, prompt: buildClassicLoopDecisionHelperPrompt(context.subtaskMax, context, directory, contextFile) };
+      return { context, directory, prompt: buildClassicLoopDecisionHelperPrompt(context.subtaskMax, context, directory, contextFile, taskSnapshot.id) };
     }
     let invocation = openDecisionInvocation();
     const baseModelPrompt = buildCurrentModelPrompt(task, invocation.prompt);
@@ -2750,6 +2751,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
     context?: ClassicDecisionContext,
     receiptDirectory?: string,
     contextFile?: string,
+    taskId?: string,
   ): string {
     let installPath: string | null | undefined;
     try {
@@ -2775,6 +2777,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
         ? "build 会将已通过共享上下文严格校验的规范 JSON 原子保存，并只在 stdout 返回本次调用的回执。最终只将单独的回执对象作为主任务回复，不复制回执内的 JSON。"
         : "回执目录不可用时，build 输出通过共享上下文严格校验的规范 JSON；最终逐字提交完整 JSON。",
       "build 失败时按 stderr 的错误码、字段路径和原因修正真实业务字段后重跑。语法只做 BOM 或包住单一对象的完整代码围栏清理；不要自动猜测或改写状态、ID、证据、结论等业务字段。helper 不可用时保持当前 CLI 权限，只提交一份完整 JSON。",
+      ...(taskId ? buildLoopPeerProgressApiPromptLines(scriptPath, taskId) : []),
       `template argv：${JSON.stringify([...classicLoopDecisionHelperArgv(scriptPath, "template", "STATUS", subtaskMax), ...(contextFile ? ["--context-file", contextFile] : context ? ["--context", JSON.stringify(context)] : [])])}`,
       `build argv：${JSON.stringify([...classicLoopDecisionHelperArgv(scriptPath, "build", "STATUS", subtaskMax), ...(contextFile ? ["--context-file", contextFile] : context ? ["--context", JSON.stringify(context)] : []), ...(receiptDirectory ? ["--receipt-dir", receiptDirectory] : [])])}`,
       "将 STATUS 替换为当前最终决定的 status。保持 helper 返回的 script path 和其它 argv 参数不变，script path 是一个独立 argv 参数。",
@@ -2828,7 +2831,7 @@ export function createLoopOrchestrationHost(deps: LoopOrchestrationHostDeps) {
       "helper 模板和 JSON 示例中的子任务数量只用于展示结构。若可执行工作不足，可少派，在 parallelReason 说明实际限制。每个子任务都应推进实际目标，避免重复派发、重复验证或为填名额拆出零碎工作。",
       "仅当仍有在途工作，且已无可用名额或没有能与其并行的剩余工作时，返回 status=waiting，并说明正在等待的事项。",
     ].join("\n");
-    const currentHelperInstruction = helperInstruction ?? buildClassicLoopDecisionHelperPrompt(subtaskMax);
+    const currentHelperInstruction = helperInstruction ?? buildClassicLoopDecisionHelperPrompt(subtaskMax, undefined, undefined, undefined, task.id);
     const controlInstruction = [
       ...(deps.getRunningSubtaskTabs ? [runningSubtaskTabsPrompt(deps.getRunningSubtaskTabs(task.id))] : []),
       "主任务可以控制运行中及已派待启动的子任务，即使并发名额已满。当前可控制的 ID：" +

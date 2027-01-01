@@ -3,6 +3,7 @@ import { CLONE_REVIEW_EVENT_MAX,
 import { LOOP_PLUS_DELIVERY_EVIDENCE_RULE } from "../loopPlusReviewScope";
 import * as path from "path";
 import { LOOP_PROGRESS_ESTIMATE_INSTRUCTION } from "../loopProgressEstimate";
+import { buildLoopPeerProgressApiPromptLines } from "../loopPeerProgressPrompt";
 import {
   LOOP_PLUS_ACCEPTANCE_BATCH_MAX,
   resolveLoopRuntimeDecisionSubtaskMax,
@@ -500,11 +501,15 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
   const acceptancePlanLines = context.acceptancePlan
     ? buildLoopPlusAcceptancePlanPromptLines(normalizeLoopPlusAcceptancePlanSnapshot(context.acceptancePlan), batchIds.length > 0)
     : [];
+  const progressApiLines = buildLoopPeerProgressApiPromptLines(
+    readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath), context.taskId,
+  );
   if (helperContext.statuses.includes("parallel_review")) {
     const helperPath = readSuppliedDecisionHelperScriptPath(context.decisionHelperScriptPath);
     return [
       LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
       `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
+      ...progressApiLines,
       LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
       ...settled,
       `本轮只审 ${batchIds.length} 项，后续待审 ${queue().length} 项。冻结交付（按序） ${JSON.stringify(frozen.map(({ item }) => item))}`,
@@ -526,6 +531,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
       LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX,
       `Parent task: ${context.taskId}\nRoot request:\n${context.rootPrompt}\nSupplemental requirements:\n${requirements}`,
       `主沟通文件 ${context.mainCommunicationFile}\n任务记录 ${context.taskStoreFile}。按本轮待确认或待验收列表中的 subtask 和 attempt 查阅对应 communicationFile。`,
+      ...progressApiLines,
       ...settled,
       `本轮待确认报告 ${JSON.stringify(reportIds)}\n${reports}`,
       LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
@@ -569,6 +575,7 @@ export function buildLoopPlusMainModelPrompt(context: LoopPlusMainPromptContext)
     `${LOOP_PLUS_MAIN_PROTOCOL_PROMPT_PREFIX} Loop+ has no batch barrier and no shared round gate.`,
     LOOP_PLUS_DELIVERY_EVIDENCE_RULE,
     LOOP_PLUS_REQUIREMENT_OWNERSHIP_INSTRUCTION,
+    ...progressApiLines,
     "Execution finishing is not review completion. The host owns scheduling state.",
     ...(context.parallelReviewFailure ? [context.parallelReviewFailure] : []),
     hasCloneEvidence

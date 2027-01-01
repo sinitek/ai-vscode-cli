@@ -2815,6 +2815,8 @@ function renderRosterPanel(
   const activeRows: string[] = [];
   const finishedRows: string[] = [];
   for (const participant of roster) {
+    const statusPresentation = participantStatusPresentation(participant.status);
+    const isFinishedMember = statusPresentation?.rosterGroup === "finished";
     const anchor = participant.role === "subtask" ? acceptanceAnchors.get(participant.id) : undefined;
     const opensConversation = participant.role === "subtask"
       && (participant.status === "running" || participant.status === "repairing");
@@ -2836,9 +2838,9 @@ function renderRosterPanel(
       ? `<button class="member-resume-button" type="button" data-action="resumeInterruptedSubtask" data-task-id="${escapeAttribute(state.task.id)}" data-subtask-id="${escapeAttribute(participant.subtaskId ?? participant.id)}" data-round="${participant.resumeTarget.round}"${participant.resumeTarget.attemptId ? ` data-attempt-id="${escapeAttribute(participant.resumeTarget.attemptId)}"` : ""} data-session-token="${escapeAttribute(participant.resumeTarget.sessionToken)}" data-resume-title="续跑此子任务" data-resume-aria-label="${escapeAttribute(participant.title)}：续跑此子任务" title="续跑此子任务" aria-label="${escapeAttribute(participant.title)}：续跑此子任务">↻</button>`
       : "";
     const memberId = participant.subtaskId ?? participant.id;
-    const progress = participant.role === "subtask" ? progressByMember.get(memberId) : undefined;
+    const progress = participant.role === "subtask" && !isFinishedMember ? progressByMember.get(memberId) : undefined;
     const progressLabel = opensConversation || participant.status === "reporting" ? "业务进度" : "末次业务进度";
-    const progressHtml = participant.role === "subtask"
+    const progressHtml = participant.role === "subtask" && !isFinishedMember
       ? `<div class="member-business-progress" data-member-business-progress="${escapeAttribute(memberId)}"${progress ? "" : " hidden"}>${progress ? `${progressLabel}：<span>${escapeHtml(progress.text)}</span>` : ""}</div>`
       : "";
     const row = `<div class="roster-member-row">${openTag}
@@ -2852,7 +2854,7 @@ function renderRosterPanel(
     </div>
   ${opensMainConversation || opensConversation || (anchor && !participant.resumeTarget) ? "</button>" : "</div>"}${progressHtml}</div>`;
     if (participant.role !== "subtask") mainRows.push(row);
-    else if (participantStatusPresentation(participant.status)?.rosterGroup === "finished") finishedRows.push(row);
+    else if (isFinishedMember) finishedRows.push(row);
     else activeRows.push(row);
   }
   return `<section class="panel">

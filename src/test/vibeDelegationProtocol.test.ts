@@ -166,4 +166,6 @@ test("当前用户明确要求的读写委派可自动执行，预览、确认�
   const instruction = buildVibeBridgeInstruction(challenge);
   strictEqual(instruction.includes("只读或写入委派由宿主按本轮范围自动执行"), true);
   strictEqual(instruction.includes("先看方案、等待确认或暂缓执行时"), true);
+  strictEqual(instruction.includes("本轮无委派授权。只有用户明确询问 CLI 能力或选项时才可查询，不得为普通请求主动查询。"), true);
+  strictEqual(instruction.includes("用户本轮明确要求委派时，目标已指定则调用 vibe_get_options"), true);
 });

@@ -36,6 +36,47 @@ test("classic Loop decision helper builds the shared normalized decision", () =>
   assert.equal(validateLoopMainDecisionText(`决策如下：\n${stdout}`, { subtaskMax: 1, requireCurrentFields: true }).decision, null);
 });
 
+test("classic Loop helper exposes an on-demand read-only running-subtasks API", () => {
+  let stdout = "";
+  let stderr = "";
+  let receivedTaskId = "";
+  const code = runLoopMainDecisionHelper({
+    argv: ["running-subtasks", "--task-id", "parent-a"],
+    readInput: () => { throw new Error("progress query must not read stdin"); },
+    readRunningSubtasks: taskId => {
+      receivedTaskId = taskId;
+      return {
+        taskId,
+        runningSubtasks: [{
+          subtaskId: "worker-a", title: "正在执行", attemptId: "attempt-a",
+          progress: { text: "正在联调", updatedAt: 42 },
+        }],
+      };
+    },
+    stdout: value => { stdout += value; },
+    stderr: value => { stderr += value; },
+  });
+  assert.equal(code, 0);
+  assert.equal(receivedTaskId, "parent-a");
+  assert.deepEqual(JSON.parse(stdout), {
+    ok: true,
+    taskId: "parent-a",
+    runningSubtasks: [{
+      subtaskId: "worker-a", title: "正在执行", attemptId: "attempt-a",
+      progress: { text: "正在联调", updatedAt: 42 },
+    }],
+  });
+  assert.equal(stderr, "");
+
+  stderr = "";
+  assert.equal(runLoopMainDecisionHelper({
+    argv: ["running-subtasks", "--task-id", " "] ,
+    stdout: () => undefined,
+    stderr: value => { stderr += value; },
+  }), 2);
+  assert.match(stderr, /running-subtasks --task-id/u);
+});
+
 test("classic Loop decision helper reports the exact invalid capacity and subtask fields", () => {
   let stderr = "";
   const code = runLoopMainDecisionHelper({

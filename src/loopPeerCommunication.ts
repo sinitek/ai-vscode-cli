@@ -173,6 +173,12 @@ function listedProgress(members: readonly { progress?: LoopPeerProgress }[]): Lo
   return members.flatMap(item => item.progress ? [item.progress] : []);
 }
 
+/** Read the latest persisted progress entries without starting the communication server. */
+export function readLoopPeerProgress(scope: LoopPeerScope): LoopPeerProgress[] {
+  const store = createLoopPeerCommunicationStore();
+  return store.read(scope, state => listedProgress(state.members));
+}
+
 function signalAfterCommit<T>(listener: ((event: T) => void | Promise<void>) | undefined, event: T): void {
   try {
     void Promise.resolve(listener?.(event)).catch(() => undefined);
@@ -517,9 +523,7 @@ export function createLoopPeerCommunication(options: Options = {}) {
 
   return {
     registerExecution, dispose,
-    readProgress(scope: LoopPeerScope): LoopPeerProgress[] {
-      return store.read(scope, state => listedProgress(state.members));
-    },
+    readProgress: readLoopPeerProgress,
     readConversation(scope: LoopPeerScope): LoopPeerConversation {
       return store.read(scope, state => ({
         workspaceKey: scope.workspaceKey,
