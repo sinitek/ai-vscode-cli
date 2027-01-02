@@ -23,9 +23,9 @@ import {
 } from "../humanInteraction";
 import type { I18nKey } from "../i18n";
 import type { OpenCodeTabStreamAction } from "../openCodeTabStream";
-import type { CliAttemptResult } from "../promptRetry";
+import { getErrorInfo, type CliAttemptResult } from "../promptRetry";
 import { isVibeTaskRunRecord, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus } from "../promptRunState";
-import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
+import { createLoopSubtaskFailure, normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
 import { readVibeFinalText } from "../promptRuntime";
 import type { SubagentProgressLabels } from "../subagentProgress";
 import { projectTraceMessage } from "../traceDisplay";
@@ -434,7 +434,7 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
       return message;
     };
 
-    const buildParallelTaskRunRecord = (status: TaskRunStatus, failure?: string): TaskRunRecord => {
+    const buildParallelTaskRunRecord = (status: TaskRunStatus, failure?: string, code?: string): TaskRunRecord => {
       const endedAt = Date.now();
       return {
         id: runId,
@@ -445,7 +445,8 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
         endedAt,
         durationMs: Math.max(0, endedAt - startedAt),
         status,
-        ...(status === "error" && input.taskRole === "subtask" && failure ? { failureDetail: normalizeLoopSubtaskFailure(failure) } : {}),
+        ...(status === "error" && input.taskRole === "subtask" && failure
+          ? { failureDetail: normalizeLoopSubtaskFailure(failure), failure: createLoopSubtaskFailure({ code, message: failure }) } : {}),
         taskRole: input.taskRole,
         loopTaskId: input.loopTaskId,
         loopRound: input.loopRound,
@@ -1051,7 +1052,8 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           openCodeTabStreamState = finalTextResult.state;
           applyOpenCodeTabStreamActions(finalTextResult.actions);
         }
-        const taskRecord = buildParallelTaskRunRecord("error", failureMessage);
+        const taskRecord = buildParallelTaskRunRecord("error", failureMessage,
+          attemptResult.type === "error" ? getErrorInfo(attemptResult.error).code : undefined);
         appendTaskRun(taskRecord);
         const userMessageText = buildHiddenRetryFailureMessage({
           hiddenRetryCount,

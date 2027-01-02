@@ -302,6 +302,14 @@ Codex assistant item 完成事件携带 `[threadId, turnId, itemId]` 的 JSON �
 
 调用链和回归位于 `src/extensionHost/loopOrchestration.ts`、`src/loopMainDecisionReceipt.ts`、`src/loopMainDecisionHelper.ts`、`src/shared/decisionReceiptFile.ts`、`src/shared/jsonFormatDiagnostic.ts`；相关定向证据由 2026-12-11 Loop 决策完整性计划及其子任务报告记录。helper 六种状态的 stdout 均在契约测试中通过 JSON 解析和严格宿主 validator。
 
+回执提交接受独立 JSON 对象或完整包裹该对象的代码围栏。带外围说明的唯一回执对象进入 `extra_text` 纠错，使用纠错调用的上下文重新生成同一决策的回执。其余回执失败按 `malformed_json`、`multiple_candidates`、`invalid_reference`、`receipt_unavailable`、`decision_invalid` 分别提示修正。回执拒绝日志只记录阶段、原错误码、`envelopeShape`、候选数量和纠错序号。原来的消息身份核对、实时状态复核和内联决策等价比较继续适用。
+
+### 经典 Loop 子任务失败诊断
+
+子任务执行结果携带可选 `failure` 和原 `failureDetail`。经典编排按当前 attempt 读取失败，结算时将可选 `failure` 和原 `executionFailure` 写入 blocked 成员，并在下一次启动清理该成员的旧失败。缺字段的旧记录继续保留原详情，缺稳定原生错误码的执行结果按未知处理。诊断记录脱敏任务键、成员键、执行身份、轮次及白名单失败码、类别、重试标记和可用路由指纹。
+
+带非空能力指纹的 `route_change_required` 失败在终态写回时登记父任务历史，按错误码和指纹保留首个 attempt 与命中次数。Classic 在每次派发、配置队列后的 runner 准入和显式继续时比较当前子任务路由。预检拦截的子任务等待更换路由，不生成执行报告。已经启动的同级任务继续结算。父任务在 `awaiting_route_change` 等待期间不启动新主决策，也不会因宿主退出被标记为失联。有效路由变更后按原批次恢复等待中的成员，执行获准后清除当前等待并保留历史。普通错误继续使用原重试流程。Grok 比较当前档案的模型和 API 协议族，能力指纹纳入档案标识，不纳入凭据、端点或配置版本。
+
 ### 经典 Loop 派发诊断
 
 启用本地调试日志后，扩展宿主通过 `loop-main-dispatch` 记录经典 Loop 的候选复核与提交结果。用 `taskKey`、`round` 和 `invocationKey` 关联同次调用的 `review` 与 `outcome`。两个键分别取任务 ID 和调用 ID 的 SHA-256 前 24 位十六进制字符。同轮纠错的调用键随调用更新。日志只带脱敏键、轮次、阶段、固定结果码及适用的计数或候选位置，不包含原始任务或调用 ID、提示词、决策正文、工作区路径或回执引用。日志写入异步进行，记录失败不影响调度。

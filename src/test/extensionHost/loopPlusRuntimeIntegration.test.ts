@@ -405,7 +405,10 @@ test("等待后台压缩的 attempt 可取消，原压缩与后续会话保护�
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(fixture.attemptCalls.length, 0);
     attempt.abort();
-    assert.equal((await attempt.promise).outcome, "stopped");
+    const cancelled = await attempt.promise;
+    assert.equal(cancelled.outcome, "stopped");
+    assert.equal(cancelled.failure?.category, "cancelled");
+    assert.equal(cancelled.failure?.retryDisposition, "never");
     assert.equal(loopSubtaskAutoCompactions.has("codex", sessionId), true);
     assert.equal(fixture.attemptCalls.length, 0);
     release();
@@ -2947,9 +2950,13 @@ test("Loop+ routes an end without a final reply to failure review and keeps its 
     assert.equal(persisted.disposition, "finished");
     assert.equal(persisted.requiresAcceptance, false);
     const eventId = buildLoopPlusFinishEventId("prerequisite", attemptId);
-    assert.deepEqual(after.currentReview, {
+    const { failure: structuredFailure, ...review } = after.currentReview!;
+    assert.deepEqual(review, {
       eventId, subtaskId: "prerequisite", attemptId, outcome: "failed", detail: failure, acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
     });
+    assert.equal(structuredFailure?.category, "unknown");
+    assert.equal(structuredFailure?.retryDisposition, "manual_review");
+    assert.equal(typeof structuredFailure?.routeFingerprint, "string");
     assert.equal(currentEventId(fixture.mainCalls[1].displayPrompt), eventId);
     assert.match(fixture.mainCalls[1].modelPrompt, /outcome=failed detail=任务中断，等待主任务重新派发。/);
     assert.equal(task.subTasks.find((item) => item.id === "prerequisite")?.status, "blocked");
@@ -4158,6 +4165,22 @@ test("main and attempt reads reject text outside the run, missing text, and reus
     fixture.setAttemptAction(async () => undefined);
     const missingAttempt = await fixture.adapter.startAttempt({ ...attempt, attemptId: "missing-a" }).promise;
     assert.equal(missingAttempt.outcome, "failed");
+    assert.equal(missingAttempt.failure?.category, "unknown");
+    assert.equal(missingAttempt.failure?.retryDisposition, "manual_review");
+
+    fixture.setAttemptAction(async (input, tabId) => {
+      fixture.publish(input, tabId, {
+        status: "error",
+        failureDetail: "GROK_RESPONSES_STREAM_INCOMPATIBLE: response.audio.done",
+      });
+    });
+    const grokAttempt = await fixture.adapter.startAttempt({ ...attempt, targetCli: "grok", attemptId: "grok-incompatible" }).promise;
+    assert.equal(grokAttempt.outcome, "failed");
+    assert.equal(grokAttempt.failure?.code, "GROK_RESPONSES_STREAM_INCOMPATIBLE");
+    assert.equal(grokAttempt.failure?.category, "protocol_incompatible");
+    assert.equal(grokAttempt.failure?.retryDisposition, "route_change_required");
+    assert.equal(grokAttempt.failure?.providerEvent, "response.audio.done");
+    assert.match(grokAttempt.failure?.routeFingerprint ?? "", /^loop-route-v1-[a-f0-9]{16}$/u);
 
     fixture.setAttemptAction(async (input, tabId) => {
       const now = Date.now();

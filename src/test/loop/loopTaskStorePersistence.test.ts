@@ -1960,3 +1960,40 @@ test("经典 Loop 旧版续跑残留中止摘要不会在失联核对时变成�
   assert.equal(store.readLoopTaskRecord(original.id)?.userStopSource, "ai-panel");
   assert.equal(resume(stop)?.status, "running");
 });
+
+test("经典路由等待与历史经冷读持久化，用户停止只清除当前等待", () => {
+  const task = createTask();
+  const { buildLoopSubtaskRouteFingerprint } = require("../../loopSubtaskRouteFingerprint") as typeof import("../../loopSubtaskRouteFingerprint");
+  const { transitionLoopTaskStop } = require("../../extensionHost/loopTaskStateMachine") as typeof import("../../extensionHost/loopTaskStateMachine");
+  const legacy = { ...task, subTasks: [{ id: "legacy", title: "旧子任务", status: "blocked" as const,
+    executionFailure: "GROK_RESPONSES_STREAM_INCOMPATIBLE" }] };
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [legacy] });
+  const loadedLegacy = coldStore().readLoopTaskStore(task.taskStoreFile).tasks[0];
+  assert.equal(loadedLegacy.routeCapabilityBlocks, undefined);
+  assert.equal(loadedLegacy.routeCapabilityHold, undefined);
+  assert.equal(loadedLegacy.subTasks[0].failure, undefined);
+
+  const key = {
+    code: "GROK_RESPONSES_STREAM_INCOMPATIBLE",
+    routeFingerprint: buildLoopSubtaskRouteFingerprint({ cli: "grok", configId: "test", model: "grok-4", apiProtocol: "responses" })!,
+    sourceAttemptId: "attempt-source",
+  };
+  const hold = { reason: "awaiting_route_change" as const, ...key };
+  const history = [{ ...key, hitCount: 2 }];
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [{
+    ...task, routeCapabilityBlocks: history, routeCapabilityHold: hold,
+    subTasks: [{ id: "held", title: "待续跑子任务", status: "pending", routeCapabilityHold: hold }],
+  }] });
+  const reloaded = coldStore().readLoopTaskStore(task.taskStoreFile).tasks[0];
+  assert.deepEqual(reloaded.routeCapabilityBlocks, history);
+  assert.deepEqual(reloaded.routeCapabilityHold, hold);
+  assert.deepEqual(reloaded.subTasks[0].routeCapabilityHold, hold);
+  const stop = transitionLoopTaskStop(reloaded.schedulingMode, { task: reloaded, now: Date.now(), userStopSource: "group-chat" });
+  const stopped = { ...reloaded, ...stop.patch, userStopSource: "group-chat" as const };
+  store.writeLoopTaskStore(task.taskStoreFile, { tasks: [stopped] });
+  const recoveredStop = coldStore().readLoopTaskStore(task.taskStoreFile).tasks[0];
+  assert.equal(recoveredStop.status, "stopped");
+  assert.equal(recoveredStop.routeCapabilityHold, undefined);
+  assert.deepEqual(recoveredStop.routeCapabilityBlocks, history);
+  assert.deepEqual(recoveredStop.subTasks[0].routeCapabilityHold, hold);
+});

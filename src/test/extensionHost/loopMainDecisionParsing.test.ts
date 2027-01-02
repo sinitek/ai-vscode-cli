@@ -316,7 +316,7 @@ test("classic main accepts the selected real helper receipt through the latest t
         argv: buildArgv.slice(2), readInput: () => template,
         stdout: text => { output += text; }, stderr: text => assert.fail(text),
       }), 0);
-      response = output;
+      response = "```json\n" + output.trim() + "\n```";
       const submission = inspectClassicDecisionSubmission(response, decisionContext!, receiptDirectory);
       submissionStatus = submission.decision?.status;
     },
@@ -338,7 +338,7 @@ test("classic main accepts the selected real helper receipt through the latest t
   assert.equal(result.status, "waiting", `${failureMessage ?? JSON.stringify(lastLog)}`);
   assert.equal(runCount, 1, "receipt submission commits once without a model correction");
   assert.ok(decisionContext);
-  assert.equal(JSON.parse(response!).classicDecisionReceipt.split(".")[0].length, 22);
+  assert.equal(decisionContext.invocationId.length, 22);
   assert.equal(submissionStatus, "waiting");
   assert.equal(JSON.parse(displayedDecision!).status, "waiting", "replace the receipt bubble with its validated full decision JSON");
 });
@@ -968,6 +968,49 @@ for (const unrelatedLateReport of [false, true]) {
     }
   });
 }
+
+test("classic Loop rechecks live dispatch capacity after reading a fenced receipt", async (context) => {
+  const logs = captureClassicDispatchLogs(context);
+  const { runLoopMainDecisionHelper } = require("../../loopMainDecisionHelper") as typeof import("../../loopMainDecisionHelper");
+  const progress = {
+    estimatedRemainingRounds: 1, progressEstimate: { delivered: 1, implementation: 1, verification: 0, rework: 0 },
+    batchDelivery: "all",
+  };
+  let limit = 3;
+  let reply = "";
+  const env = queuedClassicReportsHarness({
+    decisionSubtaskMax: () => limit,
+    loadedExtensionInstallPath: () => path.resolve(__dirname, "../../.."),
+    getLastLoopAssistantContent: () => reply,
+  });
+  env.onRun(call => {
+    if (call > 1) {
+      reply = JSON.stringify({ status: "waiting", ...progress });
+      return;
+    }
+    const argv = classicHelperArgv(env.prompts[0], "build");
+    argv[4] = "continue";
+    const dispatch = {
+      status: "continue", ...progress,
+      subtasks: [{
+        id: "next", title: "下一项工作", prompt: "请核对工作区中的合成输入并逐项记录执行情况和验证结果。".repeat(8),
+        progressWeightPercent: 100,
+      }],
+    };
+    let stdout = "";
+    assert.equal(runLoopMainDecisionHelper({
+      argv: argv.slice(2), readInput: () => JSON.stringify(dispatch),
+      stdout: text => { stdout += text; }, stderr: text => assert.fail(text),
+    }), 0);
+    reply = "```json\n" + stdout.trim() + "\n```";
+    limit = 2;
+  });
+  assert.equal((await env.run()).status, "waiting");
+  assert.equal(env.prompts.length, 2);
+  assert.deepEqual(env.applied, []);
+  assert.ok(logs.some(entry => (entry as { result?: string }).result === "rejected_capacity"));
+  assert.equal(env.task().subTasks.some(member => member.id === "next"), false);
+});
 
 test("classic Loop logs late unread deferral before an active conflict in the same batch", async (context) => {
   const logs = captureClassicDispatchLogs(context);

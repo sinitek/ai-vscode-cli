@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Buffer } from "node:buffer";
-import { rmSync, writeFileSync } from "node:fs";
+import { lstatSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { visit } from "jsonc-parser";
@@ -25,35 +25,68 @@ export type ClassicDecisionContext = {
   controllableSubtaskIds: readonly string[];
 };
 
-type ReceiptFailureCode = keyof typeof receiptFailures;
+type ClassicReceiptEnvelopeShape =
+  | "extra_text"
+  | "malformed_json"
+  | "multiple_candidates"
+  | "invalid_reference"
+  | "receipt_unavailable"
+  | "decision_invalid";
+
 type DecisionRejection = {
-  stage: "body" | "receipt" | "decision";
+  stage: "body" | "decision";
   code: string;
   diagnostics: string[];
+} | {
+  stage: "receipt";
+  code: keyof typeof receiptFailureShapes | "ClassicReceiptInvalidEnvelope";
+  diagnostics: string[];
+  envelopeShape: ClassicReceiptEnvelopeShape;
+  candidateCount: number;
 };
 
 export type ClassicDecisionSubmission =
   | { decision: LoopMainDecision; text: string }
   | { decision: null; failure: DecisionRejection };
 
-const receiptFailures = {
-  ClassicReceiptMultipleCandidates: "发现多个决策对象或多个回执字段。请只选定并提交一份回执。",
-  ClassicReceiptInvalidEnvelope: "回执外有附加文字或 JSON 无效。请逐字提交一个完整回执对象。",
-  ClassicReceiptInvalidReference: "回执引用格式无效。请使用本次 build 的完整 stdout。",
-  ClassicReceiptExpired: "回执来自另一调用，或本次没有启用回执。请按本次指令重新提交。",
-  ClassicReceiptFileMissing: "选定回执对应的正文文件缺失。请通过 build 的完整 JSON 输出重新提交。",
-  ClassicReceiptFileUnreadable: "宿主无法读取选定回执的正文文件。请通过 build 的完整 JSON 输出重新提交。",
-  ClassicReceiptContentChanged: "选定回执的正文与引用摘要不一致。请通过 build 的完整 JSON 输出重新提交。",
-  ClassicReceiptInvalidDecision: "回执原文未通过本次严格决策校验。请按本次上下文重新运行 build。",
-  ClassicReceiptInlineMismatch: "同一回复中的完整 JSON 与选定回执内容不同，或完整 JSON 未通过校验。请重新确定并只提交一份。",
+const receiptFailureShapes = {
+  ClassicReceiptMultipleCandidates: "multiple_candidates",
+  ClassicReceiptInvalidReference: "invalid_reference",
+  ClassicReceiptExpired: "invalid_reference",
+  ClassicReceiptFileMissing: "receipt_unavailable",
+  ClassicReceiptFileUnreadable: "receipt_unavailable",
+  ClassicReceiptContentChanged: "invalid_reference",
+  ClassicReceiptInvalidDecision: "decision_invalid",
+  ClassicReceiptInlineMismatch: "decision_invalid",
+} as const;
+
+const receiptDiagnostics: Record<ClassicReceiptEnvelopeShape, string> = {
+  extra_text: "回执对象或其围栏之外有附加文字。请保留原决策，用本次纠错调用的 build 生成回执，逐字提交单个 stdout 对象。",
+  malformed_json: "回执对象不完整或 JSON 语法无效。请用本次上下文重建一次决策并通过 build。",
+  multiple_candidates: "发现多个决策对象或多个回执字段。请只提交一份当前调用的 build 结果。",
+  invalid_reference: "回执的根级字段、引用、调用身份或文件摘要无效。请使用本次上下文重新运行 build。",
+  receipt_unavailable: "回执正文文件缺失或不可读。请使用本次上下文重新运行 build。",
+  decision_invalid: "回执正文未通过本次严格决策校验，或内联决策与正文不一致。请检查决策字段并重新运行 build。",
 };
 
-function reject(stage: DecisionRejection["stage"], code: string, diagnostics: string[]): ClassicDecisionSubmission {
+function reject(stage: "body" | "decision", code: string, diagnostics: string[]): ClassicDecisionSubmission {
   return { decision: null, failure: { stage, code, diagnostics } };
 }
 
-function receiptFailure(code: ReceiptFailureCode, details: string[] = []): ClassicDecisionSubmission {
-  return reject("receipt", code, [`${REF_FIELD} [${code}]：${receiptFailures[code]}`, ...details]);
+function rejectReceipt(
+  code: Extract<DecisionRejection, { stage: "receipt" }>["code"],
+  envelopeShape: ClassicReceiptEnvelopeShape,
+  candidateCount: number,
+  details: string[] = [],
+): ClassicDecisionSubmission {
+  return { decision: null, failure: {
+    stage: "receipt", code, envelopeShape, candidateCount,
+    diagnostics: [`${REF_FIELD} [${code}/${envelopeShape}]：${receiptDiagnostics[envelopeShape]}`, ...details],
+  } };
+}
+
+function receiptFailure(code: keyof typeof receiptFailureShapes, candidateCount = 1, details?: string[]): ClassicDecisionSubmission {
+  return rejectReceipt(code, receiptFailureShapes[code], candidateCount, details);
 }
 
 function decisionFailure(validation: LoopMainDecisionValidation): ClassicDecisionSubmission {
@@ -115,8 +148,37 @@ export function classicDecisionBodyFailure(unreadable: boolean): ClassicDecision
   return reject("body", code, [`decision [${code}]：${unreadable ? "宿主无法读取本次主模型正文。" : "宿主未取得本次主模型的终态正文。"}`]);
 }
 
-function readReceiptSelection(value: unknown): Record<string, unknown> | undefined {
-  return isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, REF_FIELD) ? value : undefined;
+function readJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function countReceiptFields(text: string): number {
+  let count = 0;
+  visit(text, { onObjectProperty(property) {
+    if (property === REF_FIELD) count++;
+  } });
+  return count;
+}
+
+function hasRootReceipt(value: unknown): value is Record<string, unknown> {
+  return isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, REF_FIELD);
+}
+
+function diagnoseInvalidReceiptEnvelope(text: string): ClassicDecisionSubmission | undefined {
+  const candidates = collectJsonObjectCandidates(text);
+  const receiptFieldCount = candidates.reduce((count, candidate) => count + countReceiptFields(candidate.text), 0);
+  if (!receiptFieldCount) return undefined;
+  if (candidates.length > 1 || receiptFieldCount > 1) {
+    return receiptFailure("ClassicReceiptMultipleCandidates", candidates.length);
+  }
+  const candidate = candidates[0];
+  const value = candidate.closed ? readJson(candidate.text) : undefined;
+  const shape = value === undefined ? "malformed_json" : hasRootReceipt(value) ? "extra_text" : "invalid_reference";
+  return rejectReceipt("ClassicReceiptInvalidEnvelope", shape, 1);
 }
 
 export function inspectClassicDecisionSubmission(
@@ -126,61 +188,42 @@ export function inspectClassicDecisionSubmission(
 ): ClassicDecisionSubmission {
   if (!reply?.trim()) return classicDecisionBodyFailure(false);
   const text = unwrapSingleJsonObjectText(reply);
-  let selection: Record<string, unknown> | undefined;
-  let selectionCount = 0;
-  let rootSelectionCount = 0;
-  visit(text, {
-    onObjectProperty(property, _offset, _length, _line, _column, parent) {
-      if (property !== REF_FIELD) return;
-      selectionCount++;
-      if (parent().length === 0) rootSelectionCount++;
-    },
-  });
-  try {
-    selection = readReceiptSelection(JSON.parse(text));
-  } catch {
-    const candidates = collectJsonObjectCandidates(text);
-    const containsReceipt = candidates.some(candidate => {
-      if (!candidate.closed) return false;
-      try {
-        return !!readReceiptSelection(JSON.parse(candidate.text));
-      } catch {
-        return false;
-      }
-    });
-    if (selectionCount || containsReceipt) return receiptFailure(candidates.length > 1 || selectionCount > 1
-      ? "ClassicReceiptMultipleCandidates" : "ClassicReceiptInvalidEnvelope");
-    return decisionFailure(validateLoopMainDecisionText(text, context));
+  const selection = readJson(text);
+  if (selection === undefined) {
+    return diagnoseInvalidReceiptEnvelope(text) ?? decisionFailure(validateLoopMainDecisionText(text, context));
   }
-  if (selectionCount && (selectionCount !== 1 || rootSelectionCount !== 1)) {
-    return receiptFailure(selectionCount > 1 ? "ClassicReceiptMultipleCandidates" : "ClassicReceiptInvalidEnvelope");
-  }
-  if (!selection) {
+  const selectionCount = countReceiptFields(text);
+  if (selectionCount > 1) return receiptFailure("ClassicReceiptMultipleCandidates");
+  if (!hasRootReceipt(selection)) {
+    if (selectionCount) return rejectReceipt("ClassicReceiptInvalidEnvelope", "invalid_reference", 1);
     const validation = validateLoopMainDecisionText(text, context);
     return validation.decision ? { decision: validation.decision, text } : decisionFailure(validation);
   }
-
-  let selectedFields = 0;
-  visit(text, { onObjectProperty(property, _offset, _length, _line, _column, parent) {
-    if (property === REF_FIELD && parent().length === 0) selectedFields++;
-  } });
-  if (selectedFields !== 1) return receiptFailure("ClassicReceiptMultipleCandidates");
   const value = selection[REF_FIELD];
   const parsedRef = typeof value === "string" ? /^([A-Za-z0-9_-]{22})\.([A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})$/u.exec(value) : null;
   if (!parsedRef) return receiptFailure("ClassicReceiptInvalidReference");
-  if (parsedRef[1] !== context.invocationId || !directory) return receiptFailure("ClassicReceiptExpired");
+  if (parsedRef[1] !== context.invocationId) return receiptFailure("ClassicReceiptExpired");
+  if (!directory) return rejectReceipt("ClassicReceiptExpired", "receipt_unavailable", 1);
+  if (!path.isAbsolute(directory) || !path.basename(directory).startsWith(directoryPrefix(context.invocationId))) {
+    return receiptFailure("ClassicReceiptInvalidReference");
+  }
+  try {
+    if (!lstatSync(directory).isDirectory()) return receiptFailure("ClassicReceiptFileUnreadable");
+  } catch (error) {
+    return receiptFailure((error as NodeJS.ErrnoException).code === "ENOENT" ? "ClassicReceiptFileMissing" : "ClassicReceiptFileUnreadable");
+  }
   const ref = RECEIPT_REF.exec(parsedRef[2]);
   if (!ref) return receiptFailure("ClassicReceiptInvalidReference");
   const file = readDecisionReceiptFile(directory, parsedRef[2]);
   if ("reason" in file) return receiptFailure(file.reason === "missing" ? "ClassicReceiptFileMissing" : "ClassicReceiptFileUnreadable");
   if (contentDigest(file.text) !== ref[2]) return receiptFailure("ClassicReceiptContentChanged");
   const validation = validateLoopMainDecisionText(file.text, context);
-  if (!validation.decision) return receiptFailure("ClassicReceiptInvalidDecision", validation.diagnostics);
+  if (!validation.decision) return receiptFailure("ClassicReceiptInvalidDecision", 1, validation.diagnostics);
   if (Object.keys(selection).length > 1) {
     const { [REF_FIELD]: _ref, ...inline } = selection;
     const check = validateLoopMainDecisionText(JSON.stringify(inline), context);
     if (!check.decision || !isDeepStrictEqual(check.decision, validation.decision)) {
-      return receiptFailure("ClassicReceiptInlineMismatch", check.diagnostics);
+      return receiptFailure("ClassicReceiptInlineMismatch", 1, check.diagnostics);
     }
   }
   return { decision: validation.decision, text: file.text };

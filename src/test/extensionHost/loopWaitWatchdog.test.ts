@@ -23,6 +23,10 @@ import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { withLoopSubtaskSession } from "../../loopSubtaskSession";
 import type { ClassicSubtaskRunnerEvidence } from "../../extensionHost/promptExecutionShared";
 import logger = require("../../logger");
+import { createLoopSubtaskFailure } from "../../loopSubtaskFailure";
+import { installVscodeMock } from "../vscodeMock";
+import { resolveLoopTaskRunControlState, isLoopTaskRunOrphaned } from "../../loopGroupChat";
+import taskStore = require("../../loopTaskStore");
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 30; index++) await new Promise<void>((resolve) => setImmediate(resolve));
@@ -182,6 +186,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
   const calls: Array<{
     input: PromptRunInput;
     start: () => void;
+    admit: (input: PromptRunInput, configId: string | null) => Promise<boolean> | undefined;
     observe: (evidence: ClassicSubtaskRunnerEvidence) => void;
     finish: () => void;
     fail: () => void;
@@ -236,6 +241,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
     runPrompt: (input, options) => new Promise<void>((resolve, reject) => {
       calls.push({
         input, start: () => options?.onStarted?.(),
+        admit: (currentInput, configId) => options?.admitClassicSubtask?.(currentInput, "grok", configId),
         observe: (evidence) => options?.onClassicSubtaskRunnerObserved?.(evidence),
         finish: resolve, fail: () => reject(new Error("迟到失败")), isAborted: options?.isAborted ?? (() => false),
       });
@@ -250,7 +256,7 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
       finalized++;
       if (result.runStatus === "error") {
         task = { ...task, subTasks: task.subTasks.map((item) => item.id === result.subtaskId
-          ? { ...item, status: "blocked", executionFailure: result.failureDetail } : item) };
+          ? { ...item, status: "blocked", executionFailure: result.failureDetail, failure: result.failure } : item) };
       }
     },
     logError: () => undefined,
@@ -274,8 +280,11 @@ function classicHarness(t: TestContext, readRun?: () => TaskRunRecord | null, in
 
 test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  const diagnostics: unknown[] = [];
   let latestRun: TaskRunRecord | null = null;
-  const env = classicHarness(t, () => latestRun);
+  const env = classicHarness(t, () => latestRun, false, { logError: (event, data) => {
+    if (event === "classic-subtask-attempt-failed") diagnostics.push(data);
+  } });
   const pending = env.run();
   for (let index = 0; index <= LOOP_SUBTASK_RETRY_MAX_RETRIES; index++) {
     await flush();
@@ -285,7 +294,9 @@ test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", asy
     latestRun = {
       id: `run-${index}`, cli: "codex", prompt: call.input.displayPrompt, sessionId: null,
       startedAt: index, endedAt: index + 1, durationMs: 1, status: "error",
-      failureDetail: index === LOOP_SUBTASK_RETRY_MAX_RETRIES ? "EACCES: CLI 无法读取配置" : "旧的瞬时错误",
+      failureDetail: index === LOOP_SUBTASK_RETRY_MAX_RETRIES ? "EACCES: CLI 无法读取配置" : "旧的瞬时错误 GROK_RESPONSES_STREAM_INCOMPATIBLE",
+      ...(index === LOOP_SUBTASK_RETRY_MAX_RETRIES
+        ? { failure: createLoopSubtaskFailure({ code: "EACCES", message: "CLI 无法读取配置" }) } : {}),
     };
     call.finish();
     await flush();
@@ -296,7 +307,156 @@ test("经典 Loop 重试耗尽后将最后一次 CLI 错误交给主任务", asy
   assert.equal(env.task().status, "running");
   assert.match(env.task().subTasks[0].executionFailure ?? "", /EACCES: CLI 无法读取配置/);
   assert.doesNotMatch(env.task().subTasks[0].executionFailure ?? "", /旧的瞬时错误/);
+  assert.equal(env.task().subTasks[0].failure?.category, "permission");
+  assert.equal(diagnostics.length, LOOP_SUBTASK_RETRY_MAX_RETRIES + 1);
+  assert.match(JSON.stringify(diagnostics[0]), /"failureCategory":"unknown"/u);
+  assert.match(JSON.stringify(diagnostics.at(-1)), /"failureCode":"EACCES"/u);
+  assert.doesNotMatch(JSON.stringify(diagnostics), /旧的瞬时错误|GROK_RESPONSES_STREAM_INCOMPATIBLE|CLI 无法读取配置/u);
   assert.equal(env.messages.some(message => message.includes("定时检查")), false);
+});
+
+test("经典 Loop 保留同路由失败历史，兄弟成员继续结算，路由变化后恢复原成员", { timeout: 5000 }, async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] } as never);
+  let apiBackend = "responses";
+  let credential = "initial-fixture-key";
+  const activeConfig = "grok-profile";
+  const results = new Map<string, TaskRunRecord>();
+  const reported: string[] = [];
+  installVscodeMock();
+  const { createPromptRunRuntimeHost } = require("../../extensionHost/promptRunRuntime") as typeof import("../../extensionHost/promptRunRuntime");
+  const runtime = createPromptRunRuntimeHost({
+    getActiveWorkspaceKey: () => "workspace",
+    appendLoopMainSubChatSubtaskFinished: (_task, member) => { reported.push(member.id); },
+    closeConversationTabAndRefreshPanel: async () => undefined,
+    refreshOpenLoopGroupChatPanelForTask: () => undefined,
+  } as Partial<Parameters<typeof createPromptRunRuntimeHost>[0]> as Parameters<typeof createPromptRunRuntimeHost>[0]);
+  const env = classicHarness(t, undefined, true, {
+    getLatestLoopRoundRunRecord: (_task, _round, _role, _member, attempt) => results.get(attempt ?? "") ?? null,
+    appendLoopRound: (_task, round) => env.setTask({ rounds: [...env.task().rounds, round] }),
+    finalizeLoopSubtaskRun: runtime.finalizeLoopSubtaskRun,
+    getActiveConfigIdForCli: () => activeConfig,
+    readClassicGrokConfig: () => [
+      "[models]", 'default = "alias"', "[model.alias]", 'model = "grok-test"',
+      'api_backend = "' + apiBackend + '"', 'api_key = "' + credential + '"',
+    ].join("\n"),
+  });
+  t.mock.method(taskStore, "readLoopTaskRecord", () => env.task());
+  const updateTask: typeof taskStore.updateLoopTaskRecord = (_taskId, patch, options) => {
+    if (options?.expectedOrdinaryRun && options.expectedOrdinaryRun.updatedAt !== env.task().updatedAt) return null;
+    env.setTask(patch);
+    return env.task();
+  };
+  t.mock.method(taskStore, "updateLoopTaskRecord", updateTask);
+  const input = { displayPrompt: "继续", modelPrompt: "继续", contextTags: [] };
+  const target = { tabId: "main", cli: "codex" as const, sessionId: "parent" };
+  const route = { cli: "grok" as const, configId: "grok-profile", model: "alias" };
+  env.setTask({
+    modelRouting: { main: {}, subtask: route },
+    subTasks: [...env.task().subTasks, { id: "C", title: "C", prompt: "C", status: "pending", writeFiles: ["src/A.ts"] }],
+  });
+  const finish = (index: number, status: "error" | "end") => {
+    const call = env.calls[index];
+    const attemptId = call.input.loopAttemptId!;
+    results.set(attemptId, {
+      id: String(index), cli: "grok", prompt: "fixture", sessionId: null,
+      startedAt: 1, endedAt: 2, durationMs: 1,
+      status, loopAttemptId: attemptId,
+      ...(status === "error" ? { failure: createLoopSubtaskFailure({
+        code: "GROK_RESPONSES_STREAM_INCOMPATIBLE", message: "unsupported event",
+      }) } : {}),
+    });
+    call.finish();
+  };
+  const pending = env.run(env.task().subTasks);
+  await flush();
+  const first = env.calls[0];
+  assert.ok(await first.admit(first.input, activeConfig));
+  first.start();
+  t.mock.timers.tick(LOOP_SUBTASK_LAUNCH_INTERVAL_MS);
+  await flush();
+  const sibling = env.calls[1];
+  assert.ok(await sibling.admit(sibling.input, activeConfig));
+  sibling.start();
+
+  finish(0, "error");
+  await flush();
+  const hold = env.task().routeCapabilityHold!;
+  assert.equal(hold.reason, "awaiting_route_change");
+  assert.equal(hold.sourceAttemptId, first.input.loopAttemptId);
+  assert.equal(env.task().subTasks[1].status, "running");
+  assert.equal(sibling.isAborted(), false);
+  assert.equal((await env.host.runClassicLoopMainDecision({ input, target, task: env.task(), round: 2 })).status, "awaiting-route-change");
+  assert.equal(env.calls.length, 2);
+
+  // The already-running sibling can report the same structured error.
+  finish(1, "error");
+  await flush();
+  t.mock.timers.tick(LOOP_SUBTASK_LAUNCH_INTERVAL_MS);
+  assert.deepEqual((await pending).map(result => [result.subtask.id, result.routeHeld]), [["A", true], ["B", true], ["C", true]]);
+  assert.equal(env.calls.length, 2);
+  assert.deepEqual(reported, ["A", "B"]);
+  assert.equal(env.task().subTasks[2].status, "pending");
+  assert.equal(env.task().subTasks[2].classicAttemptId, undefined);
+  assert.equal(env.task().subTasks[2].progressReportedAt, undefined);
+  assert.deepEqual(env.task().routeCapabilityBlocks, [{
+    code: hold.code, routeFingerprint: hold.routeFingerprint, sourceAttemptId: hold.sourceAttemptId, hitCount: 2,
+  }]);
+  assert.equal(runtime.markLoopSubtaskRunFinished(env.task().id, "B", "error", null, undefined,
+    sibling.input.loopAttemptId, env.task().subTasks[1].failure), "committed");
+  assert.equal(env.task().routeCapabilityBlocks?.[0].hitCount, 2);
+  assert.equal(isLoopTaskRunOrphaned(env.task(), new Set()), false);
+  const controls = resolveLoopTaskRunControlState(env.task(), new Set());
+  assert.equal(controls.canContinue, true);
+  assert.equal(controls.canStop, true);
+  assert.equal(resolveLoopTaskRunControlState(env.task(), new Set([env.task().id])).canContinue, false);
+
+  credential = "rotated-fixture-key";
+  assert.equal(env.host.checkClassicSubtaskResumeRoute(env.task(), input, target.cli)?.routeFingerprint, hold.routeFingerprint);
+  assert.equal((await env.run([env.task().subTasks[2]]))[0].routeHeld, true);
+  assert.equal(env.calls.length, 2);
+  assert.deepEqual(reported, ["A", "B"]);
+
+  // An updated API protocol changes the effective route within the same profile.
+  apiBackend = "chat_completions";
+  assert.equal(env.host.checkClassicSubtaskResumeRoute(env.task(), input, target.cli), undefined);
+  const resumed = env.run(env.task().subTasks);
+  for (let index = 2; index < 5; index++) {
+    await flush();
+    const call = env.calls[index];
+    assert.ok(call);
+    assert.ok(await call.admit(call.input, activeConfig));
+    call.start();
+    finish(index, "end");
+    await flush();
+    if (index < 4) t.mock.timers.tick(LOOP_SUBTASK_LAUNCH_INTERVAL_MS);
+  }
+  assert.deepEqual((await resumed).map(result => result.status), ["end", "end", "end"]);
+  assert.equal(env.task().routeCapabilityHold, undefined);
+  assert.ok(env.task().subTasks.every(item => item.status === "completed"));
+  assert.equal(env.task().routeCapabilityBlocks?.[0].hitCount, 2);
+
+  // Going back to the original capability still prevents a new candidate.
+  apiBackend = "responses";
+  assert.equal(await env.host.admitClassicSubtaskContinuation(
+    env.task(), { ...input, loopSubtaskId: "A" }, "grok", activeConfig, () => false,
+  ), true);
+  env.setTask({ subTasks: [...env.task().subTasks, { id: "D", title: "D", status: "pending" }] });
+  assert.equal((await env.run([env.task().subTasks[3]]))[0].routeHeld, true);
+  assert.equal(env.calls.length, 5);
+  assert.equal(env.task().routeCapabilityHold?.sourceAttemptId, first.input.loopAttemptId);
+  // A late switch back after a batch has queued still cannot enter the runner.
+  apiBackend = "chat_completions";
+  const later = env.run([env.task().subTasks[3]]);
+  await flush();
+  assert.equal(env.calls.length, 6);
+  apiBackend = "responses";
+  const late = env.calls[5];
+  assert.equal(await late.admit(late.input, activeConfig), false);
+  late.finish();
+  assert.equal((await later)[0].routeHeld, true);
+  assert.equal(env.task().subTasks[3].classicAttemptId, undefined);
+  assert.equal(env.task().subTasks[3].progressReportedAt, undefined);
+  assert.equal(env.task().rounds.length, 5);
 });
 
 test("经典 Loop 自动重试使用新 attempt 并以成功调用的身份收尾", async (t) => {

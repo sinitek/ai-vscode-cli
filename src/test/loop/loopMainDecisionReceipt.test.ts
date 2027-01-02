@@ -1,6 +1,6 @@
 import assert = require("node:assert/strict");
 import test = require("node:test");
-import { mkdirSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import {
   createClassicDecisionContext,
@@ -8,6 +8,7 @@ import {
   inspectClassicDecisionSubmission,
   parseClassicDecisionContext,
   removeClassicDecisionDirectory,
+  writeClassicDecisionReceipt,
 } from "../../loopMainDecisionReceipt";
 import { LOOP_BLOCKER_EXAMPLE } from "../../loopBlocker";
 import { runLoopMainDecisionHelper } from "../../loopMainDecisionHelper";
@@ -159,6 +160,47 @@ test("receipt references are invocation-bound and diagnose missing, unreadable, 
   rmSync(unreadablePath);
   mkdirSync(unreadablePath);
   assert.equal(failureCode(inspectClassicDecisionSubmission(unreadable.stdout, context, directory)), "ClassicReceiptFileUnreadable");
+});
+
+test("classic receipts require a unique root object and distinguish the six diagnostic shapes", t => {
+  const { context, directory, invoke } = harness();
+  const otherDirectory = createClassicDecisionDirectory({ ...context, invocationId: "AAAAAAAAAAAAAAAAAAAAAA" });
+  t.after(() => {
+    removeClassicDecisionDirectory(directory);
+    removeClassicDecisionDirectory(otherDirectory);
+  });
+  const decision = { status: "completed", estimatedRemainingRounds: 0, progressPercent: 100, answerConclusion: "完成", finalSummary: "完成" };
+  const receipt = invoke("build", "completed", JSON.stringify(decision)).stdout.trim();
+  const value = JSON.parse(receipt);
+  const fenced = "\uFEFF~~~json\r\n" + receipt + "\r\n~~~";
+  assert.equal(inspectClassicDecisionSubmission(fenced, context, directory).decision?.status, "completed");
+  assert.equal(inspectClassicDecisionSubmission(JSON.stringify({ ...value, ...decision }), context, directory).decision?.status, "completed");
+
+  const malformed = receipt.slice(0, -1);
+  const invalidDecision = writeClassicDecisionReceipt(directory, context, '{"status":"completed"}');
+  const changedReceipt = writeClassicDecisionReceipt(directory, context, JSON.stringify(decision));
+  const changedFile = JSON.parse(changedReceipt).classicDecisionReceipt.split(".").slice(1).join(".") + ".json";
+  writeFileSync(path.join(directory, changedFile), '{"status":"waiting"}');
+  const missingReceipt = writeClassicDecisionReceipt(directory, context, JSON.stringify(decision));
+  rmSync(path.join(directory, JSON.parse(missingReceipt).classicDecisionReceipt.split(".").slice(1).join(".") + ".json"));
+  for (const [reply, code, shape, candidateCount] of [
+    [`说明文字\n${receipt}`, "ClassicReceiptInvalidEnvelope", "extra_text", 1],
+    [`${fenced}\n说明文字`, "ClassicReceiptInvalidEnvelope", "extra_text", 1],
+    [malformed, "ClassicReceiptInvalidEnvelope", "malformed_json", 1],
+    [`${receipt}\n${JSON.stringify(decision)}`, "ClassicReceiptMultipleCandidates", "multiple_candidates", 2],
+    [`{\"wrapped\":${receipt}}`, "ClassicReceiptInvalidEnvelope", "invalid_reference", 1],
+    [`[${receipt}]`, "ClassicReceiptInvalidEnvelope", "invalid_reference", 1],
+    [changedReceipt, "ClassicReceiptContentChanged", "invalid_reference", 1],
+    [missingReceipt, "ClassicReceiptFileMissing", "receipt_unavailable", 1],
+    [invalidDecision, "ClassicReceiptInvalidDecision", "decision_invalid", 1],
+    [JSON.stringify({ ...value, ...decision, finalSummary: "不一致" }), "ClassicReceiptInlineMismatch", "decision_invalid", 1],
+  ] as const) {
+    const result = inspectClassicDecisionSubmission(reply, context, directory);
+    assert.equal(result.decision, null, shape);
+    assert.ok(result.failure.stage === "receipt");
+    assert.deepEqual([result.failure.code, result.failure.envelopeShape, result.failure.candidateCount], [code, shape, candidateCount]);
+  }
+  assert.equal(failureCode(inspectClassicDecisionSubmission(receipt, context, otherDirectory)), "ClassicReceiptInvalidReference");
 });
 
 test("field failures carry the actual path, expected constraint, and received value", () => {

@@ -147,6 +147,7 @@ const STRINGS = {
     loopPlusAcceptanceFailed: "验收失败",
     loopPlusStatusReviewPending: "待验收",
     loopPlusStatusWaiting: "等待中",
+    loopPlusRouteCapabilityHold: "当前模型/API 协议无法运行此子任务，请切换可用路由后继续",
     loopPlusStatusStopped: "已停止",
     loopPlusStatusAwaitingContinuation: "已中断，等待续跑",
     loopPlusStatusCompleted: "已收口",

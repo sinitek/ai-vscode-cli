@@ -48,6 +48,8 @@ import {
   type LoopPlusAcceptanceCriterionResult,
   type LoopPlusAcceptancePolicyVersion,
 } from "./loopPlusAcceptancePolicy";
+import type { LoopSubtaskFailure } from "./loopSubtaskFailure";
+import { checkLoopRouteCapability, recordLoopRouteCapabilityFailure, type LoopRouteCapabilityBlock } from "./loopRouteCapabilityGuard";
 
 export type LoopPlusSchedulerPhase =
   | "idle"
@@ -82,6 +84,7 @@ export type LoopPlusSubtaskSpec = {
   conflictGroup?: string;
   writeFiles?: string[];
   dependsOn?: string[];
+  routeFingerprint?: string;
 };
 
 export type LoopPlusExecutionRecord = {
@@ -92,6 +95,8 @@ export type LoopPlusExecutionRecord = {
   conflictGroup: string | null;
   writeFiles: string[];
   dependsOn?: string[];
+  routeFingerprint?: string;
+  routeCapabilityHold?: { reason: "awaiting_route_change"; code: string; routeFingerprint: string; sourceAttemptId: string };
   state: LoopPlusExecutionState;
   /** New work registered while review was outstanding waits for the ready review batches. */
   afterReadyReviews?: true;
@@ -103,6 +108,8 @@ export type LoopPlusReviewItem = {
   attemptId: string;
   outcome: LoopPlusExecutionOutcome;
   detail: string | null;
+  /** Structured host diagnostic retained by attempt identity. Legacy snapshots omit it. */
+  failure?: LoopSubtaskFailure;
   acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
   acceptanceEvidenceVersion?: 1;
   /** 本次冻结已交给主任务普通验收，恢复时沿用同一方式。 */
@@ -138,6 +145,8 @@ export type LoopPlusSeenAttempt = {
   requiresAcceptance?: boolean;
   disposition: LoopPlusAttemptDisposition;
   outcome?: LoopPlusExecutionOutcome;
+  /** Structured host diagnostic retained by attempt identity. Legacy snapshots omit it. */
+  failure?: LoopSubtaskFailure;
   acceptance?: LoopPlusReviewAcceptance;
   acceptancePolicyVersion?: LoopPlusAcceptancePolicyVersion;
   acceptanceReason?: string;
@@ -202,6 +211,8 @@ export type LoopPlusSchedulerSnapshot = {
   queuedCloneReviewEventIds?: string[];
   /** 只由匹配的主模型 JSON 建立，宿主重建后仍须重新取得原生授权。 */
   authorizedCloneReviewBatches?: string[][];
+  routeCapabilityBlocks?: LoopRouteCapabilityBlock[];
+  routeCapabilityHold?: { reason: "awaiting_route_change"; code: string; routeFingerprint: string; sourceAttemptId: string };
   seenAttempts: LoopPlusSeenAttempt[];
 };
 
@@ -254,6 +265,17 @@ export type LoopPlusSchedulerOptions = {
   requireAcceptedDependencies?: boolean;
 };
 
+function copyFailure(failure: LoopSubtaskFailure): LoopSubtaskFailure {
+  return {
+    code: failure.code,
+    category: failure.category,
+    retryDisposition: failure.retryDisposition,
+    ...(failure.routeFingerprint ? { routeFingerprint: failure.routeFingerprint } : {}),
+    ...(failure.providerEvent ? { providerEvent: failure.providerEvent } : {}),
+    ...(failure.detail ? { detail: failure.detail } : {}),
+  };
+}
+
 export function requiresLoopPlusAcceptedDependencies(task: { department?: unknown; departmentInvalid?: boolean }): boolean {
   return task.department !== undefined || task.departmentInvalid === true;
 }
@@ -302,6 +324,7 @@ export type LoopPlusFinishInput = {
   attemptId: string;
   outcome: LoopPlusExecutionOutcome;
   detail?: string | null;
+  failure?: LoopSubtaskFailure;
   orphaned?: boolean;
 };
 
@@ -484,6 +507,7 @@ type ParsedSpec = {
   conflictGroup: string | null;
   writeFiles: string[];
   dependsOn?: string[];
+  routeFingerprint?: string;
 };
 
 type LoopPlusDispatchOptions = {
@@ -517,6 +541,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
   let authorizedCloneReviewBatches = restored?.authorizedCloneReviewBatches?.map(ids => ids.slice()) ?? [];
   let seenAttempts = restored?.seenAttempts.map(copySeen) ?? [];
   let userMessageQueue = restored?.userMessageQueue.slice() ?? [];
+  let routeCapabilityBlocks = restored?.routeCapabilityBlocks?.map(block => ({ ...block })) ?? [];
   normalizeWake();
 
   function updateMaxConcurrency(value: number): void {
@@ -552,6 +577,9 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       ...(frozenPrefix ? { frozenCloneReviewEventIds: frozenPrefix } : {}),
       ...(queuedCloneReviewEventIds?.length ? { queuedCloneReviewEventIds: queuedCloneReviewEventIds.slice() } : {}),
       ...(authorizedCloneReviewBatches.length ? { authorizedCloneReviewBatches: authorizedCloneReviewBatches.map(ids => ids.slice()) } : {}),
+      ...(routeCapabilityBlocks.length ? { routeCapabilityBlocks: routeCapabilityBlocks.map(block => ({ ...block })) } : {}),
+      ...(pending.find(item => item.routeCapabilityHold)?.routeCapabilityHold
+        ? { routeCapabilityHold: { ...pending.find(item => item.routeCapabilityHold)!.routeCapabilityHold! } } : {}),
       seenAttempts: seenAttempts.map(copySeen),
     };
   }
@@ -609,9 +637,17 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
         rejected.push({ ...ids, reason: "duplicate_subtask" });
         continue;
       }
-      const active = seenAttempts.find((item) => (
+      let active = seenAttempts.find((item) => (
         item.subtaskId === parsed.subtaskId && !isSettledLoopPlusAttempt(item.disposition)
       ));
+      if (active?.disposition === "open") {
+        const held = pending.find(item => item.attemptId === active?.attemptId && item.routeCapabilityHold);
+        if (held && parsed.routeFingerprint && held.routeFingerprint !== parsed.routeFingerprint) {
+          pending = pending.filter(item => item.attemptId !== held.attemptId);
+          active.disposition = "closed";
+          active = undefined;
+        }
+      }
       if (active) {
         // 旧活动拒绝也占用本批逻辑 ID，同批后续相同 ID 才能记成 duplicate_subtask。
         candidateSubtasks.add(parsed.subtaskId);
@@ -626,9 +662,20 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
         rejected.push({ ...ids, reason: "completed" });
         continue;
       }
+      const latestFailure = [...seenAttempts].reverse().find(item => item.subtaskId === parsed.subtaskId && item.failure)?.failure;
+      const routeBlock = checkLoopRouteCapability(routeCapabilityBlocks, {
+        code: latestFailure?.code,
+        routeFingerprint: parsed.routeFingerprint,
+      });
+      const routeCapabilityHold = routeBlock.allowed ? undefined : {
+        reason: "awaiting_route_change" as const,
+        code: routeBlock.code,
+        routeFingerprint: routeBlock.routeFingerprint,
+        sourceAttemptId: routeBlock.sourceAttemptId,
+      };
       candidateAttempts.add(parsed.attemptId);
       candidateSubtasks.add(parsed.subtaskId);
-      accepted.push({ parsed, record: createExecution(parsed, "pending") });
+      accepted.push({ parsed, record: { ...createExecution(parsed, "pending"), ...(routeCapabilityHold ? { routeCapabilityHold } : {}) } });
     }
     if (accepted.length === 0) {
       return { decisions, rejected, started: [], view: view() };
@@ -744,6 +791,10 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     pending = pending.filter((item) => item.attemptId !== attemptId);
     seen.disposition = "finished";
     seen.outcome = input.outcome;
+    if (input.failure) {
+      seen.failure = copyFailure(input.failure);
+      routeCapabilityBlocks = recordLoopRouteCapabilityFailure(routeCapabilityBlocks, input.failure, attemptId).map(block => ({ ...block }));
+    }
     if (input.orphaned && seen.requiresAcceptance === false) seen.requiresAcceptance = true;
     const item: LoopPlusReviewItem = {
       eventId,
@@ -751,6 +802,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
       attemptId,
       outcome: input.outcome,
       detail: typeof input.detail === "string" && input.detail.trim() ? input.detail.trim() : null,
+      ...(input.failure ? { failure: copyFailure(input.failure) } : {}),
       acceptancePolicyVersion: LOOP_PLUS_CURRENT_ACCEPTANCE_POLICY_VERSION,
       ...(seen.requiresAcceptance === false ? {} : { acceptanceEvidenceVersion: 1 }),
     };
@@ -1232,6 +1284,7 @@ export function createLoopPlusScheduler(options: LoopPlusSchedulerOptions = {}):
     const reviewFirst = candidates.some(item => item.afterReadyReviews) && (currentReview || reviewQueue.length > 0)
       && planReviewBatch(currentReview ? [currentReview, ...reviewQueue] : reviewQueue, seenAttempts, 1).items.length > 0;
     for (const candidate of candidates) {
+      if (candidate.routeCapabilityHold) continue;
       if (candidate.afterReadyReviews && reviewFirst) continue;
       const dependencies = candidate.dependsOn ?? [];
       if (dependencies.length && !dependencySatisfied(dependencies, latest)) continue;
@@ -1660,6 +1713,7 @@ function parseSpec(value: unknown): ParsedSpec | null {
     conflictGroup: cleanText(value.conflictGroup),
     writeFiles: normalizeLoopWriteFiles(value.writeFiles),
     ...(dependsOn.length > 0 ? { dependsOn } : {}),
+    ...(typeof value.routeFingerprint === "string" && value.routeFingerprint.trim() ? { routeFingerprint: value.routeFingerprint.trim() } : {}),
   };
 }
 
@@ -1682,6 +1736,7 @@ function createExecution(spec: ParsedSpec, state: LoopPlusExecutionState): LoopP
     conflictGroup: spec.conflictGroup,
     writeFiles: spec.writeFiles.slice(),
     ...(spec.dependsOn !== undefined ? { dependsOn: spec.dependsOn.slice() } : {}),
+    ...(spec.routeFingerprint ? { routeFingerprint: spec.routeFingerprint } : {}),
     state,
   };
 }

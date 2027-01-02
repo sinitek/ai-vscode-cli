@@ -1314,6 +1314,41 @@ test("omits the Loop+ review switch and hint when the CLI lacks parallel review"
   }
 });
 
+test("projects only a valid persisted route hold marker into Loop+ panel state", () => {
+  const base = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const project = (routeCapabilityHold: unknown) => projectLoopPlusPanel({
+    schedulingMode: "event_driven",
+    loopPlus: { ...base, routeCapabilityHold } as any,
+    status: "running",
+  });
+  const valid = project({
+    reason: "awaiting_route_change", code: "CODE", routeFingerprint: "FINGERPRINT", sourceAttemptId: "ATTEMPT",
+  });
+  assert.ok(valid?.ok);
+  assert.deepEqual(valid.routeCapabilityHold, { reason: "awaiting_route_change" });
+  const invalid = project({ reason: "awaiting_route_change", code: "", routeFingerprint: "F", sourceAttemptId: "A" });
+  assert.equal(invalid?.ok, false);
+  assert.match(invalid.error, /snapshot: routeCapabilityHold/u);
+});
+
+test("Classic route hold is shown with the existing continue and stop controls", () => {
+  const hold = {
+    reason: "awaiting_route_change",
+    code: "PRIVATE_CODE",
+    routeFingerprint: "PRIVATE_FINGERPRINT",
+    sourceAttemptId: "PRIVATE_ATTEMPT",
+  };
+  const state = createState({ loopPlus: undefined, routeCapabilityHold: hold });
+  const page = buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state);
+  assert.match(page, /当前模型\/API 协议无法运行此子任务，请切换可用路由后继续/u);
+  assert.match(page, /data-action="continueTask"/u);
+  assert.doesNotMatch(page, /PRIVATE_CODE|PRIVATE_FINGERPRINT|PRIVATE_ATTEMPT/u);
+
+  state.task.canContinue = false;
+  state.task.canStop = true;
+  assert.match(buildLoopGroupChatPanelHtml({ cspSource: "self" } as any, state), /data-action="stopTask"/u);
+});
+
 test("labels only valid Loop+ parallel-review decision bubbles as parallel review", () => {
   const parallelReviewSingle = JSON.stringify({ status: "parallel_review", reviewEventId: "event-1" });
   const parallelReviewBatch = JSON.stringify({ status: "parallel_review", reviewEventIds: ["event-1", "event-2"] });

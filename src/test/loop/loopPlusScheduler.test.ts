@@ -24,6 +24,7 @@ import {
 import { getLoopPlusDefaultAcceptanceCheckNames, LOOP_PLUS_DEFAULT_ACCEPTANCE_CHECK_NAMES } from "../../loopPlusAcceptancePlan";
 
 import { loopPlusAcceptanceChecksFixture } from "../loopPlusAcceptFixture";
+import type { LoopSubtaskFailure } from "../../loopSubtaskFailure";
 
 function spec(
   name: string,
@@ -59,6 +60,99 @@ test("parallel review selects persisted execution outcomes with the same frozen 
     assert.equal(reviewed.acceptance, outcome === "failed" || outcome === "stopped" ? "failed" : "passed");
     assert.equal(reviewed.outcome, outcome === "unconfirmed" ? "completed" : outcome);
   }
+});
+
+test("Loop+ retains structured failure by attempt and restores legacy snapshots without it", () => {
+  const failures: LoopSubtaskFailure[] = [
+    { code: "GROK_RESPONSES_STREAM_INCOMPATIBLE", category: "protocol_incompatible", retryDisposition: "route_change_required", providerEvent: "response.audio.done" },
+    { code: "UNKNOWN", category: "unknown", retryDisposition: "manual_review", detail: "普通未知错误" },
+    { code: "ABORT_ERR", category: "cancelled", retryDisposition: "never" },
+  ];
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  scheduler.dispatch(failures.map((failure, index) => ({ ...spec(`failure-${index}`), attemptId: `failure-${index}-attempt` })));
+  failures.forEach((failure, index) => {
+    const subtaskId = `failure-${index}`;
+    assert.equal(scheduler.finish({ subtaskId, attemptId: `${subtaskId}-attempt`, outcome: "failed", detail: failure.detail ?? failure.code, failure }).applied, true);
+  });
+  const restored = createLoopPlusScheduler({ snapshot: scheduler.snapshot() }).snapshot();
+  assert.deepEqual([restored.currentReview, ...restored.reviewQueue].filter(Boolean).map(item => item?.failure?.code), failures.map(item => item.code));
+  assert.deepEqual(restored.seenAttempts.map(item => [item.subtaskId, item.attemptId, item.failure?.category]), [
+    ["failure-0", "failure-0-attempt", "protocol_incompatible"],
+    ["failure-1", "failure-1-attempt", "unknown"],
+    ["failure-2", "failure-2-attempt", "cancelled"],
+  ]);
+  const currentReview = scheduler.snapshot().currentReview;
+  const { failure: _currentFailure, ...legacyCurrentReview } = currentReview!;
+  const legacy = { ...scheduler.snapshot(), currentReview: legacyCurrentReview,
+    reviewQueue: scheduler.snapshot().reviewQueue.map(({ failure: _failure, ...item }) => item),
+    seenAttempts: scheduler.snapshot().seenAttempts.map(({ failure: _failure, ...item }) => item) };
+  const legacyRestored = createLoopPlusScheduler({ snapshot: legacy }).snapshot();
+  assert.equal(legacyRestored.currentReview?.failure, undefined);
+  assert.equal(legacyRestored.seenAttempts[0]?.failure, undefined);
+});
+
+test("Loop+ holds same-route retry and resumes a changed route while retaining block history", () => {
+  const failure: LoopSubtaskFailure = {
+    code: "GROK_RESPONSES_STREAM_INCOMPATIBLE",
+    category: "protocol_incompatible",
+    retryDisposition: "route_change_required",
+    routeFingerprint: "loop-route-v1-grok",
+  };
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 1 });
+  scheduler.dispatch([{ ...spec("route-task"), routeFingerprint: failure.routeFingerprint }]);
+  assert.equal(scheduler.finish({ subtaskId: "route-task", attemptId: "route-task-1", outcome: "failed", failure }).applied, true);
+  const cancelledEvent = scheduler.snapshot().currentReview!;
+  assert.equal(scheduler.submitReviewBatch([cancelledEvent.eventId], [{ eventId: cancelledEvent.eventId,
+    acceptance: "cancelled", reason: "route test setup", acceptancePolicyVersion: cancelledEvent.acceptancePolicyVersion,
+    acceptanceEvidenceVersion: cancelledEvent.acceptanceEvidenceVersion }]).ok, true);
+
+  const blocked = scheduler.dispatch([{ ...spec("route-task"), attemptId: "route-task-2", routeFingerprint: failure.routeFingerprint }]);
+  assert.equal(blocked.started.length, 0);
+  assert.equal(blocked.decisions[0]?.admission, "pending");
+  assert.deepEqual(scheduler.snapshot().pending[0]?.routeCapabilityHold, {
+    reason: "awaiting_route_change",
+    code: failure.code,
+    routeFingerprint: failure.routeFingerprint,
+    sourceAttemptId: "route-task-1",
+  });
+  assert.deepEqual(scheduler.snapshot().routeCapabilityHold, scheduler.snapshot().pending[0]?.routeCapabilityHold);
+
+  const blockedSnapshot = scheduler.snapshot();
+  const restored = createLoopPlusScheduler({ snapshot: blockedSnapshot });
+  assert.deepEqual(restored.snapshot().routeCapabilityBlocks, [{
+    code: failure.code, routeFingerprint: failure.routeFingerprint, sourceAttemptId: "route-task-1", hitCount: 1,
+  }]);
+  assert.deepEqual(restored.snapshot().routeCapabilityHold, blockedSnapshot.routeCapabilityHold);
+
+  const changed = restored.dispatch([{ ...spec("route-task"), attemptId: "route-task-3", routeFingerprint: "loop-route-v1-grok-new" }]);
+  assert.deepEqual(attemptIds(changed.started), ["route-task-3"]);
+  assert.equal(restored.snapshot().routeCapabilityHold, undefined);
+  assert.equal(restored.snapshot().routeCapabilityBlocks?.[0]?.sourceAttemptId, "route-task-1");
+});
+
+test("Loop+ only records route-change failures and legacy snapshots remain readable", () => {
+  const scheduler = createLoopPlusScheduler({ maxConcurrency: 3 });
+  const failures: LoopSubtaskFailure[] = [
+    { code: "UNKNOWN", category: "unknown", retryDisposition: "manual_review", routeFingerprint: "route-a" },
+    { code: "ECONNRESET", category: "transient_transport", retryDisposition: "same_route_allowed", routeFingerprint: "route-a" },
+    { code: "ABORT_ERR", category: "cancelled", retryDisposition: "never", routeFingerprint: "route-a" },
+  ];
+  failures.forEach((failure, index) => {
+    const id = `non-route-${index}`;
+    scheduler.dispatch([{ ...spec(id), routeFingerprint: "route-a" }]);
+    scheduler.finish({ subtaskId: id, attemptId: `${id}-1`, outcome: index === 2 ? "stopped" : "failed", failure });
+    const cancelledEvent = scheduler.snapshot().currentReview!;
+    assert.equal(scheduler.submitReviewBatch([cancelledEvent.eventId], [{ eventId: cancelledEvent.eventId,
+      acceptance: "cancelled", reason: "route test setup", acceptancePolicyVersion: cancelledEvent.acceptancePolicyVersion,
+      acceptanceEvidenceVersion: cancelledEvent.acceptanceEvidenceVersion }]).ok, true);
+  });
+  assert.equal(scheduler.snapshot().routeCapabilityBlocks, undefined);
+
+  const legacy = scheduler.snapshot();
+  delete legacy.routeCapabilityBlocks;
+  delete legacy.routeCapabilityHold;
+  legacy.pending.forEach(item => { delete item.routeFingerprint; delete item.routeCapabilityHold; });
+  assert.doesNotThrow(() => createLoopPlusScheduler({ snapshot: legacy }));
 });
 
 function reviewEvent(name: string, attemptId = `${name}-1`): string {

@@ -14,7 +14,8 @@ import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
 import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
 import { bindLoopSubtaskSession, resolveLoopSubtaskSession, withLoopSubtaskSession } from "../loopSubtaskSession";
 import { LOOP_SUBTASK_STARTUP_GRACE_MS, waitForLoopInvocation } from "../loopWaitWatchdog";
-import { describeLoopSubtaskError } from "../loopSubtaskFailure";
+import { createLoopSubtaskFailure, describeLoopSubtaskError, normalizeStoredLoopSubtaskFailure, type LoopSubtaskFailure } from "../loopSubtaskFailure";
+import { buildLoopSubtaskRouteFingerprint } from "../loopSubtaskRouteFingerprint";
 import { getErrorInfo } from "../promptRetry";
 import type { ThinkingMode } from "../cli/types";
 import { createPerformanceTrace } from "../performanceLog";
@@ -500,7 +501,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
   }
 
   function runMain(request: LoopPlusMainRequest): LoopPlusMainHandle {
-    const trace = deps.createPerformanceTrace?.("loop_plus", request.target.cli, "main");
+    const trace = deps.createPerformanceTrace?.("loop_plus", request.target.cli, "main", {
+      schedulingMode: "event_driven", taskId: request.taskId,
+    });
     const firstMainExecution = request.firstMainExecution;
     let aborted = false;
     let cancelled = false;
@@ -683,7 +686,16 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       ? continuation.sessionId ? continuation.grokExecutionRootId ?? randomUUID() : randomUUID()
       : undefined;
     let grokExecutionCwd = continuation.grokExecutionCwd;
-    const trace = deps.createPerformanceTrace?.("loop_plus", request.targetCli, "subtask");
+    const routeFingerprint = buildLoopSubtaskRouteFingerprint({
+      cli: request.targetCli,
+      configId: request.execution?.configId,
+      model: request.execution?.model,
+    });
+    const trace = deps.createPerformanceTrace?.("loop_plus", request.targetCli, "subtask", {
+      schedulingMode: "event_driven", taskId: request.taskId, logicalSubtaskId: request.subtaskId,
+      attemptId: request.attemptId, round: request.round,
+      ...(routeFingerprint ? { routeFingerprint } : {}),
+    });
     const finishAttempt = trace?.start("attempt");
     const attemptStartedAt = performance.now();
     const startupStartedAt = now();
@@ -768,7 +780,10 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           if (request.claimExecution && !await request.claimExecution(controller.signal)) {
             return { outcome: "stopped", detail: "启动预留待核对", reservationUnconfirmed: true };
           }
-          if (controller.signal.aborted) return { outcome: "stopped", detail: "stopped" };
+          if (controller.signal.aborted) {
+            const detail = "stopped";
+            return { outcome: "stopped", detail, failure: createAttemptFailure("stopped", undefined, detail, request) };
+          }
           subtaskTarget ??= createTarget();
           markStage("session-lock");
           const execute = () => withLoopSubtaskSession(request.targetCli, continuation.sessionId, runStartedAttempt, {
@@ -792,8 +807,13 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           }
         }
       } catch (error) {
-        result = aborted ? { outcome: "stopped", detail: "stopped" } : { outcome: "failed", detail: errorDetail(error) };
+        const outcome = aborted ? "stopped" : "failed" as const;
+        const detail = aborted ? "stopped" : errorDetail(error);
+        result = { outcome, detail, failure: createAttemptFailure(outcome, error, detail, request) };
       } finally {
+        if (aborted && result.outcome === "stopped" && !result.reservationUnconfirmed && !result.failure) {
+          result.failure = createAttemptFailure("stopped", undefined, result.detail, request);
+        }
         const finishCleanup = trace?.start("attempt-cleanup");
         if (!invocationStarted && subtaskTarget) {
           deps.onSubtaskPreparationFailed?.(subtaskTarget.tabId, preparationExitStatus);
@@ -823,8 +843,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             releaseDetail = `执行准入租约释放失败：${errorDetail(error)}`;
           }
           if (result.outcome === "failed" || releaseDetail !== undefined) {
-            result = { outcome: "failed", detail: [result.detail, `执行清理未核验：${errorDetail(cleanupFailure)}`, releaseDetail]
-              .filter(Boolean).join("\n") };
+            const detail = [result.detail, `执行清理未核验：${errorDetail(cleanupFailure)}`, releaseDetail]
+              .filter(Boolean).join("\n");
+            result = { outcome: "failed", detail, failure: result.failure ?? createAttemptFailure("failed", cleanupFailure, detail, request) };
           }
         }
         settled = true;
@@ -841,7 +862,11 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
           reason: cleanupFailed ? "cleanup-failed" : value.reservationUnconfirmed ? "reservation-unconfirmed" : "no-invocation-result",
         });
       }
-      finishAttempt?.(value.outcome);
+      finishAttempt?.(value.outcome, value.failure ? {
+        failureCode: value.failure.code,
+        failureCategory: value.failure.category,
+        ...(value.failure.routeFingerprint ? { routeFingerprint: value.failure.routeFingerprint } : {}),
+      } : undefined);
     }, () => finishAttempt?.("threw"));
     const handle: LoopPlusAttemptHandle = {
       startupFinished,
@@ -1014,7 +1039,8 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
       markStage("prepare-prompt");
       const target = subtaskTarget;
       if (aborted || !target) {
-        return { outcome: "stopped", detail: "stopped" };
+        const detail = "stopped";
+        return { outcome: "stopped", detail, failure: createAttemptFailure("stopped", undefined, detail, request) };
       }
       let grokResumeSessionId = continuation.sessionId;
       let grokRecoveredLegacySessionId: string | undefined;
@@ -1148,8 +1174,9 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         });
       }
       if (!rootResult.ok) {
-        return { outcome: "failed", detail: [...new Set([executionFailure, rootResult.error].filter((error) => error !== undefined)
-          .map((error) => describeLoopSubtaskError(getErrorInfo(error))).filter(Boolean))].join("\n") };
+        const detail = [...new Set([executionFailure, rootResult.error].filter((error) => error !== undefined)
+          .map((error) => describeLoopSubtaskError(getErrorInfo(error))).filter(Boolean))].join("\n");
+        return { outcome: "failed", detail, failure: createAttemptFailure("failed", executionFailure ?? rootResult.error, detail, request) };
       }
       const invocation = readInvocation(
         rootResult.value.target,
@@ -1186,19 +1213,25 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
         return { outcome, detail: invocation.content };
       }
       if (outcome === "stopped") {
+        const detail = rootResult.value.thrown ? errorDetail(rootResult.value.error) : "stopped";
         return {
           outcome,
-          detail: rootResult.value.thrown ? errorDetail(rootResult.value.error) : "stopped",
+          detail,
+          failure: createAttemptFailure(outcome, rootResult.value.thrown ? rootResult.value.error : undefined, detail, request),
         };
       }
+      const detail = (!invocation.content?.trim() && invocation.run?.status === "end"
+        ? "任务中断，等待主任务重新派发。"
+        : undefined)
+        ?? (rootResult.value.thrown ? describeLoopSubtaskError(getErrorInfo(rootResult.value.error)) : undefined)
+        ?? invocation.run?.failureDetail
+        ?? (invocation.run ? "CLI 调用失败，未捕获具体错误。" : "未找到本次 CLI 调用的终态。");
+      const failure = normalizeStoredLoopSubtaskFailure(invocation.run?.failure)
+        ?? createAttemptFailure(outcome, rootResult.value.thrown ? rootResult.value.error : invocation.run?.failureDetail, detail, request);
       return {
         outcome,
-        detail: (!invocation.content?.trim() && invocation.run?.status === "end"
-          ? "任务中断，等待主任务重新派发。"
-          : undefined)
-          ?? (rootResult.value.thrown ? describeLoopSubtaskError(getErrorInfo(rootResult.value.error)) : undefined)
-          ?? invocation.run?.failureDetail
-          ?? (invocation.run ? "CLI 调用失败，未捕获具体错误。" : "未找到本次 CLI 调用的终态。"),
+        detail,
+        failure,
       };
     }
   }
@@ -1287,6 +1320,13 @@ export function createLoopPlusRuntimeAdapter(deps: LoopPlusRuntimeAdapterDeps): 
             "## Attempt result",
             `- attempt: ${input.attemptId}`,
             `- outcome: ${input.outcome}`,
+            ...(input.failure ? [
+              `- failureCode: ${input.failure.code}`,
+              `- failureCategory: ${input.failure.category}`,
+              `- retryDisposition: ${input.failure.retryDisposition}`,
+              ...(input.failure.routeFingerprint ? [`- routeFingerprint: ${input.failure.routeFingerprint}`] : []),
+              ...(input.failure.providerEvent ? [`- providerEvent: ${input.failure.providerEvent}`] : []),
+            ] : []),
             input.detail ?? "",
             "",
           ].join("\n"));
@@ -1533,4 +1573,22 @@ function resolveAttemptOutcome(input: {
 
 function errorDetail(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function createAttemptFailure(outcome: LoopPlusAttemptResult["outcome"], source: unknown, detail: string | null | undefined,
+  request: LoopPlusAttemptRequest): LoopSubtaskFailure | undefined {
+  if (outcome === "completed") return undefined;
+  const info = source === undefined ? { message: detail ?? (outcome === "stopped" ? "stopped" : "未知错误") } : getErrorInfo(source);
+  const message = info.message || detail || (outcome === "stopped" ? "stopped" : "未知错误");
+  const knownCode = info.code ?? (message.match(/GROK_RESPONSES_STREAM_INCOMPATIBLE/)?.[0]);
+  const providerEvent = message.match(/\bresponse\.[a-z0-9_.-]+\b/i)?.[0];
+  const routeFingerprint = buildLoopSubtaskRouteFingerprint({
+    cli: request.targetCli,
+    configId: request.execution?.configId,
+    model: request.execution?.model,
+  });
+  return createLoopSubtaskFailure({ code: outcome === "stopped" && !knownCode ? "ABORT_ERR" : knownCode, message }, {
+    ...(routeFingerprint ? { routeFingerprint } : {}),
+    ...(providerEvent ? { providerEvent } : {}),
+  });
 }

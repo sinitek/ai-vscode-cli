@@ -422,6 +422,48 @@ test("renders the Loop+ queue and parallel execution", () => {
   }
 });
 
+test("shows a valid route wait reason without exposing route identifiers and preserves continue and stop actions", () => {
+  const base = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const routeCapabilityHold = {
+    reason: "awaiting_route_change",
+    code: "PRIVATE_ROUTE_CODE",
+    routeFingerprint: "PRIVATE_FINGERPRINT",
+    sourceAttemptId: "PRIVATE_ATTEMPT",
+  };
+  const heldState = build({ ...base, routeCapabilityHold });
+  heldState.task.canContinue = true;
+  const heldPage = html(heldState);
+  assert.match(heldPage, /当前模型\/API 协议无法运行此子任务，请切换可用路由后继续/u);
+  assert.match(heldPage, /data-loop-plus-route-hold="awaiting_route_change"/u);
+  assert.doesNotMatch(heldPage, /PRIVATE_ROUTE_CODE|PRIVATE_FINGERPRINT|PRIVATE_ATTEMPT/u);
+  assert.match(heldPage, /data-action="continueTask"/u);
+
+  const stoppableState = build({ ...base, routeCapabilityHold });
+  stoppableState.task.canStop = true;
+  assert.match(html(stoppableState), /data-action="stopTask"/u);
+});
+
+test("reads legacy snapshots and rejects malformed route wait data", () => {
+  const base = createLoopPlusScheduler({ maxConcurrency: 1 }).snapshot();
+  const legacy = build(base);
+  assert.ok(legacy.loopPlus?.ok);
+  assert.equal(legacy.loopPlus.routeCapabilityHold, undefined);
+  assert.doesNotMatch(html(legacy), /当前模型\/API 协议无法运行此子任务/u);
+
+  for (const routeCapabilityHold of [
+    { reason: "other", code: "C", routeFingerprint: "F", sourceAttemptId: "A" },
+    { reason: "awaiting_route_change", code: "C", routeFingerprint: "F" },
+    { reason: "awaiting_route_change", code: "C", routeFingerprint: " ", sourceAttemptId: "A" },
+    { reason: "awaiting_route_change", code: 1, routeFingerprint: "F", sourceAttemptId: "A" },
+  ]) {
+    const state = build({ ...base, routeCapabilityHold });
+    assert.equal(state.loopPlus?.ok, false);
+    const page = html(state);
+    assert.match(page, /快照缺失或损坏/u);
+    assert.doesNotMatch(page, /当前模型\/API 协议无法运行此子任务/u);
+  }
+});
+
 test("shows only unmet dependencies on pending members and refreshes the labels after execution", () => {
   const scheduler = createLoopPlusScheduler({ maxConcurrency: 2 });
   dispatchAndFinish(scheduler, "B", "b-1");

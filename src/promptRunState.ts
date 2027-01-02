@@ -8,7 +8,7 @@ import {
   migrateLegacyLoopJson,
 } from "./loopLegacyMigration";
 import { ChatMessage } from "./webview/types";
-import { normalizeLoopSubtaskFailure } from "./loopSubtaskFailure";
+import { normalizeLoopSubtaskFailure, normalizeStoredLoopSubtaskFailure, type LoopSubtaskFailure } from "./loopSubtaskFailure";
 
 export type TaskRunStatus = "end" | "error" | "stopped";
 export type RunActivity = "contextCompaction";
@@ -47,6 +47,7 @@ export type TaskRunRecord = TaskRunDraft & {
   durationMs: number;
   status: TaskRunStatus;
   failureDetail?: string;
+  failure?: LoopSubtaskFailure;
 };
 
 export function isVibeTaskRunRecord(record: TaskRunRecord): boolean {
@@ -232,6 +233,7 @@ export function normalizeTaskRunRecord(record: unknown, deps: Pick<TaskStoreDeps
   if (raw.status !== "end" && raw.status !== "error" && raw.status !== "stopped") {
     return null;
   }
+  const failure = raw.status === "error" && raw.taskRole === "subtask" ? normalizeStoredLoopSubtaskFailure(raw.failure) : undefined;
   return {
     id: raw.id,
     cli,
@@ -244,6 +246,7 @@ export function normalizeTaskRunRecord(record: unknown, deps: Pick<TaskStoreDeps
     status: raw.status,
     ...(raw.status === "error" && typeof raw.failureDetail === "string"
       ? { failureDetail: normalizeLoopSubtaskFailure(raw.failureDetail) } : {}),
+    ...(failure ? { failure } : {}),
     taskRole: deps.isLoopTaskRole(raw.taskRole) ? raw.taskRole : undefined,
     loopTaskId: typeof raw.loopTaskId === "string" ? raw.loopTaskId : undefined,
     loopRound: typeof raw.loopRound === "number" ? raw.loopRound : undefined,
@@ -306,7 +309,10 @@ export function appendTaskRunToStore(record: TaskRunRecord, deps: TaskStoreDeps)
   try {
     return withFileLockSync(`${deps.taskStoreFile}.lock`, "任务运行记录锁已替换，拒绝释放未知锁。", () => {
       const store = readTaskStore(deps);
-      store.runs.push(record);
+      store.runs.push(record.failure ? {
+        ...record,
+        failure: record.status === "error" && record.taskRole === "subtask" ? normalizeStoredLoopSubtaskFailure(record.failure) : undefined,
+      } : record);
       return writeTaskStoreFile(store, deps);
     });
   } catch (error) {

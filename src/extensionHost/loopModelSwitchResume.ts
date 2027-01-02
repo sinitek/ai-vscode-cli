@@ -79,10 +79,10 @@ export function createLoopModelSwitchResumeCoordinator(deps: LoopModelSwitchResu
       return Promise.all([deps.waitForClassicIdle(taskId), ownership.waitForIdle(taskId)]).then(() =>
         deps.readTask(taskId)?.status === "stopped" ? resume(taskId, resumeMain) : true);
     }
-    if (ownership.getCount(taskId)) return true;
+    if (ownership.getCount(taskId) || (task.routeCapabilityHold && deps.hasClassicController(taskId))) return true;
     const activeIds = new Set(task.activeSubtaskIds ?? (task.activeSubtaskId ? [task.activeSubtaskId] : []));
     const subtasks = task.subTasks.filter((subtask) => {
-      const open = subtask.status === "running" || subtask.status === "blocked"
+      const open = Boolean(subtask.routeCapabilityHold) || subtask.status === "running" || subtask.status === "blocked"
         || (subtask.status === "pending" && activeIds.has(subtask.id));
       if (!open || !deps.isSubtaskRunning(taskId, subtask.id)) return open;
       return deps.isSubtaskManaged?.(taskId, subtask.id) === true;

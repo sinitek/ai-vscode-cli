@@ -40,6 +40,7 @@ import {
   type HumanInteractionSubmission,
 } from "../humanInteraction";
 import { logCliRaw, logCliStream, logDebug, logError, logInfo, sanitizeEnv } from "../logger";
+import { createLoopSubtaskFailure, type LoopSubtaskFailure } from "../loopSubtaskFailure";
 import { resolveOpenCodeSuccessfulExitOutcome, shouldRecoverOpenCodeLoopMainSessionInFreshSession } from "../openCodeRunCompletion";
 import {
   appendHiddenRetryErrorTraceMessage,
@@ -47,6 +48,7 @@ import {
   buildHiddenRetryQueuedMessage,
   buildHiddenRetryStartedMessage,
   getAttemptFailureMessage,
+  getErrorInfo,
   HIDDEN_RETRY_MAX_RETRIES,
   isHiddenRetryEligibleAttempt,
   waitForHiddenRetryDelay,
@@ -84,7 +86,7 @@ type PromptOneShotRuntimeHostDeps = {
     loopTaskId: string;
   }) => ChatMessage[];
   appendAssistantChunk: (chunk: string, kind?: ChatMessage["kind"]) => ChatMessage | void;
-  appendCompletionMessage: (status: TaskRunStatus, options?: { failureDetail?: string; holdVibeTurn?: boolean }) => void;
+  appendCompletionMessage: (status: TaskRunStatus, options?: { failureDetail?: string; failure?: LoopSubtaskFailure; holdVibeTurn?: boolean }) => void;
   appendMessageToStore: (target: ChatMessage[], message: ChatMessage) => void;
   appendSystemMessage: (content: string) => void;
   appendTraceLines: (chunk: string) => void;
@@ -1189,6 +1191,8 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         flushTraceBuffer();
         appendCompletionMessage("error", {
           failureDetail: attemptResult.type === "error" ? failureMessage : userMessage,
+          ...(input.taskRole === "subtask" && attemptResult.type === "error"
+            ? { failure: createLoopSubtaskFailure(getErrorInfo(attemptResult.error)) } : {}),
         });
         persistActiveMessages();
         clearActiveRun();

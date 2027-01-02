@@ -2486,6 +2486,7 @@ function renderClassicLoopPanel(
   return `<section class="panel" data-loop-mode="classic" data-loop-status="${escapeAttribute(state.task.status)}">
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
     <div class="meta-row loop-plus-activity" data-loop-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
+    ${state.routeCapabilityHold ? `<div class="notice route-capability-hold" role="status" data-route-capability-hold="awaiting_route_change">${escapeHtml(strings.loopPlusRouteCapabilityHold)}</div>` : ""}
     <div class="loop-plus-status-summary" role="group" aria-label="任务状态汇总">${tags}</div>
   </section>`;
 }
@@ -2508,6 +2509,7 @@ function renderLoopPlusPanels(
   return `<section class="panel" data-loop-plus-mode="event_driven" data-loop-plus-status="${escapeAttribute(projection.activity)}" data-loop-plus-phase="${escapeAttribute(projection.phase)}">
     <h2>${escapeHtml(strings.taskStatusTitle)}</h2>
     <div class="meta-row loop-plus-activity" data-loop-plus-field="activity"><div class="meta-label">${escapeHtml(strings.status)}</div><div class="meta-value">${escapeHtml(activity)}</div></div>
+    ${projection.routeCapabilityHold ? `<div class="notice loop-plus-route-capability-hold" role="status" data-loop-plus-route-hold="awaiting_route_change">${escapeHtml(strings.loopPlusRouteCapabilityHold)}</div>` : ""}
     ${renderLoopPlusStatusSummary(state, strings)}
     ${projection.parallelReviewProgress ? renderParallelReviewProgress(projection.parallelReviewProgress) : ""}
     ${projection.parallelReviewSupported ? `<label class="loop-plus-review-toggle" title="全局设置，从下次触发验收时生效"><span>并行验收</span><input type="checkbox" role="switch" data-parallel-review-toggle aria-label="并行验收" ${projection.parallelReviewEnabled !== false ? "checked" : ""} /></label>` : ""}

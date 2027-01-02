@@ -40,6 +40,8 @@ import type {
   LoopPlusSeenAttempt,
   LoopPlusAttemptDisposition,
 } from "./loopPlusScheduler";
+import { normalizeStoredLoopSubtaskFailure } from "./loopSubtaskFailure";
+import type { LoopRouteCapabilityBlock } from "./loopRouteCapabilityGuard";
 
 export function readFrozenCloneReviewPrefix(value: unknown, current: LoopPlusReviewItem | null,
   queue: readonly LoopPlusReviewItem[]): string[] | undefined {
@@ -91,6 +93,8 @@ export function readSnapshot(value: unknown): LoopPlusSchedulerSnapshot {
     }
   }
   const seenAttempts = readSeenAttempts(value.seenAttempts);
+  const routeCapabilityBlocks = readRouteCapabilityBlocks(value.routeCapabilityBlocks);
+  const routeCapabilityHold = readRouteCapabilityHold(value.routeCapabilityHold);
   const snapshot: LoopPlusSchedulerSnapshot = {
     version: LOOP_PLUS_SCHEDULER_VERSION,
     maxConcurrency: value.maxConcurrency,
@@ -107,6 +111,8 @@ export function readSnapshot(value: unknown): LoopPlusSchedulerSnapshot {
     reviewQueue,
     currentReview,
     seenAttempts,
+    ...(routeCapabilityBlocks.length ? { routeCapabilityBlocks } : {}),
+    ...(routeCapabilityHold ? { routeCapabilityHold } : {}),
     ...(frozenCloneReviewEventIds ? { frozenCloneReviewEventIds } : {}),
     ...(queuedCloneReviewEventIds ? { queuedCloneReviewEventIds } : {}),
     ...(authorizedCloneReviewBatches?.length ? { authorizedCloneReviewBatches } : {}),
@@ -186,6 +192,8 @@ function readExecution(value: unknown, field: string, state: LoopPlusExecutionSt
   }
   const subtaskId = readRequiredId(value.subtaskId, field);
   const dependsOn = readSnapshotDependsOn(value.dependsOn, subtaskId, field);
+  const routeFingerprint = readOptionalRouteFingerprint(value.routeFingerprint, `${field}.routeFingerprint`);
+  const routeCapabilityHold = readRouteCapabilityHold(value.routeCapabilityHold, `${field}.routeCapabilityHold`);
   if (value.afterReadyReviews !== undefined && (value.afterReadyReviews !== true || state !== "pending")) invalidSnapshot(field);
   return {
     subtaskId,
@@ -195,9 +203,45 @@ function readExecution(value: unknown, field: string, state: LoopPlusExecutionSt
     conflictGroup: readNullableString(value.conflictGroup, field),
     writeFiles: readWriteFiles(value.writeFiles, field),
     ...(dependsOn !== undefined ? { dependsOn } : {}),
+    ...(routeFingerprint ? { routeFingerprint } : {}),
+    ...(routeCapabilityHold ? { routeCapabilityHold } : {}),
     ...(value.afterReadyReviews === true ? { afterReadyReviews: true } : {}),
     state,
   };
+}
+
+function readOptionalRouteFingerprint(value: unknown, field: string): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== "string" || !value.trim() || value.trim() !== value) invalidSnapshot(field);
+  return value;
+}
+
+function readRouteCapabilityHold(value: unknown, field = "routeCapabilityHold"):
+  { reason: "awaiting_route_change"; code: string; routeFingerprint: string; sourceAttemptId: string } | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value) || value.reason !== "awaiting_route_change"
+    || typeof value.code !== "string" || !value.code.trim() || value.code.trim() !== value.code
+    || typeof value.routeFingerprint !== "string" || !value.routeFingerprint.trim() || value.routeFingerprint.trim() !== value.routeFingerprint
+    || typeof value.sourceAttemptId !== "string" || !value.sourceAttemptId.trim() || value.sourceAttemptId.trim() !== value.sourceAttemptId) {
+    invalidSnapshot(field);
+  }
+  return { reason: "awaiting_route_change", code: value.code, routeFingerprint: value.routeFingerprint, sourceAttemptId: value.sourceAttemptId };
+}
+
+function readRouteCapabilityBlocks(value: unknown): LoopRouteCapabilityBlock[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) invalidSnapshot("routeCapabilityBlocks");
+  const seen = new Set<string>();
+  return value.map((entry, index) => {
+    if (!isRecord(entry) || typeof entry.code !== "string" || !entry.code.trim() || entry.code.trim() !== entry.code
+      || typeof entry.routeFingerprint !== "string" || !entry.routeFingerprint.trim() || entry.routeFingerprint.trim() !== entry.routeFingerprint
+      || typeof entry.sourceAttemptId !== "string" || !entry.sourceAttemptId.trim() || entry.sourceAttemptId.trim() !== entry.sourceAttemptId
+      || !isPositiveInteger(entry.hitCount)) invalidSnapshot(`routeCapabilityBlocks[${index}]`);
+    const key = `${entry.code}\0${entry.routeFingerprint}`;
+    if (seen.has(key)) invalidSnapshot(`routeCapabilityBlocks[${index}]`);
+    seen.add(key);
+    return { code: entry.code, routeFingerprint: entry.routeFingerprint, sourceAttemptId: entry.sourceAttemptId, hitCount: entry.hitCount };
+  });
 }
 
 function readReviews(value: unknown, field: string): LoopPlusReviewItem[] {
@@ -238,6 +282,7 @@ function readReview(value: unknown, field: string): LoopPlusReviewItem {
     attemptId,
     outcome: value.outcome,
     detail: readNullableString(value.detail, field),
+    ...(normalizeStoredLoopSubtaskFailure(value.failure) ? { failure: normalizeStoredLoopSubtaskFailure(value.failure) } : {}),
     ...(value.mainReviewOnly === true ? { mainReviewOnly: true } : {}),
     ...(value.mainReviewOnly === true && value.splitReview === true ? { splitReview: true } : {}),
     ...(acceptancePolicyVersion ? { acceptancePolicyVersion } : {}),
@@ -336,6 +381,7 @@ function readSeenAttempts(value: unknown): LoopPlusSeenAttempt[] {
       disposition: item.disposition,
       ...readOptionalBoolean(item.requiresAcceptance, `seenAttempts[${index}].requiresAcceptance`),
       ...(outcome ? { outcome } : {}),
+      ...(normalizeStoredLoopSubtaskFailure(item.failure) ? { failure: normalizeStoredLoopSubtaskFailure(item.failure) } : {}),
       ...(acceptance ? { acceptance } : {}),
       ...(acceptancePolicyVersion ? { acceptancePolicyVersion } : {}),
       ...(acceptanceEvidenceVersion ? { acceptanceEvidenceVersion } : {}),
@@ -533,6 +579,8 @@ export function copyExecution(record: LoopPlusExecutionRecord): LoopPlusExecutio
     conflictGroup: record.conflictGroup,
     writeFiles: record.writeFiles.slice(),
     ...(record.dependsOn !== undefined ? { dependsOn: record.dependsOn.slice() } : {}),
+    ...(record.routeFingerprint ? { routeFingerprint: record.routeFingerprint } : {}),
+    ...(record.routeCapabilityHold ? { routeCapabilityHold: { ...record.routeCapabilityHold } } : {}),
     ...(record.afterReadyReviews ? { afterReadyReviews: true } : {}),
     state: record.state,
   };
@@ -545,6 +593,7 @@ export function copyReview(record: LoopPlusReviewItem): LoopPlusReviewItem {
     attemptId: record.attemptId,
     outcome: record.outcome,
     detail: record.detail,
+    ...(record.failure ? { failure: { ...record.failure } } : {}),
     ...(record.mainReviewOnly ? { mainReviewOnly: true } : {}),
     ...(record.splitReview ? { splitReview: true } : {}),
     ...(record.acceptancePolicyVersion ? { acceptancePolicyVersion: record.acceptancePolicyVersion } : {}),
@@ -578,6 +627,7 @@ export function copySeen(record: LoopPlusSeenAttempt): LoopPlusSeenAttempt {
     disposition: record.disposition,
     ...(record.requiresAcceptance !== undefined ? { requiresAcceptance: record.requiresAcceptance } : {}),
     ...(record.outcome ? { outcome: record.outcome } : {}),
+    ...(record.failure ? { failure: { ...record.failure } } : {}),
     ...(record.acceptance ? { acceptance: record.acceptance } : {}),
     ...(record.acceptancePolicyVersion ? { acceptancePolicyVersion: record.acceptancePolicyVersion } : {}),
     ...(record.acceptanceEvidenceVersion ? { acceptanceEvidenceVersion: record.acceptanceEvidenceVersion } : {}),

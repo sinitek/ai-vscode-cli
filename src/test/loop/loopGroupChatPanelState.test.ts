@@ -81,6 +81,27 @@ test("Loop+ panel state preserves weighted progress to one decimal place", () =>
   assert.equal(state.loopPlus?.ok, true);
 });
 
+test("Classic panel state projects valid top-level route holds and ignores legacy or malformed values", () => {
+  const source = task(undefined);
+  source.schedulingMode = "classic";
+  source.routeCapabilityHold = {
+    reason: "awaiting_route_change", code: "PRIVATE_CODE", routeFingerprint: "PRIVATE_FINGERPRINT", sourceAttemptId: "PRIVATE_ATTEMPT",
+  };
+  const { deps } = dependencies();
+  const state = buildLoopGroupChatPanelStateWithDeps(source, deps);
+  assert.deepEqual(state.routeCapabilityHold, { reason: "awaiting_route_change" });
+
+  for (const value of [
+    undefined,
+    { reason: "other", code: "C", routeFingerprint: "F", sourceAttemptId: "A" },
+    { reason: "awaiting_route_change", code: "C", routeFingerprint: "F" },
+    { reason: "awaiting_route_change", code: " ", routeFingerprint: "F", sourceAttemptId: "A" },
+  ]) {
+    const persisted = { ...source, routeCapabilityHold: value } as LoopTaskRecord;
+    assert.equal(buildLoopGroupChatPanelStateWithDeps(persisted, deps).routeCapabilityHold, undefined);
+  }
+});
+
 test("Loop+ display defers history indexing until a member query and reuses it", () => {
   let historyIterations = 0;
   const seenAttempts = new Proxy([

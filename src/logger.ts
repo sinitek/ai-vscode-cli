@@ -173,9 +173,39 @@ export async function logSubtaskTabDiagnostic(phase: string, data: unknown): Pro
 export async function writePerformanceLog(entry: PerformanceEntry): Promise<void> {
   if (!logsDirPath || !debugLoggingEnabled) return;
   const now = new Date();
-  const { traceId, mode, cli, role, phase, outcome, durationMs } = entry;
+  const {
+    traceId, mode, cli, role, phase, outcome, durationMs, schedulingMode,
+    taskCorrelationId, logicalSubtaskId, attemptId, round, failureCode, failureCategory, routeFingerprint,
+  } = entry;
   await appendToSegmentedLog(`sinitek-cli.performance.${formatLocalDate(now)}.log`,
-    `${JSON.stringify({ time: now.toISOString(), traceId, mode, cli, role, phase, outcome, durationMs })}\n`);
+    `${JSON.stringify({
+      time: now.toISOString(), traceId, mode, cli, role, phase, outcome, durationMs,
+      ...(schedulingMode === "classic" || schedulingMode === "event_driven" ? { schedulingMode } : {}),
+      ...(isPerformanceCorrelationKey(taskCorrelationId) ? { taskCorrelationId } : {}),
+      ...(isPerformanceCorrelationKey(logicalSubtaskId) ? { logicalSubtaskId } : {}),
+      ...(isPerformanceCorrelationKey(attemptId) ? { attemptId } : {}),
+      ...(Number.isSafeInteger(round) && (round ?? -1) >= 0 ? { round } : {}),
+      ...(isPerformanceFailureCode(failureCode) ? { failureCode } : {}),
+      ...(isPerformanceFailureCategory(failureCategory) ? { failureCategory } : {}),
+      ...(isPerformanceRouteFingerprint(routeFingerprint) ? { routeFingerprint } : {}),
+    })}\n`);
+}
+
+function isPerformanceCorrelationKey(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{24}$/.test(value);
+}
+
+function isPerformanceFailureCode(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 96 && /^[A-Z][A-Z0-9_]*$/.test(value);
+}
+
+function isPerformanceFailureCategory(value: unknown): value is NonNullable<PerformanceEntry["failureCategory"]> {
+  return value === "protocol_incompatible" || value === "configuration" || value === "permission"
+    || value === "transient_transport" || value === "execution" || value === "cancelled" || value === "unknown";
+}
+
+function isPerformanceRouteFingerprint(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 128 && /^[A-Za-z0-9_.:-]+$/.test(value);
 }
 
 export function loopReplayLogPrefix(workspaceKey: string, taskId: string): string {

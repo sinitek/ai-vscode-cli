@@ -16,9 +16,40 @@ import { INVALID_SUBTASK_CLI_ROUTE, parseCliNameField } from "./subtaskCliRoute"
 import { normalizeLoopSubtaskSession, readLoopContinuationSource, type LoopSubtaskSession } from "./loopSubtaskSession";
 import type { LoopAcceptanceCheck, LoopRoundSummary } from "./loopCompletionFields";
 import type { LoopPlusInterruptionSource } from "./loopPlusInterruptionSource";
+import type { LoopRouteCapabilityBlock } from "./loopRouteCapabilityGuard";
+import type { LoopRouteCapabilityHold } from "./loopTaskStore";
+import { normalizeStoredLoopSubtaskFailure } from "./loopSubtaskFailure";
 import type { LoopPlusAcceptancePlanSnapshot } from "./loopPlusAcceptancePlan";
 import type { LoopPlusNextStepPlan } from "./loopPlusNextStepPlan";
 import type { LoopPlusAttemptCompletionReceipt, LoopPlusMainPhase, LoopPlusTaskType, LoopRunStatus, LoopSchedulingMode, LoopSubtaskRecord, LoopRoundRecord, LoopTaskKind, LoopTaskModelRoute, LoopTaskModelRouting, LoopTaskOriginProfile, LoopTaskRecord, LoopTaskRole, LoopTaskStatus, LoopSubtaskRepairSource } from "./loopTaskStore";
+
+function readRouteCapabilityKey(raw: unknown): Omit<LoopRouteCapabilityBlock, "hitCount"> | undefined {
+  const failure = normalizeStoredLoopSubtaskFailure(raw);
+  const sourceAttemptId = (raw as Partial<LoopRouteCapabilityBlock> | null)?.sourceAttemptId;
+  if (failure?.retryDisposition !== "route_change_required" || !failure.routeFingerprint
+    || typeof sourceAttemptId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/u.test(sourceAttemptId)) return undefined;
+  return { code: failure.code, routeFingerprint: failure.routeFingerprint, sourceAttemptId };
+}
+
+function readRouteCapabilityBlocks(raw: unknown): LoopRouteCapabilityBlock[] {
+  if (!Array.isArray(raw)) return [];
+  const keys = new Set<string>();
+  return raw.flatMap(item => {
+    const key = readRouteCapabilityKey(item);
+    const count = item?.hitCount;
+    if (!key || !Number.isSafeInteger(count) || count < 1) return [];
+    const identity = key.code + ":" + key.routeFingerprint;
+    if (keys.has(identity)) return [];
+    keys.add(identity);
+    return [{ ...key, hitCount: count }];
+  });
+}
+
+function readRouteCapabilityHold(raw: unknown): LoopRouteCapabilityHold | undefined {
+  if ((raw as Partial<LoopRouteCapabilityHold> | null)?.reason !== "awaiting_route_change") return undefined;
+  const key = readRouteCapabilityKey(raw);
+  return key && { reason: "awaiting_route_change", ...key };
+}
 
 const LOOP_MAX_SKILL_IDS_PER_SUBTASK = 3;
 const LOOP_MAX_SKILL_GUIDANCE_LENGTH = 32_000;
@@ -103,17 +134,21 @@ function normalizeLoopPlusAttemptCompletionReceipts(value: unknown): LoopPlusAtt
   const receipts = new Map<string, LoopPlusAttemptCompletionReceipt | null>();
   for (const item of value) {
     if (!item || typeof item !== "object") continue;
-    const { subtaskId, attemptId, detail } = item as Partial<LoopPlusAttemptCompletionReceipt>;
+    const { subtaskId, attemptId, detail, failure: rawFailure } = item as Partial<LoopPlusAttemptCompletionReceipt>;
     if (typeof attemptId !== "string" || !attemptId || attemptId !== attemptId.trim()) continue;
     const valid = typeof subtaskId === "string" && subtaskId !== "" && subtaskId === subtaskId.trim()
       && (detail === null || typeof detail === "string");
-    receipts.set(attemptId, !receipts.has(attemptId) && valid ? { subtaskId, attemptId, detail } : null);
+    const failure = normalizeStoredLoopSubtaskFailure(rawFailure);
+    receipts.set(attemptId, !receipts.has(attemptId) && valid ? {
+      subtaskId, attemptId, detail, ...(failure ? { failure } : {}),
+    } : null);
   }
   return [...receipts.values()].filter((item): item is LoopPlusAttemptCompletionReceipt => item !== null);
 }
 
+
 export function startClassicLoopSubtask(member: LoopSubtaskRecord, startedAt: number): LoopSubtaskRecord {
-  const { executionFailure: _failure, progressReportedAt: _report, ...current } = member;
+  const { executionFailure: _failureText, failure: _failure, progressReportedAt: _report, ...current } = member;
   return { ...current, status: "running", summary: undefined, updatedAt: startedAt, lastStartedAt: startedAt };
 }
 
@@ -178,6 +213,9 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
   const originProfile = normalizeLoopTaskOriginProfile((raw as { originProfile?: unknown }).originProfile);
   const taskKind = normalizeLoopTaskKind((raw as { taskKind?: unknown }).taskKind);
   const schedulingMode = normalizeStoredLoopSchedulingMode((raw as { schedulingMode?: unknown }).schedulingMode);
+  const routeCapabilityBlocks = schedulingMode !== "event_driven" ? readRouteCapabilityBlocks(raw.routeCapabilityBlocks) : [];
+  const routeCapabilityHold = status === "running" && !userStopSource && schedulingMode !== "event_driven"
+    ? readRouteCapabilityHold(raw.routeCapabilityHold) : undefined;
   let activeSubtaskId = typeof raw.activeSubtaskId === "string" ? raw.activeSubtaskId : null;
   const activeSubtaskIds = Array.isArray(raw.activeSubtaskIds)
     ? raw.activeSubtaskIds.filter((id): id is string => typeof id === "string" && Boolean(id.trim()))
@@ -276,6 +314,8 @@ export function normalizeLoopTaskRecord(record: unknown, sourceFile: string | un
     sessionId,
     activeSubtaskId,
     activeSubtaskIds,
+    ...(routeCapabilityBlocks.length ? { routeCapabilityBlocks } : {}),
+    ...(routeCapabilityHold ? { routeCapabilityHold } : {}),
     subTasks,
     rounds,
     ...(normalizeLoopOrphanNotices(raw.loopOrphanNotices) ? { loopOrphanNotices: normalizeLoopOrphanNotices(raw.loopOrphanNotices) } : {}),
@@ -440,6 +480,9 @@ function normalizeLoopSubtaskRecord(record: unknown, readTaskTypeField: LoopTask
   const executionSession = normalizeLoopSubtaskSession(raw.executionSession);
   const progressWeightPercent = normalizeLoopSubtaskProgressWeightPercent(raw.progressWeightPercent);
   const reservation = raw.launchReservation;
+  const failure = status === "blocked" ? normalizeStoredLoopSubtaskFailure(raw.failure) : undefined;
+  const routeCapabilityHold = status !== "completed" && status !== "skipped"
+    ? readRouteCapabilityHold(raw.routeCapabilityHold) : undefined;
   return {
     id: raw.id,
     title: raw.title,
@@ -463,6 +506,8 @@ function normalizeLoopSubtaskRecord(record: unknown, readTaskTypeField: LoopTask
     status,
     summary: typeof raw.summary === "string" ? raw.summary : undefined,
     ...(status === "blocked" && typeof raw.executionFailure === "string" ? { executionFailure: raw.executionFailure } : {}),
+    ...(failure ? { failure } : {}),
+    ...(routeCapabilityHold ? { routeCapabilityHold } : {}),
     ...(typeof raw.progressReportedAt === "number" && Number.isSafeInteger(raw.progressReportedAt) && raw.progressReportedAt >= 0
       ? { progressReportedAt: raw.progressReportedAt } : {}),
     communicationFile: typeof raw.communicationFile === "string" ? raw.communicationFile : undefined,

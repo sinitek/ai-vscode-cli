@@ -5,7 +5,7 @@ import { collectUnplannedRepairSplits, collectLoopPlusRepairRounds, collectLoopP
 import type { CloneReviewPhase } from "./loopplusclonereview";
 import { getLoopSubtaskDisplayTitle } from "./loopConversationPresentation";
 import { resolveLoopPlusReviewedAcceptance } from "./loopPlusDisplayPhase";
-import type { LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
+import type { LoopPlusPanelProjection, LoopRouteCapabilityHold } from "./webview/loopGroupChatPanelTypes";
 
 export function projectLoopPlusPanel(
   task: Pick<LoopTaskRecord, "schedulingMode" | "loopPlus" | "status" | "runtimeInterrupted" | "loopPlusMainPhase"> & {
@@ -26,6 +26,7 @@ export function projectLoopPlusPanel(
     return invalidLoopPlusProjection("missing");
   }
   try {
+    const routeCapabilityHold = readLoopRouteCapabilityHold((task.loopPlus as Record<string, unknown>).routeCapabilityHold);
     const scheduler = createLoopPlusScheduler({ snapshot: task.loopPlus });
     const snapshot = scheduler.snapshot();
     const view = scheduler.wait().view;
@@ -115,6 +116,7 @@ export function projectLoopPlusPanel(
       activity: splitting || isLoopPlusDecomposing(task, activity, view, snapshot) ? "decomposing" : activity,
       phase: view.phase,
       wakePending: snapshot.wakePending,
+      ...(routeCapabilityHold ? { routeCapabilityHold } : {}),
       currentReview,
       reviewQueue,
       activeReviewEventIds: activeIds,
@@ -173,6 +175,16 @@ export function projectLoopPlusPanel(
     const reason = error instanceof Error && error.message.trim() ? error.message.trim() : "invalid";
     return invalidLoopPlusProjection(reason);
   }
+}
+
+export function readLoopRouteCapabilityHold(value: unknown): LoopRouteCapabilityHold | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const hold = value as Record<string, unknown>;
+  if (hold.reason !== "awaiting_route_change") return undefined;
+  for (const field of ["code", "routeFingerprint", "sourceAttemptId"] as const) {
+    if (typeof hold[field] !== "string" || hold[field].trim().length === 0) return undefined;
+  }
+  return { reason: "awaiting_route_change" };
 }
 
 function invalidLoopPlusProjection(error: string): LoopPlusPanelProjection {

@@ -88,28 +88,36 @@ export function isLoopTaskRunOrphaned(
     id: string;
     status: string;
     activeSubtaskIds?: readonly string[] | null;
+    schedulingMode?: string | null;
+    routeCapabilityHold?: { reason: "awaiting_route_change" };
   },
   runningTaskIds: ReadonlySet<string>,
 ): boolean {
   return task.status === "running"
+    && (task.schedulingMode === "event_driven" || !task.routeCapabilityHold)
     && !runningTaskIds.has(task.id);
 }
 
 export function resolveLoopTaskRunControlState(
-  task: { id: string; status: string; schedulingMode?: string | null; mainAiFailureLimitReached?: boolean | null; userStopSource?: string | null },
+  task: {
+    id: string; status: string; schedulingMode?: string | null;
+    mainAiFailureLimitReached?: boolean | null; userStopSource?: string | null;
+    routeCapabilityHold?: { reason: "awaiting_route_change" };
+  },
   runningTaskIds: ReadonlySet<string>,
 ): LoopTaskRunControlState {
   const hasRunningProcess = runningTaskIds.has(task.id);
   const isCompleted = task.status === "completed";
   const isInterrupted = task.status === "needs-review" || task.status === "error" || task.status === "stopped";
   const isLoopPlus = task.schedulingMode === "event_driven";
-  const isRunning = !isInterrupted && (hasRunningProcess || (!isLoopPlus && !isCompleted && task.status === "running"));
+  const isAwaitingRoute = !isLoopPlus && task.status === "running" && task.routeCapabilityHold?.reason === "awaiting_route_change";
+  const isRunning = !isInterrupted && (hasRunningProcess || (!isLoopPlus && !isCompleted && task.status === "running" && !isAwaitingRoute));
   const blockedByFailureLimit = !isLoopPlus && Boolean(task.mainAiFailureLimitReached);
   return {
     isRunning,
     canSupplement: isRunning || (!isCompleted && !blockedByFailureLimit),
     canContinue: !isCompleted && !isRunning && !blockedByFailureLimit,
-    canStop: isRunning || isLoopPlusWakeEnabled(task),
+    canStop: isRunning || isAwaitingRoute || isLoopPlusWakeEnabled(task),
   };
 }
 

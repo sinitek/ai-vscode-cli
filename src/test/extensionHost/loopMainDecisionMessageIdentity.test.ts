@@ -136,7 +136,7 @@ function createFixture(context: TestContext, taskId: string) {
   }
 
   return {
-    runs: runs.runs, applyDecision, panelEvents, readMessages,
+    runs: runs.runs, applyDecision, panelEvents, readMessages, runtime,
     async earlierReply(body: string) {
       const reply = await runTurn({ ...input, taskRole: "main", loopTaskId: taskId, loopRound: round }, body);
       assert.ok(reply);
@@ -277,7 +277,7 @@ test("经典 Loop 同轮迟到旧回执时只应用本次派发并替换本次�
     assert.equal(argv[statusIndex], "STATUS");
     argv[statusIndex] = "continue";
     assert.ok(argv.includes("--context-file") && argv.includes("--receipt-dir"));
-    return { body: buildShortReceipt(argv, dispatch), redeliver: [earlier] };
+    return { body: "```json\n" + buildShortReceipt(argv, dispatch).trim() + "\n```", redeliver: [earlier] };
   });
 
   assert.equal(result.status, "continue", result.task.finalSummary ?? JSON.stringify(logs));
@@ -317,4 +317,52 @@ test("经典 Loop 同轮新主调用提交旧回执时拒绝跨调用应用并�
   assert.deepEqual(fixture.readMessages().find(({ id }) => id === earlier.id), earlier);
   assert.deepEqual(fixture.panelEvents.filter(({ type }) => type === "removeMessage" || type === "replaceMessage"),
     currentIds.slice(0, -1).map((id) => ({ type: "removeMessage", id, tabId: "main-tab" })));
+});
+
+test("经典 Loop 拒绝围栏外说明，只记录受控诊断并使用新调用纠错", async (context) => {
+  const fixture = createFixture(context, "wrapped-receipt-extra-text");
+  const marker = "SYNTHETIC_PRIVATE_EXTRA_TEXT";
+  const { result, replies, logs } = await fixture.decide((prior, modelPrompt) => {
+    const match = /build argv：([^\n]+)/u.exec(modelPrompt);
+    assert.ok(match);
+    const argv = (JSON.parse(match[1]) as string[]).slice(2);
+    argv[argv.indexOf("--status") + 1] = "completed";
+    const receipt = buildShortReceipt(argv, completion("依据原决策收尾"));
+    if (!prior.length) return { body: marker + "\n```json\n" + receipt.trim() + "\n```" };
+    assert.match(modelPrompt, /extra_text/u);
+    assert.match(modelPrompt, /请保留原决策/u);
+    assert.doesNotMatch(modelPrompt, new RegExp(marker, "u"));
+    return { body: receipt };
+  });
+  assert.equal(result.status, "completed");
+  assert.equal(replies.length, 2);
+  assert.equal(fixture.applyDecision.mock.calls.length, 1);
+  assert.deepEqual(logs.filter(({ event }) => event === "loop-main-decision-invalid").map(({ payload }) => payload), [{
+    correction: 1, failureStage: "receipt", failureCode: "ClassicReceiptInvalidEnvelope", envelopeShape: "extra_text", candidateCount: 1,
+  }]);
+});
+
+test("经典 Loop 结算保存执行回执的结构化失败，兼容旧记录并拒绝迟到的旧 attempt", async (context) => {
+  const taskId = "classic-structured-failure";
+  const fixture = createFixture(context, taskId);
+  const attemptId = "current";
+  store.updateLoopTaskRecord(taskId, { subTasks: [
+    { id: "child", title: "子任务", status: "running", classicAttemptId: attemptId },
+    { id: "legacy", title: "旧子任务", status: "blocked", executionFailure: "旧错误 GROK_RESPONSES_STREAM_INCOMPATIBLE" },
+  ] });
+  const { createLoopSubtaskFailure } = require("../../loopSubtaskFailure") as typeof import("../../loopSubtaskFailure");
+  const detail = "服务拒绝当前事件，token=syntheticsecret";
+  const failure = createLoopSubtaskFailure({ code: "GROK_RESPONSES_STREAM_INCOMPATIBLE", message: detail });
+  assert.equal(fixture.runtime.markLoopSubtaskRunFinished(taskId, "child", "error", null, detail, "stale", failure), "unconfirmed");
+  assert.equal(store.readLoopTaskRecord(taskId)?.subTasks[0].failure, undefined);
+  await fixture.runtime.finalizeLoopSubtaskRun({
+    taskId, subtaskId: "child", round, attemptId, runStatus: "error", assistantContent: null, failureDetail: detail, failure, tabId: null,
+  });
+  const [current, legacy] = store.readLoopTaskRecord(taskId)?.subTasks ?? [];
+  assert.equal(current.status, "blocked");
+  assert.deepEqual(current.failure, failure);
+  assert.equal(current.executionFailure, "服务拒绝当前事件，token=[redacted]");
+  assert.equal(legacy.failure, undefined);
+  assert.match(legacy.executionFailure ?? "", /旧错误/u);
+  assert.equal(store.startClassicLoopSubtask(current, Date.now()).failure, undefined);
 });

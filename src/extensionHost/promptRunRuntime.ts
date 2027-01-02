@@ -1,5 +1,6 @@
 import type { LoopSubtaskCleanupResult } from "../loopSubtaskExecutionRoot";
-import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
+import { recordLoopRouteCapabilityFailure } from "../loopRouteCapabilityGuard";
+import { createLoopSubtaskFailure, normalizeLoopSubtaskFailure, normalizeStoredLoopSubtaskFailure, type LoopSubtaskFailure } from "../loopSubtaskFailure";
 import {
   abortOrchestratorClarification,
   loopClarificationScope,
@@ -49,8 +50,8 @@ import {
   normalizeSingleLoopRoundSummary,
 } from "../loopCompletionFields";
 import { buildLoopAnswerConclusionMarkdown, buildLoopFinalSummaryMarkdown } from "../loopFinalSummary";
-import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
-import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
+import { finalizeLoopSubtaskRun as finalizeLoopSubtaskRunWithDeps, findClassicHeldSubtaskRoute, getClassicRouteCapabilityHold, shouldDelegateSubtaskContinuationToLoopPlus, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskCompletionOptions, type LoopSubtaskReportResult, type LoopSubtaskTabCloseOptions } from "../loopSubtaskLifecycle";
+import { getLoopTaskStoreSessionFile, readLoopTaskRecord, readLoopTaskStore, updateLoopTaskRecord, OrdinaryUpdateVersionChanged, type LoopAcceptance, type LoopMainDecision, type LoopRoundSummary, type LoopSubtaskDecision, type LoopSubtaskRecord, type LoopTaskRecord, type LoopTaskUserStopSource } from "../loopTaskStore";
 import { appendMessageToStore, isLoopTaskCompleted, type LoopTaskRole, type TaskRunRecord, type TaskRunStatus, type TaskStore } from "../promptRunState";
 import { buildLoopMainResumeText, buildLoopTaskNeedsReviewText as buildLoopTaskNeedsReviewTextWithLimit, formatLoopEstimatedRemainingRounds, formatLoopWriteFiles, resolveLoopSubtaskConversationContextFromMessages, type LoopSubtaskConversationContext } from "../panelStateBuilder";
 import { resolveLoopResumeRound } from "../webviewCommandCoordinator";
@@ -749,6 +750,7 @@ function markLoopSubtaskRunFinished(
   assistantContent: string | null,
   failureDetail?: string,
   attemptId?: string,
+  failure?: LoopSubtaskFailure,
 ): LoopSubtaskReportResult {
   const task = readLoopTaskRecord(taskId);
   if (!task) return "missing";
@@ -769,7 +771,21 @@ function markLoopSubtaskRunFinished(
       && !getActiveLoopSubtaskIds(updated).includes(subtaskId) ? "committed" : "unconfirmed";
   }
   const now = Date.now();
-  const executionFailure = runStatus === "error" ? normalizeLoopSubtaskFailure(failureDetail) : undefined;
+  const executionFailure = runStatus === "error" ? normalizeLoopSubtaskFailure(failureDetail ?? failure?.detail) : undefined;
+  const structuredFailure = task.schedulingMode !== "event_driven" && runStatus === "error"
+    ? normalizeStoredLoopSubtaskFailure(failure ?? (executionFailure ? createLoopSubtaskFailure({ message: executionFailure }) : undefined))
+    : undefined;
+  const routeFailure = attemptId && task.status === "running" && !task.userStopSource
+    ? structuredFailure : undefined;
+  const routeCapabilityBlocks = routeFailure && attemptId
+    ? recordLoopRouteCapabilityFailure(task.routeCapabilityBlocks, routeFailure, attemptId)
+    : undefined;
+  const routeCapabilityHold = routeCapabilityBlocks && routeCapabilityBlocks !== task.routeCapabilityBlocks
+    ? getClassicRouteCapabilityHold({ ...task, routeCapabilityBlocks }, routeFailure?.routeFingerprint, routeFailure?.code)
+    : undefined;
+  if (routeCapabilityHold && subtaskRecord.classicAttemptId === attemptId && subtaskRecord.routeCapabilityHold
+    && subtaskRecord.failure?.code === routeCapabilityHold.code
+    && subtaskRecord.failure.routeFingerprint === routeCapabilityHold.routeFingerprint) return "committed";
   const summary = buildLoopSubtaskCompletionSummary(executionFailure ?? assistantContent);
   const nextStatus: LoopSubtaskRecord["status"] = runStatus === "end" ? "completed" : "blocked";
   const markProgressWeightObserved = task.schedulingMode !== "event_driven" && runStatus === "end"
@@ -778,16 +794,30 @@ function markLoopSubtaskRunFinished(
     ...(markProgressWeightObserved ? { progressCredited: true as const } : {}),
     ...(task.schedulingMode !== "event_driven" ? { progressReportedAt: nextClassicReportAt(task, now) } : {}),
     executionFailure,
+    failure: structuredFailure,
+    ...(routeCapabilityHold || runStatus === "end" ? { routeCapabilityHold } : {}),
     summary: summary ?? (subtaskRecord.executionFailure ? undefined : subtaskRecord.summary),
     updatedAt: now,
-  });
+  }, routeCapabilityHold ? "release" : undefined);
   if (terminal.status !== "committed") return "unconfirmed";
   const updated = updateLoopTaskRecord(taskId, {
     subTasks: terminal.subTasks,
     activeSubtaskId: terminal.activeSubtaskId,
     activeSubtaskIds: terminal.activeSubtaskIds,
+    ...(routeCapabilityHold ? { routeCapabilityBlocks, routeCapabilityHold } : {}),
+    ...(runStatus === "end" && subtaskRecord.routeCapabilityHold ? {
+      routeCapabilityHold: findClassicHeldSubtaskRoute(terminal.subTasks),
+    } : {}),
     updatedAt: now,
-  });
+  }, routeCapabilityHold ? { expectedOrdinaryRun: task, throwOnIdentityLock: true } : undefined);
+  if (routeCapabilityHold && !updated) {
+    const latest = readLoopTaskRecord(taskId);
+    if (latest?.status === "running" && !latest.userStopSource
+      && latest.subTasks.some(item => item.id === subtaskId && item.classicAttemptId === attemptId)) {
+      throw new OrdinaryUpdateVersionChanged("保存经典 Loop 子任务路由失败时，任务记录已更新。");
+    }
+    return "unconfirmed";
+  }
   const committed = updated?.subTasks.some((item) => item.id === subtaskId && item.status === nextStatus) === true
     && (runStatus !== "end" || (updated && !getActiveLoopSubtaskIds(updated).includes(subtaskId)));
   if (committed && !terminal.alreadyCommitted || runStatus !== "end") {
@@ -991,7 +1021,7 @@ function markLoopTaskStoppedByUser(taskId: string, source: LoopTaskUserStopSourc
 function markLoopTaskStoppedAfterRuntimeEnded(task: LoopTaskRecord | null, ownership?: {
   source: "group-chat" | "tab-state"; alreadyOwned: boolean;
 }): LoopTaskRecord | null {
-  if (!task || task.status !== "running") {
+  if (!task || task.status !== "running" || task.routeCapabilityHold) {
     return task;
   }
   const taskId = task.id;

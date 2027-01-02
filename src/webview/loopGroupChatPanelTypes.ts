@@ -105,12 +105,15 @@ export type LoopPlusPanelPhase =
   | "completed"
   | "invalid";
 
+export type LoopRouteCapabilityHold = { reason: "awaiting_route_change" };
+
 export type LoopPlusPanelProjection = {
   ok: true;
   schedulingMode: "event_driven";
   activity: Exclude<LoopPlusPanelActivity, "invalid">;
   phase: Exclude<LoopPlusPanelPhase, "invalid">;
   wakePending: boolean;
+  routeCapabilityHold?: LoopRouteCapabilityHold;
   currentReview: LoopPlusPanelReviewItem | null;
   reviewQueue: LoopPlusPanelReviewItem[];
   activeSplitEventId?: string;
@@ -142,6 +145,7 @@ export type LoopGroupChatPanelState = {
   messageLimit?: number;
   mainModelBusy?: boolean;
   mainActivity?: LoopMainActivity;
+  routeCapabilityHold?: LoopRouteCapabilityHold;
   loopPlus?: LoopPlusPanelProjection;
   modelSwitch?: LoopModelSwitchState;
   task: {

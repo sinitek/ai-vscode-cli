@@ -13,7 +13,7 @@ import { recoverLoopOwner } from "./extensionHost/loopOwnerRecovery";
 import { isLoopPlusWakeEnabled } from "./loopPlusInterruptionSource";
 import { isLoopSubtaskProcessLost, observeLoopSubtaskProcess } from "./loopSubtaskProcessActivity";
 import { closeLoopSubtaskConversationTabs, createCompletedLoopSubtaskTabCleanup, createLoopSubtaskTabStartupTracker, findRunningLoopSubtaskConversationTabId, prepareLoopSubtaskConversationTabClose, resolveCompletedLoopSubtaskTabBinding, retryLoopSubtaskTabClose } from "./extensionHost/loopSubtaskTabs";
-import { shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskTabCloseOptions } from "./loopSubtaskLifecycle";
+import { findClassicHeldSubtaskRoute, shouldWakeLoopMainAfterSubtaskCompletion, type LoopSubtaskTabCloseOptions } from "./loopSubtaskLifecycle";
 import { createConversationTaskSummaryCoordinator, createConversationTaskSummarySubmissions } from "./conversationTaskSummary";
 import { captureConversationTaskSummaryExecution } from "./extensionHost/conversationTaskSummary";
 import { normalizeOpenCodeThinkingEffort } from "./cli/openCodeThinkingEffort";
@@ -63,6 +63,7 @@ import { applyOpenCodeRuntimeModelOverlay, normalizeOpenCodeModelRole, parseOpen
 import { isCodeGraphWorkspaceIndexed } from "./cli/codegraphStatus";
 import { isOpenCodeThinkingEffort } from "./cli/openCodeThinkingEffort";
 import { parseGrokConfigModels } from "./cli/grokConfigModels";
+import { resolveGrokConfigPath } from "./shared/userHomePaths";
 import { parseKimiCodeConfigModels } from "./config/kimiCodeConfig";
 import {
   buildConversationExecutionProfile,
@@ -101,7 +102,7 @@ import {
   mapLoopRunStatusToSubagentStatus,
 } from "./loopSubtaskProgress";
 import { buildResetLoopMainAiFailureState, isLoopMainStartupConfigLockTimeout } from "./loopMainFailure";
-import { normalizeLoopSubtaskFailure } from "./loopSubtaskFailure";
+import { normalizeLoopSubtaskFailure, type LoopSubtaskFailure } from "./loopSubtaskFailure";
 import { ConfigManagerPanel } from "./webview/configPanel";
 import { LoopGroupChatPanel } from "./webview/loopGroupChatPanel";
 import { LOOP_GROUP_CHAT_VIEW_TYPE, type LoopGroupChatBinding } from "./loopGroupChatBinding";
@@ -2205,6 +2206,12 @@ loopOrchestrationHost = createLoopOrchestrationHost({
   closeControlledSubtaskTab: closeLoopSubtaskTabs,
   decisionSubtaskMax: (taskId) => getEffectiveLoopPlusDecisionSubtaskMax(taskId ? readLoopTaskRecord(taskId) : null),
   getActiveConfigIdForCli,
+  getSelectedCliModel,
+  getSelectedLoopCliModel,
+  readClassicGrokConfig: () => {
+    try { return fs.readFileSync(resolveGrokConfigPath(), "utf8"); }
+    catch { return undefined; }
+  },
   appendLoopRound,
   appendLoopMainSubChatMainDecision,
   appendMessageToStore,
@@ -2249,6 +2256,7 @@ loopOrchestrationHost = createLoopOrchestrationHost({
       const blockedRecovery = task !== null && isClassicLoopBlockedReviewDue(task);
       if (!task || task.schedulingMode === "event_driven" || task.workspaceKey !== activeWorkspaceKey
         || (task.status !== "running" && !blockedRecovery) || task.userStopSource || task.runtimeInterrupted
+        || (task.routeCapabilityHold && !getActiveLoopSubtaskIds(task).length)
         || task.pendingClarification || loopPlusHostOwnership.hasForeignClaim(task.id)
         || !resolveOrphanNoticeMainTarget(task, {
           allowNeedsReview: blockedRecovery, createIfMissing: true,
@@ -4566,6 +4574,7 @@ function collectRunningLoopTaskIds(): Set<string> {
 function reconcileUnownedLoopTask(task: LoopTaskRecord, source: "group-chat" | "tab-state"): LoopTaskRecord | null {
   if (task.status !== "running") return task;
   if (task.schedulingMode !== "event_driven") {
+    if (task.routeCapabilityHold) return task;
     const taskId = task.id;
     if (isExtensionDeactivating || task.workspaceKey !== activeWorkspaceKey || hasRetiredDepartmentIdentity(task)
       || classicRecoveryStarts.has(taskId) || loopOrchestrationOwnership.getCount(taskId)) return task;
@@ -4587,7 +4596,7 @@ function reconcileUnownedLoopTask(task: LoopTaskRecord, source: "group-chat" | "
       loopOrchestrationHost?.checkWaitingTasks();
       const latest = readCurrent();
       if (!latest || !isSameLoopOrphanNoticeTask(current, latest)) return current;
-      if (latest.status !== "running" || latest.updatedAt !== current.updatedAt || latest.userStopSource
+      if (latest.status !== "running" || latest.updatedAt !== current.updatedAt || latest.userStopSource || latest.routeCapabilityHold
         || classicRecoveryStarts.has(taskId) || classicLoopOrphanWake.hasPendingFor(latest) || collectRunningLoopTaskIds().has(taskId)
         || !loopPlusHostOwnership.owns(taskId) || (alreadyOwned && !classicWatchdogClaims.has(taskId))
         || latest.subTasks.some(subtask => loopOrchestrationHost?.isSubtaskRunning(taskId, subtask.id))
@@ -4644,7 +4653,7 @@ function readLoopTaskRunState(
   }
   if (isLoopTaskRunOrphaned(task, runningTaskIds)) {
     const reconciled = reconcileUnownedLoopTask(task, "tab-state");
-    return { isRunning: reconciled?.status === "running", status: reconciled?.status ?? null };
+    return { isRunning: reconciled ? resolveLoopTaskRunControlState(reconciled, runningTaskIds).isRunning : false, status: reconciled?.status ?? null };
   }
   return { isRunning: resolveLoopTaskRunControlState(task, runningTaskIds).isRunning, status: task.status };
 }
@@ -5778,7 +5787,7 @@ function wakeClassicTaskFromPersistence(taskId: string): void {
   const canStart = (candidate: LoopTaskRecord): boolean => candidate.workspaceKey === activeWorkspaceKey
     && candidate.schedulingMode !== "event_driven" && candidate.status === "running"
     && !candidate.userStopSource && !candidate.runtimeInterrupted && !candidate.pendingClarification
-    && !isLoopTaskBlockedByMainAiFailureLimit(candidate) && !getActiveLoopSubtaskIds(candidate).length;
+    && !candidate.routeCapabilityHold && !isLoopTaskBlockedByMainAiFailureLimit(candidate) && !getActiveLoopSubtaskIds(candidate).length;
   if (!task || !canStart(task)) return;
   const orphanWake = classicLoopOrphanWake.hasPending(taskId);
   if (orphanWake && !classicLoopOrphanWake.hasPendingFor(task)) return;
@@ -5936,6 +5945,7 @@ async function runLoopPrompt(
       const parent = readLoopTaskRecord(options.resumeTaskId);
       if (options.automaticClassicWake && (!parent || !options.automaticClassicWake(parent))) return;
       if (parent && parent.schedulingMode !== "event_driven") {
+        if (parent.routeCapabilityHold && loopOrchestrationOwnership.getCount(parent.id)) return;
         if (!options.automaticClassicWake && classicRecoveryStarts.has(parent.id)) return;
         if (!loopPlusHostOwnership.acquire(parent.id)) return;
         preflightClassicTaskId = parent.id;
@@ -6102,6 +6112,8 @@ async function runLoopPromptOrchestration(
   let task: LoopTaskRecord | null = null;
   let blockedReviewSummary: string | undefined;
   let commitClassicResume: (() => LoopTaskRecord | null) | undefined;
+  let routeResumeHeld = false;
+  let routeRecoveryIds: string[] = [];
   let round = 1;
   let resumeReadUnavailableReason: string | undefined;
   const canTakeOverResumedChildren = (candidate: LoopTaskRecord) => shouldWakeLoopMainAfterSubtaskCompletion(candidate)
@@ -6185,24 +6197,38 @@ async function runLoopPromptOrchestration(
     ) {
       const resumeConfigId = getActiveConfigIdForCli(target.cli);
       blockedReviewSummary = isClassicLoopNeedsReviewRecoveryEligible(existingTask) ? existingTask.finalSummary : undefined;
-      const recoveredIds = options.recoveredClassicBatch?.activeSubtaskIds;
       const source = existingTask;
+      const heldRoute = source.routeCapabilityHold ?? findClassicHeldSubtaskRoute(source.subTasks);
       const commitResume = () => {
+        const resumeRouting = resumeRequested && !preserveLoopOrigin ? {
+          modelRouting: loopModelRoutingFromPromptInput(input, { mainCli: target.cli }) ?? undefined,
+          ...(resumeConfigId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...source.originProfile, configId: resumeConfigId }, input) } : {}),
+        } : {};
+        const routeHold = heldRoute && requireLoopOrchestrationHost().checkClassicSubtaskResumeRoute(
+          { ...source, ...resumeRouting }, input, target.cli,
+        );
+        routeResumeHeld = Boolean(routeHold);
+        const sourceActiveIds = getActiveLoopSubtaskIds(source);
+        routeRecoveryIds = heldRoute && !routeResumeHeld
+          ? source.subTasks.filter(item => (item.routeCapabilityHold || sourceActiveIds.includes(item.id))
+            && item.status !== "completed" && item.status !== "skipped").map(item => item.id)
+          : [];
+        const recoveredIds = routeResumeHeld ? sourceActiveIds : [
+          ...new Set([...(options.recoveredClassicBatch?.activeSubtaskIds ?? []), ...routeRecoveryIds]),
+        ];
         const task = updateLoopTaskRecord(source.id, {
           status: "running",
           ...(source.userStopSource || blockedReviewSummary !== undefined ? { finalSummary: undefined, loopExternalPrerequisite: undefined } : {}),
           runtimeInterrupted: undefined,
           userStopSource: undefined,
-          activeSubtaskId: recoveredIds?.[0] ?? null,
-          activeSubtaskIds: recoveredIds ?? [],
-          ...(resumeRequested && !preserveLoopOrigin ? {
-            modelRouting: loopModelRoutingFromPromptInput(input, { mainCli: target.cli }) ?? undefined,
-            ...(resumeConfigId ? { originProfile: applyLoopPromptThinkingToOriginProfile({ ...source.originProfile, configId: resumeConfigId }, input) } : {}),
-          } : {}),
+          activeSubtaskId: recoveredIds[0] ?? null,
+          activeSubtaskIds: recoveredIds,
+          ...resumeRouting,
+          ...(heldRoute ? { routeCapabilityHold: routeHold ?? heldRoute } : {}),
           updatedAt: Date.now(),
         }, {
           allowCompletedToRunning: shouldResumeCompletedWithoutCompletionMessages,
-          ...(explicitClassic ? {
+          ...(explicitClassic || heldRoute ? {
             expectedOrdinaryRun: {
               taskStoreFile: source.taskStoreFile,
               updatedAt: source.updatedAt,
@@ -6217,7 +6243,7 @@ async function runLoopPromptOrchestration(
             },
           } : {}),
         });
-        if (!task) return null;
+        if (!task || routeResumeHeld) return task;
         const round = resolveLoopResumeRound(task);
         appendSystemMessageForLoop(target, buildLoopTaskResumedText(task, round), (
           {
@@ -6237,7 +6263,7 @@ async function runLoopPromptOrchestration(
         });
         return task;
       };
-      if (explicitClassic) {
+      if (explicitClassic || heldRoute) {
         task = source;
         commitClassicResume = commitResume;
       } else {
@@ -6364,6 +6390,7 @@ async function runLoopPromptOrchestration(
   }
   await postPanelState();
   void openLoopGroupChatPanel(task.id);
+  if (routeResumeHeld) return;
 
   const orchestration = requireLoopOrchestrationHost();
   const observation = orchestration.observeClassicLoop(task.id);
@@ -6371,7 +6398,9 @@ async function runLoopPromptOrchestration(
   const settledBatches: Array<Awaited<ReturnType<typeof runLoopSubtasksBatchWithRetry>>> = [];
   const taskId = task.id;
   const mainTarget = target;
+  let batchesInFlight = 0;
   function launchBatch(batchTask: LoopTaskRecord, batchRound: number, subtasks: LoopSubtaskRecord[]) {
+    batchesInFlight++;
     void runLoopSubtasksBatchWithRetry({
       input,
       target: mainTarget,
@@ -6384,23 +6413,23 @@ async function runLoopPromptOrchestration(
       void logError("loop-subtask-batch-error", { taskId, error: errorToMessage(error) });
       settledBatches.push(subtasks.map((subtask) => ({ subtask, status: "error" })));
     }).finally(() => {
+      batchesInFlight--;
       orchestration.wakeClassicLoop(taskId);
     });
   }
   try {
-    if (options.recoveredClassicBatch) {
-      const recovery = options.recoveredClassicBatch;
+    if (options.recoveredClassicBatch || routeRecoveryIds.length) {
       const latest = readLoopTaskRecord(taskId);
       if (!latest || latest.status !== "running" || latest.userStopSource) return;
-      const recoveredIds = new Set(recovery.subtaskIds);
+      const recoveredIds = new Set([...(options.recoveredClassicBatch?.subtaskIds ?? []), ...routeRecoveryIds]);
       const subtasks = latest.subTasks.filter(child => recoveredIds.has(child.id)
         && child.status !== "completed" && child.status !== "skipped");
       if (subtasks.length) {
         const revision = observation.revision();
         launchBatch(latest, round, subtasks);
         round++;
-        if (!latest.supplementalRequirements?.length
-          && !captureClassicProgress(latest, true).reports.length) await observation.wait(revision);
+        if (routeRecoveryIds.length || (!latest.supplementalRequirements?.length
+          && !captureClassicProgress(latest, true).reports.length)) await observation.wait(revision);
       }
     }
   while (true) {
@@ -6417,7 +6446,7 @@ async function runLoopPromptOrchestration(
     }
     for (const subtaskResults of settledBatches.splice(0)) {
       const interrupted = subtaskResults.find((result) => (result.status === "error" || result.status === "stopped")
-        && !result.watchdogRecovered && !result.interruptionReported && !result.skipped && latest.subTasks.find((item) => item.id === result.subtask.id)?.status !== "skipped");
+        && !result.watchdogRecovered && !result.interruptionReported && !result.routeHeld && !result.skipped && latest.subTasks.find((item) => item.id === result.subtask.id)?.status !== "skipped");
       if (interrupted) {
         appendSystemMessageForLoop(target, interrupted.status === "stopped"
           ? t("run.loopSubtaskStoppedAwaitingCompletion", { title: interrupted.subtask.title })
@@ -6426,6 +6455,11 @@ async function runLoopPromptOrchestration(
       }
       const finished = subtaskResults.filter((result) => result.status === "end").map((result) => result.subtask);
       if (finished.length) appendSystemMessageForLoop(target, buildLoopMainResumeText(taskId, round, finished));
+    }
+    if (latest.routeCapabilityHold) {
+      if (!batchesInFlight) return;
+      await observation.wait(observation.revision());
+      continue;
     }
     if (latest.pendingClarification) {
       const continued = await waitForLoopTaskClarification(latest, target);
@@ -6505,7 +6539,7 @@ async function runLoopPromptOrchestration(
       appendSystemMessageForLoop(target, buildLoopTaskNeedsReviewText(decisionRunResult.task));
       return;
     }
-    if (decisionRunResult.status === "pending-requirements") {
+    if (decisionRunResult.status === "pending-requirements" || decisionRunResult.status === "awaiting-route-change") {
       continue;
     }
     if (decisionRunResult.status === "reconsider") {
@@ -6564,13 +6598,17 @@ function readTextFileIfNonEmpty(...args: Parameters<LoopOrchestrationHost["readT
 }
 
 function runClassicLoopMainDecision(...args: Parameters<LoopOrchestrationHost["runClassicLoopMainDecision"]>): ReturnType<LoopOrchestrationHost["runClassicLoopMainDecision"]> {
-  return createPerformanceTrace("loop", args[0].target.cli, "main").measure("main-decision",
+  return createPerformanceTrace("loop", args[0].target.cli, "main", {
+    schedulingMode: "classic", taskId: args[0].task.id, round: args[0].round,
+  }).measure("main-decision",
     () => requireLoopOrchestrationHost().runClassicLoopMainDecision(...args),
     (result) => result.status === "interrupted" ? (result.runStatus === "stopped" ? "stopped" : "failed") : "returned");
 }
 
 function runLoopSubtasksBatchWithRetry(...args: Parameters<LoopOrchestrationHost["runLoopSubtasksBatchWithRetry"]>): ReturnType<LoopOrchestrationHost["runLoopSubtasksBatchWithRetry"]> {
-  return createPerformanceTrace("loop", args[0].target.cli, "subtask").measure("subtask-batch",
+  return createPerformanceTrace("loop", args[0].target.cli, "subtask", {
+    schedulingMode: "classic", taskId: args[0].task.id, round: args[0].round,
+  }).measure("subtask-batch",
     () => requireLoopOrchestrationHost().runLoopSubtasksBatchWithRetry(...args));
 }
 
@@ -6865,6 +6903,7 @@ async function closeLoopSubtaskTabAndRefreshPanel(tabId: string): Promise<void> 
 
 type RunPromptOptions = { targetTabId?: string | null; isAborted?: () => boolean; signal?: AbortSignal; onStarted?: () => void;
   onClassicSubtaskRunnerObserved?: PromptRunExecutionOptions["onClassicSubtaskRunnerObserved"];
+  admitClassicSubtask?: (input: PromptRunInput, cli: CliName, configId: string | null) => Promise<boolean>;
   prepareModelPrompt?: () => Promise<string | null>;
   onTaskHandoff?: () => void;
   isClassicMainParentInactive?: () => boolean;
@@ -6893,7 +6932,13 @@ async function runPrompt(
   const binding = tab ? resolveCompletedLoopSubtaskTabBinding(task, activeWorkspaceKey, input) : null;
   const settleBinding = tab && completedLoopSubtaskTabs.bindPrompt(tab, binding?.context ?? null, binding?.provisional ? { provisional: true } : undefined);
   let settledSession: string | null | undefined;
-  const trace = createPerformanceTrace(mode, tab?.cli, input.taskRole);
+  const trace = createPerformanceTrace(mode, tab?.cli, input.taskRole, {
+    ...(input.loopTaskId ? { taskId: input.loopTaskId } : {}),
+    ...(task ? { schedulingMode: task.schedulingMode === "event_driven" ? "event_driven" : "classic" } : {}),
+    ...(input.loopSubtaskId ? { logicalSubtaskId: input.loopSubtaskId } : {}),
+    ...(input.loopAttemptId ? { attemptId: input.loopAttemptId } : {}),
+    ...(Number.isSafeInteger(input.loopRound) ? { round: input.loopRound } : task ? { round: task.currentRound } : {}),
+  });
   const dispatch = trace.start("runner-dispatch");
   let runnerStarted = false;
   const onStarted = options.onStarted;
@@ -7220,6 +7265,19 @@ async function runPromptNow(
         }
         let finishFirstMainQueue: (() => void) | undefined;
         let finishRunner: ReturnType<PerformanceTrace["start"]> | undefined;
+        const currentClassicFailure = () => {
+          if (currentAttemptInput.taskRole !== "subtask" || !currentAttemptInput.loopTaskId
+            || !currentAttemptInput.loopSubtaskId || !currentAttemptInput.loopAttemptId) return undefined;
+          const currentTask = readLoopTaskRecord(currentAttemptInput.loopTaskId);
+          if (!currentTask || currentTask.schedulingMode === "event_driven") return undefined;
+          const currentSubtask = currentTask.subTasks.find(item => item.id === currentAttemptInput.loopSubtaskId);
+          if (currentSubtask?.classicAttemptId !== currentAttemptInput.loopAttemptId || !currentSubtask.failure) return undefined;
+          return {
+            failureCode: currentSubtask.failure.code,
+            failureCategory: currentSubtask.failure.category,
+            routeFingerprint: currentSubtask.failure.routeFingerprint,
+          };
+        };
         let releaseSubtaskWorkspace: (() => void) | undefined;
         let peer: Awaited<ReturnType<NonNullable<typeof loopPeerCommunication>["prepare"]>> | undefined;
         try {
@@ -7265,7 +7323,7 @@ async function runPromptNow(
             if (executionOptions.isAborted() || isPreparationAborted()) return;
             if (prepared) currentAttemptInput = { ...currentAttemptInput, modelPrompt: prepared.modelPrompt };
           }
-          if (!firstMainExecution && !notifyAtRegistration) options.onStarted?.();
+          if (!firstMainExecution && !notifyAtRegistration && !options.admitClassicSubtask) options.onStarted?.();
           assertPromptTargetAvailable(attemptTarget.tabId, currentAttemptInput.loopTaskId);
           options.onTaskHandoff?.();
           let peerRun: InteractiveTabRun | undefined;
@@ -7287,6 +7345,18 @@ async function runPromptNow(
             });
             if (options.signal?.aborted || executionOptions.isAborted()) return;
             if (peer) currentAttemptInput = peer.input;
+          }
+          if (options.admitClassicSubtask) {
+            if (!await options.admitClassicSubtask(currentAttemptInput, attemptTarget.cli, appliedExecutionConfigId)
+              || executionOptions.isAborted()) return;
+            if (!notifyAtRegistration) options.onStarted?.();
+          } else if (currentAttemptInput.taskRole === "subtask" && currentAttemptInput.loopTaskId
+            && currentAttemptInput.loopSubtaskId && !currentAttemptInput.loopAsk) {
+            const parent = readLoopTaskRecord(currentAttemptInput.loopTaskId);
+            if (parent && parent.schedulingMode !== "event_driven" && (parent.routeCapabilityHold || parent.routeCapabilityBlocks?.length)
+              && !await requireLoopOrchestrationHost().admitClassicSubtaskContinuation(
+                parent, currentAttemptInput, attemptTarget.cli, appliedExecutionConfigId, executionOptions.isAborted,
+              )) return;
           }
           finishRunner = options.performanceTrace?.start("runner");
           if (firstMainExecution) {
@@ -7345,12 +7415,13 @@ async function runPromptNow(
             await runPromptOneShot(currentAttemptInput, attemptTarget, peer ? { ...executionOptions, loopPeerMcp: peer.mcp } : executionOptions);
           }
         } catch (error) {
-          finishRunner?.("threw");
+          finishRunner?.("threw", currentClassicFailure());
           throw error;
         } finally {
           peer?.dispose();
           releaseSubtaskWorkspace?.();
-          finishRunner?.();
+          const failure = currentClassicFailure();
+          finishRunner?.(failure ? "failed" : undefined, failure);
           finishFirstMainQueue?.();
         }
         if (attemptInput.taskRole === "subtask" && attemptInput.loopTaskId && attemptInput.loopSubtaskId) {
@@ -8180,7 +8251,7 @@ function startTaskRun(
 
 function appendCompletionMessage(
   status: TaskRunStatus,
-  options: { notifyCompletion?: boolean; failureDetail?: string; holdVibeTurn?: boolean } = {},
+  options: { notifyCompletion?: boolean; failureDetail?: string; failure?: LoopSubtaskFailure; holdVibeTurn?: boolean } = {},
 ): void {
   if (primaryPromptRunController.activeCompletionSent) {
     return;
@@ -8303,7 +8374,11 @@ function sendPanelMessage(payload: Record<string, unknown>): void {
   });
 }
 
-function finalizeTaskRun(runId: string | undefined, status: TaskRunStatus, options: { notifyCompletion?: boolean; failureDetail?: string } = {}): TaskRunRecord | null {
+function finalizeTaskRun(
+  runId: string | undefined,
+  status: TaskRunStatus,
+  options: { notifyCompletion?: boolean; failureDetail?: string; failure?: LoopSubtaskFailure } = {},
+): TaskRunRecord | null {
   if (!runId || !primaryPromptRunController.activeTaskRun || primaryPromptRunController.activeTaskRun.id !== runId) {
     return null;
   }
@@ -8316,6 +8391,8 @@ function finalizeTaskRun(runId: string | undefined, status: TaskRunStatus, optio
     status,
     ...(status === "error" && primaryPromptRunController.activeTaskRun.taskRole === "subtask" && options.failureDetail
       ? { failureDetail: normalizeLoopSubtaskFailure(options.failureDetail) } : {}),
+    ...(status === "error" && primaryPromptRunController.activeTaskRun.taskRole === "subtask" && options.failure
+      ? { failure: options.failure } : {}),
   };
   primaryPromptRunController.activeTaskRun = null;
   appendTaskRun(record, options);

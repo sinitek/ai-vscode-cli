@@ -26,7 +26,8 @@ import {
 } from "./loopPlusDiagnostics";
 import { isLoopMainStartupConfigLockTimeout, RUNTIME_CONFIG_LOCK_TIMEOUT } from "../loopMainFailure";
 import { applyLoopModelRoutingToPrompt } from "../loopModelSwitch";
-import { appendLoopSubtaskFailureEvidence, getLoopSubtaskFailureLines, normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
+import { buildLoopSubtaskRouteFingerprint } from "../loopSubtaskRouteFingerprint";
+import { appendLoopSubtaskFailureEvidence, getLoopSubtaskFailureLines, normalizeLoopSubtaskFailure, type LoopSubtaskFailure } from "../loopSubtaskFailure";
 import { getLoopSubtaskDisplayTitle, normalizeLoopTaskId } from "../loopConversationPresentation";
 import type { CloneReviewMaterialVersion, CloneReviewPhase, CloneReviewProgress, CloneReviewRoute } from "../loopplusclonereview";
 import { loopSubtaskAutoCompactions } from "../loopSubtaskAutoCompact";
@@ -295,6 +296,7 @@ export type LoopPlusAttemptResult = {
   reservationUnconfirmed?: true;
   outcome: Exclude<LoopPlusExecutionOutcome, "unconfirmed">;
   detail: string | null;
+  failure?: LoopSubtaskFailure;
 };
 
 export type LoopPlusAttemptAbortOptions = {
@@ -408,6 +410,7 @@ export type LoopPlusOrchestrationDeps = {
     attemptId: string;
     outcome: LoopPlusExecutionOutcome;
     detail: string | null;
+    failure?: LoopSubtaskFailure;
     communicationFile?: string;
   }) => void;
   appendSubtaskChat?: (target: LoopPlusPromptTarget, notice: LoopPlusSubtaskChatNotice) => void;
@@ -569,8 +572,10 @@ type InFlightAttempt = {
 
 type AttemptFinish = LoopPlusAttemptCompletionReceipt & {
   outcome: LoopPlusExecutionOutcome;
+  failure?: LoopSubtaskFailure;
   onCompleted?: () => Promise<void>;
 };
+type LoopPlusCompletionReceiptWithFailure = LoopPlusAttemptCompletionReceipt & { failure?: LoopSubtaskFailure };
 
 type FinishDelivery = {
   input: AttemptFinish;
@@ -1963,6 +1968,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         attemptId: receipt.attemptId,
         outcome: resolved.outcome,
         detail: resolved.detail,
+        failure: (receipt as LoopPlusCompletionReceiptWithFailure).failure,
       });
       if (!result.applied) continue;
       onRestored(receipt, result, resolved.outcome);
@@ -5157,7 +5163,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
   function stageDispatch(runtime: ParentRuntime, subtasks: readonly LoopSubtaskDecision[], before: LoopPlusSchedulerSnapshot, requireAll = false) {
     const seqBefore = runtime.attemptSeq;
     const { tasks, gates, splitChildren } = expandSplitRepairs(subtasks, before, runtime);
-    const built = tasks.map((subtask, index) => toSpec(subtask, seqBefore + index + 1));
+    const built = tasks.map((subtask, index) => toSpec(runtime, subtask, seqBefore + index + 1));
     const specs = built.map((item) => item.spec);
     const dispatched = runtime.scheduler.dispatch(specs, { deferPromotion: true, afterReadyReviews: true, splitChildren });
     if (dispatched.rejected.length && (requireAll || dispatched.rejected.some(item => gates.has(item.subtaskId)))) {
@@ -5247,7 +5253,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return { decisions: dispatched.decisions, rejected: dispatched.rejected };
   }
 
-  function toSpec(subtask: LoopSubtaskDecision, attemptSeq: number): {
+  function toSpec(runtime: ParentRuntime, subtask: LoopSubtaskDecision, attemptSeq: number): {
     spec: {
       subtaskId: string;
       attemptId: string;
@@ -5256,11 +5262,14 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       requiresAcceptance?: boolean;
       conflictGroup?: string;
       writeFiles?: string[];
+      routeFingerprint?: string;
     };
     decision: LoopSubtaskDecision;
   } {
     const subtaskId = subtask.id?.trim() || buildSubtaskId(subtask.title);
     const attemptId = `lp${attemptSeq}-${subtaskId}`;
+    const route = resolveLoopPlusAttemptExecution(runtime, subtask);
+    const routeFingerprint = buildLoopSubtaskRouteFingerprint({ cli: route.cli, configId: route.configId, model: route.model });
     return {
       spec: {
         subtaskId,
@@ -5270,6 +5279,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
         dependsOn: [...(subtask.dependsOn ?? [])],
         conflictGroup: subtask.conflictGroup,
         writeFiles: subtask.writeFiles,
+        ...(routeFingerprint ? { routeFingerprint } : {}),
       },
       decision: { ...subtask, id: subtaskId, dependsOn: [...(subtask.dependsOn ?? [])] },
     };
@@ -5992,6 +6002,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           attemptId: record.attemptId,
           outcome: result.outcome,
           detail: result.detail,
+          failure: result.failure,
           onCompleted: handle.onCompleted,
         });
       }, (error: unknown) => {
@@ -6089,6 +6100,18 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     if (runtime.finishes.has(input.attemptId)) return;
     if (input.outcome === "failed") {
       input = { ...input, detail: normalizeLoopSubtaskFailure(input.detail) ?? "CLI 调用失败，未捕获具体错误。" };
+    }
+    if (input.failure) {
+      deps.log?.("loop-plus-subtask-failure", {
+        taskId: runtime.taskId,
+        subtaskId: input.subtaskId,
+        attemptId: input.attemptId,
+        code: input.failure.code,
+        category: input.failure.category,
+        retryDisposition: input.failure.retryDisposition,
+        ...(input.failure.routeFingerprint ? { routeFingerprint: input.failure.routeFingerprint } : {}),
+        ...(input.failure.providerEvent ? { providerEvent: input.failure.providerEvent } : {}),
+      });
     }
     const delivery: FinishDelivery = { input, parent: runtime.verifiedParentContext, retries: 0, reported: false,
       stage: "parent-read", startedAt: now() };
@@ -6275,6 +6298,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
       attemptId: input.attemptId,
       outcome: input.outcome,
       detail: input.detail,
+      failure: input.failure,
       orphaned: input.outcome === "unconfirmed",
     });
     if (!result.applied) {
@@ -6311,6 +6335,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
           attemptId: input.attemptId,
           outcome: input.outcome,
           detail: input.detail,
+          failure: input.failure,
           communicationFile: meta?.communicationFile,
         });
         delivery.reported = true;
@@ -6381,7 +6406,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     return meta;
   }
 
-  function checkpointAttemptCompletion(runtime: ParentRuntime, task: LoopTaskRecord, receipt: LoopPlusAttemptCompletionReceipt,
+  function checkpointAttemptCompletion(runtime: ParentRuntime, task: LoopTaskRecord, receipt: LoopPlusCompletionReceiptWithFailure,
     write: DecisionTaskStore["updateTask"], guarded: boolean): LoopTaskRecord {
     if (task.status === "completed" || invalidSnapshotReason(task)) return task;
     const durable = runtime.createScheduler({ snapshot: task.loopPlus }).snapshot();
@@ -6391,6 +6416,7 @@ export function createLoopPlusOrchestrationHost(deps: LoopPlusOrchestrationDeps)
     try {
       return updateTask(task.id, { loopPlusAttemptCompletionReceipts: [...previous, {
         subtaskId: receipt.subtaskId, attemptId: receipt.attemptId, detail: receipt.detail,
+        ...(receipt.failure ? { failure: receipt.failure } : {}),
       }] }, write);
     } catch (error) {
       if (guarded && (error instanceof OrdinaryUpdateIdentityLockBusy || error instanceof OrdinaryUpdateVersionChanged)) throw error;

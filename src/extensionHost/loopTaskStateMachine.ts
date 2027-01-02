@@ -437,6 +437,7 @@ function applyClassicLoopStop(context: LoopStopContext): LoopStopTransition {
     },
     patch: {
       status: "stopped",
+      routeCapabilityHold: undefined,
       ...clearedActiveSubtasks(),
       pendingClarification: undefined,
       subTasks: activity.subTasks,

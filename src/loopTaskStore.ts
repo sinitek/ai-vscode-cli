@@ -12,6 +12,7 @@ import {
   type CliName,
   type ThinkingMode,
 } from "./cli/types";
+import type { LoopRouteCapabilityBlock } from "./loopRouteCapabilityGuard";
 import { isTimestampWithinHistoryRetention } from "./historyRetention";
 import { logError } from "./logger";
 import {
@@ -41,6 +42,7 @@ import { readLoopSubtaskModeField, type LoopSubtaskMode } from "./loopPlusSubtas
 import { parseCliNameField } from "./subtaskCliRoute";
 import { INVALID_SUBTASK_CLI_ROUTE } from "./subtaskCliRoute";
 import { normalizeLoopSubtaskSession, readLoopContinuationSource, type LoopSubtaskSession } from "./loopSubtaskSession";
+import type { LoopSubtaskFailure } from "./loopSubtaskFailure";
 import type { LoopPlusSchedulerSnapshot } from "./loopPlusScheduler";
 import { mapLoopTaskStoreForStorage } from "./loopTaskRecordMapper";
 
@@ -134,7 +136,13 @@ export type LoopSubtaskRepairSource = {
   finishEventId: string;
 };
 
+export type LoopRouteCapabilityHold = Readonly<{
+  reason: "awaiting_route_change";
+} & Omit<LoopRouteCapabilityBlock, "hitCount">>;
+
 export type LoopSubtaskRecord = {
+  /** Classic child awaiting dispatch on a different capability route. */
+  routeCapabilityHold?: LoopRouteCapabilityHold;
   /** Unique current classic Loop invocation identity; absent on legacy records. */
   classicAttemptId?: string;
   classicAttemptPhase?: "launching" | "running" | "finishing";
@@ -162,6 +170,7 @@ export type LoopSubtaskRecord = {
   status: "pending" | "running" | "completed" | "skipped" | "blocked";
   summary?: string;
   executionFailure?: string;
+  failure?: import("./loopSubtaskFailure").LoopSubtaskFailure;
   /** Commit order of this member's latest classic Loop report, including manual continuations. */
   progressReportedAt?: number;
   communicationFile?: string;
@@ -234,6 +243,7 @@ export type LoopPlusAttemptCompletionReceipt = {
   subtaskId: string;
   attemptId: string;
   detail: string | null;
+  failure?: LoopSubtaskFailure;
 };
 
 export type LoopTaskRecord = {
@@ -287,6 +297,9 @@ export type LoopTaskRecord = {
   /** Native main execution binding; sessionId above remains the local tab/store key. */
   activeSubtaskId?: string | null;
   activeSubtaskIds?: string[];
+  /** Classic task-local route history, retained after resumption. */
+  routeCapabilityBlocks?: readonly LoopRouteCapabilityBlock[];
+  routeCapabilityHold?: LoopRouteCapabilityHold;
   subTasks: LoopSubtaskRecord[];
   rounds: LoopRoundRecord[];
   answerConclusion?: string;

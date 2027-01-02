@@ -199,7 +199,8 @@ test("uses the same completion lifecycle for automatic retries and manual subtas
   );
 
   assert.match(automaticSubtaskEntrySource, /executeLoopSubtaskWithRetry\(\{ \.\.\.options, signal \}, execution, startup\)/);
-  assert.match(automaticSubtaskRetrySource, /await finalizeLoopSubtaskRun\(\{[\s\S]*tabId: subtaskTarget\.tabId/);
+  assert.match(automaticSubtaskRetrySource, /const finalize = \(\) => finalizeLoopSubtaskRun\(\{[\s\S]*tabId: subtaskTarget\?\.tabId \?\? null/);
+  assert.match(automaticSubtaskRetrySource, /await retryClassicMainStorage\(finalize\);\s+else await finalize\(\);/);
   assert.match(automaticRetrySource, /markUndispatchedLoopSubtasksSkipped\(task, executionPlan\.groups\.slice\(groupIndex \+ 1\)\)/);
   assert.match(automaticRetrySource, /await waitForLoopSubtaskLaunchDelay\(launchDelayMs\)/);
   assert.match(automaticRetrySource, /const groupRuns: Array<Promise<LoopSubtaskRunResult>> = \[\]/);

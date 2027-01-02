@@ -18,7 +18,7 @@ import type { CliName, InteractiveMode, ThinkingMode } from "../cli/types";
 import { hasAssistantFinalConclusionAfterMessage } from "../finalConclusion";
 import { containsFinalAnswerTextMarker } from "../finalAnswerProtocol";
 import { buildHiddenRetryFailureMessage, getHiddenRetryDelayMs, resetHiddenRetryCountOnRecoveredReply } from "../hiddenRetry";
-import { normalizeLoopSubtaskFailure } from "../loopSubtaskFailure";
+import { createLoopSubtaskFailure, normalizeLoopSubtaskFailure, type LoopSubtaskFailure } from "../loopSubtaskFailure";
 import {
   buildNaturalLanguageHumanInteractionRequest,
   buildCodexHumanInteractionResolution,
@@ -1069,6 +1069,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       status: TaskRunStatus,
       failure?: string,
       holdVibeTurn = false,
+      structuredFailure?: LoopSubtaskFailure,
     ): TaskRunRecord | null => {
       if (completionSent) {
         return null;
@@ -1092,6 +1093,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
         durationMs: Math.max(0, endedAt - startedAt),
         status,
         ...(status === "error" && input.taskRole === "subtask" && failure ? { failureDetail: normalizeLoopSubtaskFailure(failure) } : {}),
+        ...(status === "error" && input.taskRole === "subtask" && structuredFailure ? { failure: structuredFailure } : {}),
         taskRole: input.taskRole,
         loopTaskId: input.loopTaskId,
         loopRound: input.loopRound,
@@ -1233,7 +1235,9 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       };
     };
 
-    const cleanupAfterRun = async (status: TaskRunStatus, userMessage?: string, failureDetail = userMessage): Promise<void> => {
+    const cleanupAfterRun = async (
+      status: TaskRunStatus, userMessage?: string, failureDetail = userMessage, failure?: LoopSubtaskFailure,
+    ): Promise<void> => {
       if (!isCurrentRunActive()) {
         return;
       }
@@ -1267,7 +1271,7 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
       if (!deferEndStatus && !holdVibeTurn) {
         sendRunStatusForTab(tabId, status);
       }
-      const taskRecord = appendCompletionMessageForTab(status, failureDetail, holdVibeTurn);
+      const taskRecord = appendCompletionMessageForTab(status, failureDetail, holdVibeTurn, failure);
       flushPersistForInteractiveRun();
       maybePersistLongTermMemoryFromRun({
         status,
@@ -2060,7 +2064,8 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
           lastFailureMessage: rawUserMessage,
           lastFailurePrefix: t("run.hiddenRetryLastErrorPrefix"),
         });
-        await cleanupAfterRun("error", userMessage, rawUserMessage);
+        await cleanupAfterRun("error", userMessage, rawUserMessage,
+          input.taskRole === "subtask" ? createLoopSubtaskFailure(info) : undefined);
         throw error;
       } finally {
         if (nativeChild && cli === "pi") {

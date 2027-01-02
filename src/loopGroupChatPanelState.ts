@@ -3,7 +3,7 @@ import { getLoopMainSubChatMainTitle, getLoopSubtaskDisplayTitle, type LoopMainA
 import { normalizeLoopPlusProgressPercent, normalizeLoopProgressPercent, type LoopRoundRecord, type LoopTaskRecord } from "./loopTaskStore";
 import { type LoopPlusPanelProjection } from "./webview/loopGroupChatPanelTypes";
 import { resolveLoopPlusDisplayPhase } from "./loopPlusDisplayPhase";
-import { projectLoopPlusPanel } from "./loopPlusPanelProjection";
+import { projectLoopPlusPanel, readLoopRouteCapabilityHold } from "./loopPlusPanelProjection";
 import type { LoopGroupChatPanelRound, LoopGroupChatPanelState } from "./webview/loopGroupChatPanelTypes";
 
 import { matchesRunningSubtaskTab, projectLiveLoopSubtasks, type LiveLoopSubtaskRun, type RunningSubtaskTab } from "./loopSubtaskActivity";
@@ -43,6 +43,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
 ): LoopGroupChatPanelState {
   const runningTaskIds = deps.collectRunningLoopTaskIds();
   const controlState = resolveLoopTaskRunControlState(task, runningTaskIds);
+  const routeCapabilityHold = readLoopRouteCapabilityHold((task as unknown as Record<string, unknown>).routeCapabilityHold);
   const loopPlus = projectLoopPlusPanel(
     task,
     deps.getActiveReviewEventIds?.(task.id) ?? [],
@@ -82,6 +83,7 @@ export function buildLoopGroupChatPanelStateWithDeps(
       : {}),
     parsedHistory: { source: chatMarkdown, segments },
     ...(loopPlus ? { loopPlus } : {}),
+    ...(routeCapabilityHold ? { routeCapabilityHold } : {}),
     ...(mainActivity ? { mainActivity } : {}),
     task: {
       id: task.id,
