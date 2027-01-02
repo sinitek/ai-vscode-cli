@@ -89,6 +89,13 @@ export type VibeDelegationRunValidation =
       code: "STALE_OPTIONS" | "INVALID_OPTION" | "TARGET_UNAVAILABLE";
       reason: string;
       options: VibeDelegationOptions;
+    }
+  | {
+      ok: false;
+      code: "UNSUPPORTED_CAPABILITY";
+      capability: "thinkingMode";
+      reason: string;
+      options: VibeDelegationOptions;
     };
 
 export type VibeDelegationCapabilityService = {

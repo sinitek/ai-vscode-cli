@@ -114,14 +114,32 @@ manager 的配置指纹检查先于各 CLI 的 canReuse；stop 仅委托原生�
 
 | CLI | 当前执行模式 | 会话续接 | 主要实现 |
 | --- | --- | --- | --- |
-| Codex | 交互式 + 一次性 | 支持 | `src/interactive/codexRunner.ts`、`src/cli/commandRunner.ts` |
-| Claude | 交互式 + 一次性 | 支持 | `src/interactive/claudeRunner.ts`、`src/interactive/metaStore.ts` |
+| Codex | 交互式 | 支持 | `src/interactive/codexRunner.ts`、`src/interactive/manager.ts` |
+| Claude | 交互式 | 支持 | `src/interactive/claudeRunner.ts`、`src/interactive/metaStore.ts` |
 | OpenCode | one-shot / 并行 `opencode run --auto [message..]` | 支持统一 UI、配置读取与本地会话存档；当前不走交互 Runner | `src/cli/commandRunner.ts` |
 | Grok Build | 长驻 ACP `grok --no-auto-update agent stdio` | `loadSession` 为真时按 `sessionId/cwd/mcpServers` 续接，否则新建 ACP 会话并保留插件本地记录 | `src/interactive/grokRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/promptInteractiveRuntime.ts`、`src/config/grokConfig.ts` |
 | DeepSeek Harness | 长驻 ACP `dsh --profile acp` | ACP UUID 用 `session/resume` 续接。不发送 `session/load`。插件 `local_` id 不是恢复 id；每个会话的 ACP 持久化目录按稳定会话标识复用，不能按关闭后变化的 Tab ID 隔离 | `src/interactive/dshRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/interactiveTurnDsh.ts`、`src/extensionHost/dshInteractiveLaunch.ts`、`src/config/dshConfig.ts` |
 | Kimi Code | 长驻 ACP `kimi acp` | 通过 `session/resume` 续接；不发送 `session/load`、`session/fork`、`session/delete` | `src/interactive/kimiRunner.ts`、`src/extensionHost/interactiveTurnKimi.ts`；完整版本/协议事实见 Kimi 专题 |
 | ZCode | 长驻 ZCode Protocol 1 `zcode app-server --stdio --mode yolo` | 使用 `session/create` / `session/resume` 与 `session/close` | `src/interactive/zcodeRunner.ts`、`src/extensionHost/interactiveTurnZcode.ts` |
 | Pi | CLI/profile 注册及普通聊天面板 launch/turn 已接入 JSONL RPC runner；模型/thinking、用量、追加和手动 native compact 已连接 | runner 接受显式 `--session <path>`；Pi CLI 管理 session 文件与 ID，插件按当前 profile 隔离恢复 | `src/config/piConfig.ts`、`src/interactive/piRpcClient.ts`、`src/interactive/piRunner.ts`、`src/interactive/manager.ts`、`src/extensionHost/interactiveTurnPi.ts`、`src/contextCompactionRunner.ts` |
+
+### CLI 策略能力边界
+
+下表描述插件当前执行路径的静态策略。`不支持`指相应能力查询返回明确的 unsupported 结果；目标配置、CLI 安装状态或原生广告缺失属于运行条件，不能据此推断 CLI 静态不支持。
+
+| 能力 | 静态支持范围 | 条件与边界 | 直接依据 |
+| --- | --- | --- | --- |
+| prompt 执行模式 | Codex、Claude、Grok、DSH、Kimi Code、ZCode、Pi 为交互式；OpenCode 为 one-shot 或 parallel | OpenCode 不支持 interactive，首次主任务要求交互模式时会在启动前以 `CLI_CAPABILITY_UNSUPPORTED` 拒绝。其它七个 CLI 当前策略不提供 one-shot / parallel 模式 | `src/cli/cliExecutionPolicy.ts`、`src/extensionHost/promptExecutionShared.ts` |
+| 会话生命周期 | 八个 CLI 均有当前模式对应的会话记录或恢复路径 | 前七个交互 Runner 由 `InteractiveRunnerManager` 按 CLI 与 session 管理；OpenCode 保留统一 UI 与本地会话存档，执行仍走 one-shot / parallel，不等于有交互 Runner | `src/interactive/manager.ts`、本节上表 |
+| 模型选择 | 普通模型选择支持 Codex、Grok、DSH、Kimi Code、ZCode；Loop 角色模型选择另支持 OpenCode、Pi | Claude 不提供插件模型选择器，模型跟随其配置。OpenCode 与 Pi 的模型能力按配置或原生状态取得；无可用模型是当前配置/运行态缺失，不是静态 CLI unsupported | `src/extensionHost/cliModelSelectionStrategies.ts`、`src/test/extensionHost/cliModelSelectionStrategies.test.ts` |
+| 模型导入 | 八个 CLI 均注册 provider/model discovery 与导入策略 | provider 缺 URL、凭据或必要配置时该 provider 不可用；未知或不兼容协议会对该 provider 的 discovery/import 返回 unsupported，并附原因。缺少凭据本身不等同协议不支持 | `src/config/modelimportplatformstrategies.ts`、`src/test/config/modelimportplatformstrategies.test.ts` |
+| 全局 Skills 目录管理 | 八个 CLI 均支持 list、open、copy、delete、install | Pi 指向所选 Agent 的 `skills/` 目录；其余目录按各 CLI home / XDG 配置位置解析。该目录管理能力不证明 CLI 对所有上下文自动加载技能 | `src/config/cliGlobalSkills.ts`、`src/test/config/cliGlobalSkills.test.ts` |
+| Tab 任务摘要 | 八个 CLI 均有摘要生成策略 | 摘要调用独立受限执行；配置或 CLI 调用失败、空结果、超时会保留缺失/旧摘要，不把失败归类为 CLI 静态 unsupported | `src/extensionHost/conversationTaskSummaryStrategies.ts`、`src/test/session/conversationTaskSummary.test.ts` |
+| 上下文压缩 | Codex、Claude、OpenCode、Grok、Kimi Code、ZCode、Pi；DSH 静态不支持当前插件压缩策略 | 自动压缩还受 CLI 策略与宿主可用性约束。OpenCode 虽有压缩策略，但需要可用交互 host；host 缺失时本次执行拒绝/不启动压缩 | `src/contextCompactionRunner.ts`、`src/cli/cliExecutionPolicy.ts`、`src/test/core/contextCompactionRunner.test.ts` |
+| Vibe 委派 | 八个 CLI 都进入目标能力查询 | 目标必须已安装、启用且当前可用，并有可解析配置。原生模型/思考选项按当前配置或会话快照投影；状态为 unknown 表示尚未核实，status 为 unsupported 才表示原生模型明确不支持思考档位 | `src/extensionHost/vibeDelegationCapabilities.ts`、`src/extensionHost/vibeDelegationNativeOptions.ts`、`src/test/extensionHost/vibeDelegationCapabilities.test.ts` |
+| Loop+ 并行验收 | Codex、Grok、Pi | 其它 CLI 返回 `unverified-cli` 并回到主任务验收。支持 CLI 仍需当前主任务、session、runner、模型和配置身份一致；绑定缺失或路由变化属于本次不可用，不改变静态支持结果 | `src/loopplusclonereview.ts`、`src/extensionHost/loopPlusReviewRoutes.ts`、`src/test/extensionHost/loopPlusReviewRoutes.test.ts` |
+
+CLI 策略能力按 feature 询问，不能将某项能力推广为整 CLI 的总支持标签。比如 OpenCode 不支持交互模式但支持 one-shot/parallel；DSH 能管理全局 Skills 和生成任务摘要，但当前没有压缩策略；Loop+ reviewer 只支持 Codex、Grok、Pi。运行时 options 若没有原生公布某个模型/档位，记录为未公告或未知并保持原生默认，不伪造支持；配置缺项则提示/禁用该 provider 或目标；仅静态策略明确拒绝时才标为 CLI unsupported。
 
 ### 分组切换安装检查
 

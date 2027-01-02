@@ -184,7 +184,7 @@
       "id": "plugin.local_cli",
       "name": "本地 AI CLI",
       "kind": "resource",
-      "description": "插件调用的本地命令行 AI 工具，包括 Codex、Claude、OpenCode、官方 Grok Build、DeepSeek-Harness、Kimi Code、ZCode 和 Pi；命令、参数、会话和输出解析由服务层处理。CLI_LIST 顺序为 codex、claude、opencode、grok、dsh、kimi-code、zcode、pi。ZCode 0.17.0 走独立 ZCode Protocol（zcode app-server --stdio），不是 ACP，也不是 JSON-RPC 2.0；免审批是 --mode yolo；思考只下发 session 快照 advertised 的 thoughtLevel；session/compact 是原生压缩。GLM 自定义供应商使用 openai-chat-completions 与调用方给定的模型 ID、Base URL。配置页「安装」只复制 getCliInstallCommand 的同一条命令，不在配置页执行安装。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。 Pi 使用 canonical 包 @earendil-works/pi-coding-agent 1.10.0，安装命令为 npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest。Pi 通过 PI_CODING_AGENT_DIR 选择 Agent 目录、--session-dir 选择 Session 目录，并以 JSONL RPC 管理原生会话、模型与 thinking。profile schemaVersion 2 支持原生 models.json、settings.json、mcp.json 与 Agent 目录，保留旧 model/thinking 启动覆盖并忽略旧 sessionDir。认证由 Pi 原生文件管理。宿主固定 ~/.pi/session，按档案、工作区、对话或任务/attempt 分区。 Loop 采用显式或已保存的 Pi 原生 thinking 档位，缺省继承 Pi 档案。面板流式正文在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。stats 缺少 contextUsage 时保持未知。Pi 原生临近上限压缩由 set_auto_compaction 控制。手动与插件成功后自动压缩共用原会话 RPC compact。插件自动压缩要求全局开关开启、存在交互宿主、任务成功且执行严格超过 5 分钟，宿主超时为 3 分钟。PI-10 复用 Codex 当前 Responses 配置映射到 Pi 原生 openai-responses provider/auth，模型为 codex-proxy/gpt-6.1-sol，两个隔离 RPC 进程真实模型调用成功。实测 thinking 为 off/minimal/low/medium/high。128000 contextWindow 是 Pi 自定义模型默认 metadata，服务端上限和价格未验证。Pi 原生 CLI 验证和 PI-08 正常面板验证已完成。Vibe 成功后同会话压缩和排队交接通过隔离开发宿主验证。",
+      "description": "插件调用的本地命令行 AI 工具，包括 Codex、Claude、OpenCode、官方 Grok Build、DeepSeek-Harness、Kimi Code、ZCode 和 Pi；命令、参数、会话和输出解析由服务层处理。CLI_LIST 顺序为 codex、claude、opencode、grok、dsh、kimi-code、zcode、pi。ZCode 0.17.0 走独立 ZCode Protocol（zcode app-server --stdio），不是 ACP，也不是 JSON-RPC 2.0；免审批是 --mode yolo；思考只下发 session 快照 advertised 的 thoughtLevel；session/compact 是原生压缩。GLM 自定义供应商使用 openai-chat-completions 与调用方给定的模型 ID、Base URL。配置页「安装」只复制 getCliInstallCommand 的同一条命令，不在配置页执行安装。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。Kimi Code 走官方 ACP：`kimi acp`，args 只允许 --region；新档案默认模型 kimi-k3.1-pro，界面显示名 kimi；凭据只来自 ~/.kimi-code/config.toml 或 KIMI_MODEL_* 环境变量，插件不注入密钥并剥离其它 CLI 的 *_API_KEY；thinking 只下发 ACP 广告值（off/low/medium/high/xhigh/max 的子集，env-only 只有 off/on），不改写 ultra；session/resume 只在持有 session_ 前缀 id 时使用，不发送 session/load、session/fork、session/delete；ACP 无独立 session/compact RPC；compactSession 确认 compact 命令广告后在原会话经 session/prompt 发送 /compact，等待当前操作开始、真实完成及正常 RPC 结果，失败或取消不成功，加入已有全局执行后自动压缩。Grok 由已有 GrokInteractiveRunner 走长驻 ACP stdio。dsh 交互主路径是 dsh --profile acp，不使用 session/load。可执行模型必须是配置数组中的完整 id；默认范例 id 为 deepseek-v4.1-flash，模型 id 按 endpoint 要求原样配置，旧 profile 不自动增删前缀。DSH 凭据默认引用 SINITEK_DSH_API_KEY，也可由 profile 根级 apiKey 通过插件注入同名子进程环境；密钥不进入 RPC。未配置模型不能执行。原生 compaction 不支持。实际所选模型（未显式选择时为默认模型）的 api_key 非空或 env_key 指向的环境变量非空时跳过 authenticate，直接 session/new；否则才按 authMethods 选择认证。返回的 ACP session id 接管 local_ 会话，之后用 session/load 续聊；同一进程的后续 prompt 复用 runner。有正文且 stopReason 为 end_turn 时正常结束；部分正文后收到 RPC error 仍为失败。遇到 Grok 不支持的 Responses 流事件时，从 error.data 或失败 retry_state 提取事件，提示改用服务支持的 chat_completions，标记 GROK_RESPONSES_STREAM_INCOMPATIBLE 停止无效重试并淘汰故障 runner，不根据模型名称自动改写协议。启动为 `grok --no-auto-update --permission-mode bypassPermissions agent stdio`。选中模型在 agent 与 stdio 之间追加 `--model`，空模型省略。思考可选到 max/ultra，ultra 下发为 max。session/update 与 session/prompt 结果走 rawStreamDelta。`session/new` 与 `session/load` 仍带 `_meta.yoloMode: true`。initialize 的 terminal 与 fs 能力为 false，避免 grok 把命令转成客户端 `terminal/create`。会话、模型、命令修复、面板、工作区设置和命令面板不再维护排除 grok 的平行名单。 Pi 使用 canonical 包 @earendil-works/pi-coding-agent 1.10.0，安装命令为 npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest。Pi 通过 PI_CODING_AGENT_DIR 选择 Agent 目录、--session-dir 选择 Session 目录，并以 JSONL RPC 管理原生会话、模型与 thinking。profile schemaVersion 2 支持原生 models.json、settings.json、mcp.json 与 Agent 目录，保留旧 model/thinking 启动覆盖并忽略旧 sessionDir。认证由 Pi 原生文件管理。宿主固定 ~/.pi/session，按档案、工作区、对话或任务/attempt 分区。 Loop 采用显式或已保存的 Pi 原生 thinking 档位，缺省继承 Pi 档案。面板流式正文在 message_update 的 assistantMessageEvent.type === \"text_delta\" 时读取该对象的 delta 字段。prompt 回执 disposition=handled 时直接完成。已启动的任务等待 agent_settled，跨过 120 秒或收到 compaction_end 时继续持有原回合。stats 缺少 contextUsage 时保持未知。Pi 原生临近上限压缩由 set_auto_compaction 控制。手动与插件成功后自动压缩共用原会话 RPC compact。插件自动压缩要求全局开关开启、存在交互宿主、任务成功且执行严格超过 5 分钟，宿主超时为 3 分钟。PI-10 复用 Codex 当前 Responses 配置映射到 Pi 原生 openai-responses provider/auth，模型为 codex-proxy/gpt-6.1-sol，两个隔离 RPC 进程真实模型调用成功。实测 thinking 为 off/minimal/low/medium/high。128000 contextWindow 是 Pi 自定义模型默认 metadata，服务端上限和价格未验证。Pi 原生 CLI 验证和 PI-08 正常面板验证已完成。Vibe 成功后同会话压缩和排队交接通过隔离开发宿主验证。各 CLI 的运行模式、参数、交互回合、配置、模型导入、模型选择、全局 Skills、上下文压缩和 Loop+ review 能力按具体 feature 查询，返回 supported 或带 reason 的 unsupported；功能 unsupported 只表示静态策略未实现或未验证，配置缺失、命令不可用、原生能力未公告和会话条件不满足沿各自运行态状态处理。",
       "status": "active",
       "aliases": [
         "codex",
@@ -1211,7 +1211,7 @@
       "id": "plugin.rule.vibe_delegation_discovery_and_options",
       "name": "Vibe 能力查询独立于执行授权",
       "kind": "business_rule",
-      "description": "vibe_list_clis 按 CLI_LIST 枚举全部注册目标，保留已知不可用条目及原因。设置停用、命令无法解析或缺少可读且已确认的激活档案时标记 unavailable。查询可读取组合根提供的只读目标限制。仅在 CLI、工作区、配置命令、实际命令、档案及修订均匹配且限制适用于所有授权级别时，以该原因标记 unavailable。DSH 适配器仅为可解析的官方 @deepseek-ai/dsh 0.2.2-rc.5 命令提供只读计划，无写入计划。仅部分权限有计划时，查询维持 pending_verification。没有任何计划且限制与当前身份匹配时，查询以适配器公开原因标记 unavailable。两种状态均可保留 DSH 条目和匹配的模型与力度候选。命令和档案就绪且无其他已知阻断时，限制身份不匹配或只覆盖部分授权级别均保留 pending_verification。vibe_get_options 按激活档案及匹配快照投影普通 Vibe 的模型、默认或固定值及力度。选项只能收紧执行状态，已知不可用仍可返回匹配候选。原生力度未公告时禁用候选且无当前有效力度，有效公告有候选或为空均维持原执行状态。Kimi Code、ZCode 和 Pi 的 requiresSessionVerification 指目标新会话的模型和力度复核，执行权限由独立门禁校验。Codex 空串默认值用于描述继承，执行通过省略模型参数沿用默认。查询只读本地元数据和已有快照，不启动子任务。修订涵盖工作区、档案、快照及投影状态。validateRun 按顺序检查参数、修订与目标状态，分别返回 INVALID_OPTION、STALE_OPTIONS 或 TARGET_UNAVAILABLE；待核验的目标可通过参数校验，继续接受执行权限检查。",
+      "description": "vibe_list_clis 按 CLI_LIST 枚举全部注册目标，保留已知不可用条目及原因。设置停用、命令无法解析或缺少可读且已确认的激活档案时标记 unavailable。查询可读取组合根提供的只读目标限制。仅在 CLI、工作区、配置命令、实际命令、档案及修订均匹配且限制适用于所有授权级别时，以该原因标记 unavailable。DSH 适配器仅为可解析的官方 @deepseek-ai/dsh 0.2.2-rc.5 命令提供只读计划，无写入计划。仅部分权限有计划时，查询维持 pending_verification。没有任何计划且限制与当前身份匹配时，查询以适配器公开原因标记 unavailable。两种状态均可保留 DSH 条目和匹配的模型与力度候选。命令和档案就绪且无其他已知阻断时，限制身份不匹配或只覆盖部分授权级别均保留 pending_verification。vibe_get_options 按激活档案及匹配快照投影普通 Vibe 的模型、默认或固定值及力度。选项只能收紧执行状态，已知不可用仍可返回匹配候选。原生力度未公告时禁用候选且无当前有效力度，有效公告有候选或为空均维持原执行状态。Kimi Code、ZCode 和 Pi 的 requiresSessionVerification 指目标新会话的模型和力度复核，执行权限由独立门禁校验。Codex 空串默认值用于描述继承，执行通过省略模型参数沿用默认。查询只读本地元数据和已有快照，不启动子任务。修订涵盖工作区、档案、快照及投影状态。validateRun 按顺序检查参数、修订与目标状态，分别返回 INVALID_OPTION、STALE_OPTIONS、UNSUPPORTED_CAPABILITY 或 TARGET_UNAVAILABLE；原生 thinking 明确不支持时返回 UNSUPPORTED_CAPABILITY，目标缺少配置、未安装、停用或不可用仍返回 TARGET_UNAVAILABLE；待核验的目标可通过参数校验，继续接受执行权限检查。",
       "status": "active",
       "applies_to": [
         "plugin.vibe_cli_delegation",
@@ -10226,6 +10226,100 @@
         {
           "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
           "anchor": "Codex 完成快照与经典 Loop 决策回执"
+        }
+      ]
+    },
+    {
+      "id": "plugin.rule.cli_capability_result_contract",
+      "name": "CLI 功能能力结果按功能与条件区分",
+      "kind": "business_rule",
+      "description": "能力 Facade 和策略表按具体 CLI 与 feature 返回判别结果，supported=true 表示当前适配器已实现并接通该功能，supported=false 只在静态策略未实现或未验证时携带稳定 reason。运行模式和 prompt 参数在 CLI 启动前以 CLI_CAPABILITY_UNSUPPORTED 拒绝；交互回合、runner 生命周期、配置、模型选择、模型导入、全局 Skills 和上下文压缩分别由各自策略报告，不把某个 feature 的结果推广为整 CLI 的总支持。模型导入对未知 provider 协议返回 provider 级 unsupported，缺少凭据或档案、命令不可解析、CLI 停用、原生选项未公告、会话或交互宿主缺失属于配置或运行态条件，不能改写为 CLI unsupported。Vibe 委派保留 unknown、明确 unsupported 与目标 unavailable 的区别，thinking 明确不支持时 validateRun 返回 UNSUPPORTED_CAPABILITY；Loop+ clone review 仅对已核验的 Codex、Grok、Pi 提供 route，其它 CLI 返回 unverified-cli 并回退主任务验收。",
+      "status": "active",
+      "applies_to": [
+        "plugin.local_cli",
+        "plugin.cli_session",
+        "plugin.config_profile",
+        "plugin.vibe_cli_delegation"
+      ],
+      "source_refs": [
+        {
+          "path": ".ch/docs/design-docs/vscode-cli-extension-runtime.md",
+          "anchor": "CLI 共享核心与平台策略边界"
+        },
+        {
+          "path": "src/cli/types.ts",
+          "anchor": "CliCapabilityResult"
+        },
+        {
+          "path": "src/cli/cliExecutionPolicy.ts",
+          "anchor": "getCliExecutionCapability"
+        },
+        {
+          "path": "src/cli/cliRunArgStrategies.ts",
+          "anchor": "getCliRunArgCapability"
+        },
+        {
+          "path": "src/extensionHost/interactiveTurnStrategy.ts",
+          "anchor": "resolveInteractiveTurnCapability"
+        },
+        {
+          "path": "src/interactive/runnerLifecycleStrategies.ts",
+          "anchor": "getInteractiveRunnerLifecycleCapability"
+        },
+        {
+          "path": "src/config/cliRuntimeConfigStrategies.ts",
+          "anchor": "CliRuntimeConfigStrategy"
+        },
+        {
+          "path": "src/config/modelimportplatformstrategies.ts",
+          "anchor": "MODEL_IMPORT_PLATFORM_STRATEGIES"
+        },
+        {
+          "path": "src/config/cliGlobalSkills.ts",
+          "anchor": "getCliGlobalSkillsCapability"
+        },
+        {
+          "path": "src/contextCompactionRunner.ts",
+          "anchor": "getContextCompactionCapability"
+        },
+        {
+          "path": "src/extensionHost/promptExecutionShared.ts",
+          "anchor": "resolvePromptRuntimeCapability"
+        },
+        {
+          "path": "src/extensionHost/vibeDelegationCapabilities.ts",
+          "anchor": "validateRun"
+        },
+        {
+          "path": "src/extensionHost/loopPlusReviewRoutes.ts",
+          "anchor": "readCapability"
+        },
+        {
+          "path": "src/test/cli/cliExecutionPolicy.test.ts"
+        },
+        {
+          "path": "src/test/cli/cliRunArgStrategies.test.ts"
+        },
+        {
+          "path": "src/test/config/cliruntimeconfigstrategies.test.ts"
+        },
+        {
+          "path": "src/test/config/modelimportplatformstrategies.test.ts"
+        },
+        {
+          "path": "src/test/config/cliGlobalSkills.test.ts"
+        },
+        {
+          "path": "src/test/core/contextCompactionRunner.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/interactiveTurnStrategy.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/vibeDelegationCapabilities.test.ts"
+        },
+        {
+          "path": "src/test/extensionHost/loopPlusReviewRoutes.test.ts"
         }
       ]
     },

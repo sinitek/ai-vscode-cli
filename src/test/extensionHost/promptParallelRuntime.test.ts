@@ -267,7 +267,14 @@ test("rejects unsupported parallel runtime CLIs before starting a run", async ()
 
   await assert.rejects(
     harness.host.runPromptParallel(createPromptInput(), createTarget({ cli: "codex" })),
-    /parallel-run-unsupported:codex/,
+    (error) => {
+      assert.match(String(error), /parallel-run-unsupported:codex/);
+      assert.equal((error as { code?: string }).code, "CLI_CAPABILITY_UNSUPPORTED");
+      assert.deepEqual((error as { capability?: unknown }).capability, {
+        supported: false, cli: "codex", mode: "parallel", reason: "execution-mode-unsupported",
+      });
+      return true;
+    },
   );
 
   assert.deepEqual(harness.taskRuns, []);

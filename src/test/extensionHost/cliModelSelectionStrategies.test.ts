@@ -94,6 +94,41 @@ test("registry covers CLI_LIST and does not read injected ports while it is crea
   assert.equal(strategies.opencode.resolveStoreConfigKey(undefined), null);
 });
 
+test("model selection strategies expose supported and unsupported feature results for every CLI", () => {
+  const strategies = createStrategies(new Map());
+  const expected: Record<CliName, {
+    modelSelection: boolean;
+    loopRoleModelSelection: boolean;
+  }> = {
+    codex: { modelSelection: true, loopRoleModelSelection: true },
+    claude: { modelSelection: false, loopRoleModelSelection: false },
+    opencode: { modelSelection: false, loopRoleModelSelection: true },
+    grok: { modelSelection: true, loopRoleModelSelection: true },
+    dsh: { modelSelection: true, loopRoleModelSelection: true },
+    "kimi-code": { modelSelection: true, loopRoleModelSelection: true },
+    zcode: { modelSelection: true, loopRoleModelSelection: true },
+    pi: { modelSelection: false, loopRoleModelSelection: true },
+  };
+
+  for (const cli of CLI_LIST) {
+    const modelResult = strategies[cli].getCapability("model-selection");
+    assert.equal(modelResult.cli, cli);
+    assert.equal(modelResult.feature, "model-selection");
+    assert.equal(modelResult.supported, expected[cli].modelSelection, cli);
+    if (!modelResult.supported) {
+      assert.equal(modelResult.reason, "unsupported-by-cli", cli);
+    }
+
+    const loopResult = strategies[cli].getCapability("loop-role-model-selection");
+    assert.equal(loopResult.cli, cli);
+    assert.equal(loopResult.feature, "loop-role-model-selection");
+    assert.equal(loopResult.supported, expected[cli].loopRoleModelSelection, cli);
+    if (!loopResult.supported) {
+      assert.equal(loopResult.reason, "unsupported-by-cli", cli);
+    }
+  }
+});
+
 test("strategy module does not import host side effects", () => {
   const source = fs.readFileSync(require.resolve("../../extensionHost/cliModelSelectionStrategies"), "utf8");
   assert.equal(/require\((["'])vscode\1\)/.test(source), false);
@@ -612,6 +647,17 @@ test("host delegates four CLIs, persists through the host, and isolates Grok pro
       openCodeMainModelSelected: null,
       openCodeSubtaskModelSelected: null,
     },
+  });
+  assert.deepEqual(host.getCliModelSelectionCapability("claude", "model-selection"), {
+    supported: false,
+    cli: "claude",
+    feature: "model-selection",
+    reason: "unsupported-by-cli",
+  });
+  assert.deepEqual(host.getCliModelSelectionCapability("opencode", "loop-role-model-selection"), {
+    supported: true,
+    cli: "opencode",
+    feature: "loop-role-model-selection",
   });
   assert.equal(host.getActiveConfigIdForCli("grok"), "profile");
   assert.equal(host.getActiveConfigIdForCli("codex"), "profile");

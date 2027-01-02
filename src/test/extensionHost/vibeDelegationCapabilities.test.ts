@@ -301,6 +301,50 @@ test("native capability projection distinguishes unknown and explicitly empty se
   assert.deepEqual(empty.thinkingMode.options, []);
 });
 
+test("native thinking support is reported separately from an invalid selection", async () => {
+  const profile = { cli: "kimi-code" as const, workspaceKey: "kimi-unsupported", configId: "profile", profileRevision: "p1" };
+  const target = {
+    ...profile,
+    capability: {
+      cli: profile.cli, displayName: "Kimi Code", enabled: true, installed: true, active: true,
+      availability: "pending_verification" as const,
+    },
+  };
+  const turn = {
+    profile,
+    isCurrent: () => true,
+    readSelection: async () => ({ ready: true, configId: profile.configId, revision: profile.profileRevision }),
+  };
+  publishVibeDelegationNativeOptions(turn, { tabId: "kimi-unsupported", sessionId: "unsupported-session", freshSession: true }, {}, () => true, () => ({
+    model: "model", modelOptions: [{ value: "model", label: "Model" }],
+    thinkingMode: null, thinkingLevels: [], thinkingStatus: "unsupported",
+  }));
+  const service = createVibeDelegationCapabilities({
+    async readTarget() { return target; },
+    async readOptions(owner, input) {
+      return projectVibeDelegationNativeOptions(owner, { ...input, cli: "kimi-code" }, {
+        models: ["model"], labels: {}, selected: "model", defaultModel: "model", thinkingPreference: () => "high",
+      });
+    },
+  });
+  const options = await service.getOptions({ cli: "kimi-code" });
+  assert.equal(options.thinkingMode.status, "unsupported");
+  assert.equal(options.thinkingMode.reason, "当前原生模型不支持设置思考力度。");
+
+  const inherited = await service.validateRun({ cli: "kimi-code", revision: options.revision });
+  assert.ok(inherited.ok);
+  if (inherited.ok) assert.equal(inherited.thinkingMode, null);
+
+  const unsupported = await service.validateRun({ cli: "kimi-code", revision: options.revision, thinkingMode: "high" });
+  assert.equal(!unsupported.ok && unsupported.code, "UNSUPPORTED_CAPABILITY");
+  if (!unsupported.ok && unsupported.code === "UNSUPPORTED_CAPABILITY") {
+    assert.equal(unsupported.capability, "thinkingMode");
+    assert.equal(unsupported.reason, options.thinkingMode.reason);
+  }
+  const stale = await service.validateRun({ cli: "kimi-code", revision: "old-revision", thinkingMode: "high" });
+  assert.equal(!stale.ok && stale.code, "STALE_OPTIONS");
+});
+
 test("Pi native model labels and advertised max level retain ultra as a native mapping", () => {
   const turn = {
     profile: { cli: "pi" as const, workspaceKey: "workspace", configId: "profile", profileRevision: "profile-revision" },

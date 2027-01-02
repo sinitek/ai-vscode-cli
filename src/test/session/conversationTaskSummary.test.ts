@@ -13,7 +13,7 @@ import {
   normalizeConversationTaskSummary,
 } from "../../conversationTaskSummary";
 import { createSessionTabsController, type ConversationTabRecord, type ConversationTabsState, type PendingSessionDraft } from "../../sessionTabs";
-import { createCliRecord } from "../../cli/types";
+import { CLI_LIST, createCliRecord } from "../../cli/types";
 import { createConversationTabSelectionDrafts } from "../../conversationTabConfiguration";
 import type { SessionStore } from "../../sessionStore";
 import type { WorkspaceSettings } from "../../workspaceSettingsStore";
@@ -22,6 +22,7 @@ import { installVscodeMock } from "../vscodeMock";
 
 installVscodeMock();
 const { captureConversationTaskSummaryExecution } = require("../../extensionHost/conversationTaskSummary") as typeof import("../../extensionHost/conversationTaskSummary");
+const { getConversationTaskSummaryCapability } = require("../../extensionHost/conversationTaskSummaryStrategies") as typeof import("../../extensionHost/conversationTaskSummaryStrategies");
 
 const pause = (milliseconds = 10): Promise<void> => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -49,6 +50,16 @@ function createCoordinator(timeoutMs = 100, queueOptions: Parameters<typeof crea
   });
   return { coordinator, tabs, drafts, sessions, setWorkspace: (key: string) => { workspace = key; }, publishes: () => publishes };
 }
+
+test("task summary capability resolves a strategy for every supported CLI", () => {
+  for (const cli of CLI_LIST) {
+    const capability = getConversationTaskSummaryCapability(cli);
+    assert.equal(capability.supported, true, cli);
+    assert.equal(capability.cli, cli);
+    assert.equal(capability.feature, "conversation-task-summary");
+    if (capability.supported) assert.equal(typeof capability.strategy, "function", cli);
+  }
+});
 
 test("normalizes only AI text, caps Unicode code points, and bounds the request", () => {
   assert.equal(normalizeConversationTaskSummary("  修复  登录\n流程  "), "修复 登录 流程");

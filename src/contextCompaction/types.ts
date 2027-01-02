@@ -144,6 +144,19 @@ export type ContextCompactionRunDeps = {
 
 export type ContextCompactionStrategyCli = Exclude<CliName, "dsh">;
 
+/** Explicit support result for callers that need to distinguish an unimplemented CLI. */
+export type ContextCompactionCapability =
+  | Readonly<{
+      supported: true;
+      cli: ContextCompactionStrategyCli;
+      strategy: ContextCompactionStrategy;
+    }>
+  | Readonly<{
+      supported: false;
+      cli: CliName;
+      reason: "not-implemented";
+    }>;
+
 export type ContextCompactionPreparedRun = {
   cli: CliName;
   tabId: string | null;

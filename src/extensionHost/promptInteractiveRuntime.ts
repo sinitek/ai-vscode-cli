@@ -64,7 +64,12 @@ import { createSubagentProgressController, type SubagentProgressLabels } from ".
 import { projectTraceMessage, type TraceMessageKind } from "../traceDisplay";
 import type { ChatMessage } from "../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
-import type { InteractiveTabRun, PromptRunExecutionOptions } from "./promptExecutionShared";
+import {
+  createUnsupportedPromptRuntimeError,
+  resolvePromptRuntimeCapability,
+  type InteractiveTabRun,
+  type PromptRunExecutionOptions,
+} from "./promptExecutionShared";
 import { createInteractiveLaunchStrategies, isInteractiveLaunchCli, type InteractiveLaunchDeps } from "./interactiveLaunchStrategy";
 import { createInteractiveTurnStrategies, runInteractiveTurn, type InteractiveAssistantChunkOptions } from "./interactiveTurnStrategy";
 import { captureVibeDelegationNativeTurn, type VibeDelegationNativeTurn } from "./vibeDelegationNativeOptions";
@@ -251,7 +256,19 @@ export function createPromptInteractiveRuntimeHost(deps: PromptInteractiveRuntim
     }
     if (isPreparationAborted()) return;
     const cli = target.cli;
-    if (!isInteractiveLaunchCli(cli, launchStrategies)) throw new Error(`interactive-runner-unsupported:${cli}`);
+    if (!isInteractiveLaunchCli(cli, launchStrategies)) {
+      const capability = resolvePromptRuntimeCapability(cli, "interactive", false);
+      if (!capability.supported) {
+        throw createUnsupportedPromptRuntimeError(capability, `interactive-runner-unsupported:${cli}`);
+      }
+      throw createUnsupportedPromptRuntimeError({
+        supported: false, cli, mode: "interactive", reason: "runtime-strategy-unavailable",
+      }, `interactive-runner-unsupported:${cli}`);
+    }
+    const capability = resolvePromptRuntimeCapability(cli, "interactive");
+    if (!capability.supported) {
+      throw createUnsupportedPromptRuntimeError(capability, `interactive-runner-unsupported:${cli}`);
+    }
     const launchStrategy = launchStrategies[cli];
     if (nativeChild && !launchStrategy.supportsVibeChild) {
       throw Object.assign(new Error("目标 CLI 未装配可强制执行本次权限的委派入口。"), { code: "PERMISSION_UNAVAILABLE" });

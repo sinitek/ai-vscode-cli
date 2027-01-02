@@ -1,4 +1,4 @@
-import type { InteractiveMode, ThinkingMode } from "../cli/types";
+import type { CliCapabilityResult, CliName, InteractiveMode, ThinkingMode } from "../cli/types";
 import type { CodexRunSelection } from "./codexThreadSelection";
 import type { ClaudeInteractiveRunner } from "./claudeRunner";
 import type { CodexInteractiveRunner } from "./codexRunner";
@@ -9,6 +9,16 @@ import type { GrokInteractiveRunner } from "./grokRunner";
 import type { PiInteractiveRunner } from "./piRunner";
 
 export type InteractiveRunnerCli = "codex" | "claude" | "grok" | "dsh" | "kimi-code" | "zcode" | "pi";
+
+/** Runtime capability result for the interactive runner lifecycle. */
+export type InteractiveRunnerLifecycleCapability = CliCapabilityResult<
+  CliName,
+  "interactive-runner-lifecycle",
+  "no-interactive-runner-implementation"
+> & (
+  | { supported: true; cli: InteractiveRunnerCli }
+  | { supported: false; cli: Exclude<CliName, InteractiveRunnerCli> }
+);
 
 /** Only a CLI's actual asynchronous release evidence, never a wrapped void dispose. */
 export type RunnerRelease = Promise<void> | undefined;

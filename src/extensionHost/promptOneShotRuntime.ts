@@ -65,6 +65,7 @@ import type {
   PreparedOpenCodeSubagentRuntime,
   PromptRunExecutionOptions,
 } from "./promptExecutionShared";
+import { createUnsupportedPromptRuntimeError, resolvePromptRuntimeCapability } from "./promptExecutionShared";
 import { runOpenCodePromptTemplate } from "./openCodePromptRunTemplate";
 import { createOpenCodePromptSubagentMonitor } from "./openCodePromptSubagentMonitor";
 
@@ -552,8 +553,9 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
       guardRun: (runInput, runTarget) => {
         const displayPrompt = runInput.displayPrompt;
         const cli = runTarget.cli;
-        if (cli !== "opencode") {
-          throw new Error(`one-shot-run-unsupported:${cli}`);
+        const capability = resolvePromptRuntimeCapability(cli, "one-shot", cli === "opencode");
+        if (!capability.supported) {
+          throw createUnsupportedPromptRuntimeError(capability, `one-shot-run-unsupported:${cli}`);
         }
         const modelPrompt = runInput.modelPrompt || displayPrompt;
         const contextTags = Array.isArray(runInput.contextTags)
@@ -563,7 +565,7 @@ export function createPromptOneShotRuntimeHost(deps: PromptOneShotRuntimeHostDep
         if (!displayPrompt) {
           return { status: "skip" };
         }
-        return { status: "ready", prompt: displayPrompt, modelPrompt, runCli: cli };
+        return { status: "ready", prompt: displayPrompt, modelPrompt, runCli: "opencode" };
       },
       resolveWorkspaceCwd,
       noteMissingWorkspace: (cli, cwd) => {

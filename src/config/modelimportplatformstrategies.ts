@@ -30,13 +30,36 @@ import {
 } from "./modelimportshared";
 import type {
   ApplyModelImportPayload,
+  ModelImportCapability,
   ModelImportDraft,
+  ModelImportFeature,
   ModelImportField,
   ModelImportModel,
   ModelImportPlatform,
   ModelImportPlatformStrategy,
   InternalProvider,
 } from "./modelimporttypes";
+
+function createStrategy(
+  cli: ModelImportPlatform,
+  strategy: Omit<ModelImportPlatformStrategy, "getCapability">,
+): ModelImportPlatformStrategy {
+  return {
+    ...strategy,
+    getCapability(feature: ModelImportFeature, providerValue?: InternalProvider): ModelImportCapability {
+      if (providerValue?.unsupportedModelImportReason
+        && (feature === "model-discovery" || feature === "model-import")) {
+        return {
+          supported: false,
+          cli,
+          feature,
+          reason: providerValue.unsupportedModelImportReason,
+        };
+      }
+      return { supported: true, cli, feature };
+    },
+  };
+}
 
 function openCodeProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): InternalProvider[] {
   const document = parseJsoncObject(configText(draft, "opencode"), "OpenCode config");
@@ -60,7 +83,10 @@ function openCodeProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): Int
     const models = record(value.models) ?? {};
     item.existingModelIds = Object.keys(models).filter((modelId) => visibleModelId(modelId, item));
     if (!item.baseUrl) return disabled(item, "该 OpenCode provider 未配置 baseURL，无法安全发现模型。");
-    if (!item.protocolKind) return disabled(item, "该 OpenCode provider 的 npm 协议未知，未套用 OpenAI 兼容接口。");
+    if (!item.protocolKind) {
+      item.unsupportedModelImportReason = "该 OpenCode provider 的 npm 协议未知，未套用 OpenAI 兼容接口。";
+      return disabled(item, item.unsupportedModelImportReason);
+    }
     return item;
   });
 }
@@ -86,7 +112,10 @@ function codexProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): Intern
     item.sourceId = id;
     item.existingModelIds = selected === id && rootModel ? [rootModel] : [];
     if (!item.baseUrl) return disabled(item, "Codex provider 未配置 base_url，无法安全发现模型。");
-    if (!protocol.kind || protocol.kind !== "openai-responses") return disabled(item, "当前 Codex 仅允许 Responses API；未知或非 Responses 协议不会伪装请求。");
+    if (!protocol.kind || protocol.kind !== "openai-responses") {
+      item.unsupportedModelImportReason = "当前 Codex 仅允许 Responses API；未知或非 Responses 协议不会伪装请求。";
+      return disabled(item, item.unsupportedModelImportReason);
+    }
     return item;
   });
 }
@@ -122,7 +151,10 @@ function grokProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): Interna
     const item = provider(id, `Grok · ${id}`, selected.base_url, selected.api_backend, "multi", selected,
       resolveCredential(selected.api_key, selected.env_key, env));
     if (!item.baseUrl) return disabled(item, "Grok 当前模型未配置有效 base_url。");
-    if (!item.protocolKind) return disabled(item, "Grok 当前模型协议未知，未猜测接口。");
+    if (!item.protocolKind) {
+      item.unsupportedModelImportReason = "Grok 当前模型协议未知，未猜测接口。";
+      return disabled(item, item.unsupportedModelImportReason);
+    }
     return item;
   });
   const existingByProvider = new Map<string, string[]>();
@@ -151,7 +183,10 @@ function dshProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): Internal
     return [disabled(item, "DSH apiKeyEnv 必须保持 SINITEK_DSH_API_KEY。")];
   }
   if (!item.baseUrl) return [disabled(item, "DSH 未配置有效 baseURL。")];
-  if (!item.protocolKind) return [disabled(item, "DSH API 协议不受模型列表适配器支持。")];
+  if (!item.protocolKind) {
+    item.unsupportedModelImportReason = "DSH API 协议不受模型列表适配器支持。";
+    return [disabled(item, item.unsupportedModelImportReason)];
+  }
   return [item];
 }
 
@@ -190,7 +225,10 @@ function kimiProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): Interna
       return disabled(item, "Kimi Code provider 同时设置了 api_key 和 api_key_env，请只保留一种凭据来源。");
     }
     if (!item.baseUrl) return disabled(item, "Kimi Code provider 未配置 base_url。");
-    if (!item.protocolKind) return disabled(item, "Kimi Code provider type 未知，未猜测接口。");
+    if (!item.protocolKind) {
+      item.unsupportedModelImportReason = "Kimi Code provider type 未知，未猜测接口。";
+      return disabled(item, item.unsupportedModelImportReason);
+    }
     return item;
   });
 }
@@ -212,7 +250,10 @@ function zcodeProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): Intern
       item.existingModelIds = (Array.isArray(value.personalModelIds) ? value.personalModelIds : [])
         .filter((modelId): modelId is string => visibleModelId(stringValue(modelId), item)).map((modelId) => modelId.trim());
       if (!id || !item.baseUrl) return disabled(item, "ZCode provider 未配置有效 baseUrl。");
-      if (!item.protocolKind) return disabled(item, "ZCode api.type 未知，未猜测接口。");
+      if (!item.protocolKind) {
+        item.unsupportedModelImportReason = "ZCode api.type 未知，未猜测接口。";
+        return disabled(item, item.unsupportedModelImportReason);
+      }
       return item;
     });
 }
@@ -376,7 +417,10 @@ function piProviders(draft: ModelImportDraft, env: NodeJS.ProcessEnv): InternalP
     const models = Array.isArray(value.models) ? value.models : [];
     item.existingModelIds = models.map((model) => stringValue(record(model)?.id)).filter((id) => visibleModelId(id, item));
     if (!item.baseUrl) return disabled(item, "Pi 供应商未配置接口地址。");
-    if (!item.protocolKind) return disabled(item, "此 Pi 接口协议暂不支持解析模型。");
+    if (!item.protocolKind) {
+      item.unsupportedModelImportReason = "此 Pi 接口协议暂不支持解析模型。";
+      return disabled(item, item.unsupportedModelImportReason);
+    }
     return item;
   });
 }
@@ -395,20 +439,20 @@ function writePiDraft(payload: ApplyModelImportPayload, item: InternalProvider):
 }
 
 const MODEL_IMPORT_PLATFORM_TABLE = {
-  claude: {
+  claude: createStrategy("claude", {
     providers: claudeProviders,
     writeDraft: writeClaudeDraft,
     discoveryFields: (draft: ModelImportDraft, models: ModelImportModel[]): ModelImportField[] => (
       fieldsForClaude(parseJsoncObject(configText(draft, "claude"), "Claude settings"), models)
     ),
-  },
-  codex: { providers: codexProviders, writeDraft: writeCodexDraft },
-  opencode: { providers: openCodeProviders, writeDraft: writeOpenCodeDraft },
-  grok: { providers: grokProviders, writeDraft: writeGrokDraft },
-  dsh: { providers: dshProviders, writeDraft: writeDshDraft },
-  "kimi-code": { providers: kimiProviders, writeDraft: writeKimiDraft },
-  zcode: { providers: zcodeProviders, writeDraft: writeZcodeDraft },
-  pi: { providers: piProviders, writeDraft: writePiDraft },
+  }),
+  codex: createStrategy("codex", { providers: codexProviders, writeDraft: writeCodexDraft }),
+  opencode: createStrategy("opencode", { providers: openCodeProviders, writeDraft: writeOpenCodeDraft }),
+  grok: createStrategy("grok", { providers: grokProviders, writeDraft: writeGrokDraft }),
+  dsh: createStrategy("dsh", { providers: dshProviders, writeDraft: writeDshDraft }),
+  "kimi-code": createStrategy("kimi-code", { providers: kimiProviders, writeDraft: writeKimiDraft }),
+  zcode: createStrategy("zcode", { providers: zcodeProviders, writeDraft: writeZcodeDraft }),
+  pi: createStrategy("pi", { providers: piProviders, writeDraft: writePiDraft }),
 } as const satisfies Record<ModelImportPlatform, ModelImportPlatformStrategy>;
 
 export const MODEL_IMPORT_PLATFORM_STRATEGIES: Record<ModelImportPlatform, ModelImportPlatformStrategy> = MODEL_IMPORT_PLATFORM_TABLE;

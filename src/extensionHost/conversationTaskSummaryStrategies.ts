@@ -1,7 +1,7 @@
 import * as path from "path";
 import { buildCliArgs, parseOpenCodeRunOutput, type runCliStream } from "../cli/commandRunner";
 import { getKimiAgentArgs, readExplicitKimiAcpArgs } from "../cli/config";
-import type { CliName, ThinkingMode } from "../cli/types";
+import type { CliCapabilityResult, CliName, ThinkingMode } from "../cli/types";
 import type { createConfigPaths } from "../config/configPaths";
 import { resolveZcodeProviderConfigPath, resolveZcodeModelWireForRun } from "../config/zcodeConfig";
 import { parseKimiCodeConfigModels } from "../config/kimiCodeConfig";
@@ -52,6 +52,16 @@ type SummaryRunContext = {
 
 type RunSummary = (context: SummaryRunContext) => Promise<string | undefined>;
 type CaptureSummary = (context: SummaryCaptureContext) => RunSummary;
+
+type ConversationTaskSummaryCapabilityResult = CliCapabilityResult<
+  CliName,
+  "conversation-task-summary",
+  "strategy-unavailable"
+>;
+
+export type ConversationTaskSummaryCapability =
+  | (Extract<ConversationTaskSummaryCapabilityResult, { supported: true }> & { strategy: CaptureSummary })
+  | Extract<ConversationTaskSummaryCapabilityResult, { supported: false }>;
 
 function providerToml(content: string, keys: readonly string[]): string {
   const parsed = parseGrokToml(content);
@@ -240,7 +250,7 @@ function captureOpenCodeSummary({
   });
 }
 
-export const conversationTaskSummaryStrategies: Readonly<Record<CliName, CaptureSummary>> = {
+export const conversationTaskSummaryStrategies: Readonly<Partial<Record<CliName, CaptureSummary>>> = {
   codex: captureCodexSummary,
   claude: captureClaudeSummary,
   grok: captureGrokSummary,
@@ -251,3 +261,11 @@ export const conversationTaskSummaryStrategies: Readonly<Record<CliName, Capture
   // Pi already uses the OpenCode summary protocol with its own configured command.
   pi: captureOpenCodeSummary,
 };
+
+export function getConversationTaskSummaryCapability(cli: CliName): ConversationTaskSummaryCapability {
+  const strategy = conversationTaskSummaryStrategies[cli];
+  if (!strategy) {
+    return { supported: false, cli, feature: "conversation-task-summary", reason: "strategy-unavailable" };
+  }
+  return { supported: true, cli, feature: "conversation-task-summary", strategy };
+}

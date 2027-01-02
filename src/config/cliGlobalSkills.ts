@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
 import * as os from "os";
 import * as path from "path";
+import type { CliCapabilityResult } from "../cli/types";
 import { t } from "../i18n";
 import { resolvePiAgentDirectory } from "./piConfig";
 import { resolvePiUserLocation } from "./piAgentConfig";
@@ -24,6 +25,42 @@ export const CLI_GLOBAL_SKILL_PLATFORMS = ["claude", "codex", "opencode", "grok"
 
 export type CliGlobalSkillPlatform = (typeof CLI_GLOBAL_SKILL_PLATFORMS)[number];
 
+export type CliGlobalSkillsFeature = "list" | "open" | "copy" | "delete" | "install";
+
+type CliGlobalSkillStrategy = {
+  resolveDirectory: (piAgentDir?: string) => string;
+  capabilities: Readonly<Record<CliGlobalSkillsFeature, boolean>>;
+};
+
+const GLOBAL_SKILL_DIRECTORY_CAPABILITIES = {
+  list: true,
+  open: true,
+  copy: true,
+  delete: true,
+  install: true,
+} as const satisfies Readonly<Record<CliGlobalSkillsFeature, boolean>>;
+
+const cliGlobalSkillStrategies = {
+  claude: { resolveDirectory: () => path.join(resolveClaudeHomeDir(), "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  codex: { resolveDirectory: () => path.join(resolveCodexHomeDir(), "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  opencode: { resolveDirectory: () => path.join(resolveXdgConfigHome(), "opencode", "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  grok: { resolveDirectory: () => path.join(resolveGrokHomeDir(), "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  dsh: { resolveDirectory: () => resolveDshGlobalSkillsDirectory(), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  "kimi-code": { resolveDirectory: () => path.join(resolveKimiCodeHomeDir(), "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  zcode: { resolveDirectory: () => path.join(resolveZcodeHomeDir(), "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+  pi: { resolveDirectory: (piAgentDir?: string) => path.join(resolvePiAgentDirectory(piAgentDir), "skills"), capabilities: GLOBAL_SKILL_DIRECTORY_CAPABILITIES },
+} satisfies Record<CliGlobalSkillPlatform, CliGlobalSkillStrategy>;
+
+export function getCliGlobalSkillsCapability(
+  platform: CliGlobalSkillPlatform,
+  feature: CliGlobalSkillsFeature,
+): CliCapabilityResult<CliGlobalSkillPlatform, CliGlobalSkillsFeature> {
+  const strategy = cliGlobalSkillStrategies[platform];
+  return strategy.capabilities[feature]
+    ? { supported: true, cli: platform, feature }
+    : { supported: false, cli: platform, feature, reason: "global-skill-feature-unavailable" };
+}
+
 export const DSH_UNSUPPORTED_CAPABILITIES = {
   explicitSkillsApi: "DSH ACP has no explicit skills method. Global skills are directories under <DSH_HOME>/skills.",
   nativeCompaction: "DSH ACP compactSession is not supported. Sending /compact is not a proven native compaction trigger.",
@@ -31,8 +68,13 @@ export const DSH_UNSUPPORTED_CAPABILITIES = {
 
 export function readDshUnsupportedCapability(
   name: keyof typeof DSH_UNSUPPORTED_CAPABILITIES,
-): { supported: false; reason: string } {
-  return { supported: false, reason: DSH_UNSUPPORTED_CAPABILITIES[name] };
+): Extract<CliCapabilityResult<"dsh", "explicit-skills-api" | "native-compaction">, { supported: false }> {
+  return {
+    supported: false,
+    cli: "dsh",
+    feature: name === "explicitSkillsApi" ? "explicit-skills-api" : "native-compaction",
+    reason: DSH_UNSUPPORTED_CAPABILITIES[name],
+  };
 }
 
 const SECRET_ENV_KEY = /(?:^|_)(?:API_KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)(?:_|$)/i;
@@ -99,30 +141,7 @@ function assertSkillName(name: unknown): string {
 }
 
 export function resolveCliGlobalSkillsDirectory(platform: CliGlobalSkillPlatform, piAgentDir?: string): string {
-  switch (platform) {
-    case "claude":
-      return path.join(resolveClaudeHomeDir(), "skills");
-    case "opencode":
-      return path.join(resolveXdgConfigHome(), "opencode", "skills");
-    case "grok":
-      return path.join(resolveGrokHomeDir(), "skills");
-    case "dsh":
-      return resolveDshGlobalSkillsDirectory();
-    case "kimi-code":
-      // 官方 CLI 的用户级技能目录：<KIMI_CODE_HOME>/skills（默认 ~/.kimi-code/skills）。
-      return path.join(resolveKimiCodeHomeDir(), "skills");
-    case "zcode":
-      return path.join(resolveZcodeHomeDir(), "skills");
-    case "codex":
-      return path.join(resolveCodexHomeDir(), "skills");
-    case "pi":
-      return path.join(resolvePiAgentDirectory(piAgentDir), "skills");
-    default: {
-      const unexpected: never = platform;
-      void unexpected;
-      throw new Error(t("skill.global.invalidPlatform"));
-    }
-  }
+  return cliGlobalSkillStrategies[platform].resolveDirectory(piAgentDir);
 }
 
 async function resolveManagedSkillsDirectory(platform: CliGlobalSkillPlatform, piAgentDir?: string): Promise<string> {
@@ -200,7 +219,12 @@ async function requireListedSkill(directory: string, name: string): Promise<stri
 }
 
 export async function getCliSkillsList(platform: unknown, piAgentDir?: string): Promise<CliGlobalSkillsSnapshot> {
-  const directory = await resolveManagedSkillsDirectory(assertPlatform(platform), piAgentDir);
+  const sourcePlatform = assertPlatform(platform);
+  const capability = getCliGlobalSkillsCapability(sourcePlatform, "list");
+  if (capability.supported === false) {
+    throw new Error(capability.reason);
+  }
+  const directory = await resolveManagedSkillsDirectory(capability.cli, piAgentDir);
   return {
     directory,
     displayDirectory: toDisplayDirectory(directory),
@@ -209,14 +233,23 @@ export async function getCliSkillsList(platform: unknown, piAgentDir?: string): 
 }
 
 export async function openCliSkillsDirectory(platform: unknown, piAgentDir?: string): Promise<string> {
-  const directory = await resolveManagedSkillsDirectory(assertPlatform(platform), piAgentDir);
+  const sourcePlatform = assertPlatform(platform);
+  const capability = getCliGlobalSkillsCapability(sourcePlatform, "open");
+  if (capability.supported === false) {
+    throw new Error(capability.reason);
+  }
+  const directory = await resolveManagedSkillsDirectory(capability.cli, piAgentDir);
   await fs.mkdir(directory, { recursive: true });
   return directory;
 }
 
 export async function deleteCliSkill(platform: unknown, name: unknown, piAgentDir?: string): Promise<CliGlobalSkillsSnapshot> {
   const sourcePlatform = assertPlatform(platform);
-  const directory = await resolveManagedSkillsDirectory(sourcePlatform, piAgentDir);
+  const capability = getCliGlobalSkillsCapability(sourcePlatform, "delete");
+  if (capability.supported === false) {
+    throw new Error(capability.reason);
+  }
+  const directory = await resolveManagedSkillsDirectory(capability.cli, piAgentDir);
   const skillName = assertSkillName(name);
   const skillPath = await requireListedSkill(directory, skillName);
   try {
@@ -243,13 +276,21 @@ export async function copyCliSkill(
 ): Promise<CliGlobalSkillsSnapshot> {
   const sourcePlatform = assertPlatform(platform);
   const destinationPlatform = assertPlatform(targetPlatform);
+  const sourceCapability = getCliGlobalSkillsCapability(sourcePlatform, "copy");
+  const destinationCapability = getCliGlobalSkillsCapability(destinationPlatform, "copy");
+  if (sourceCapability.supported === false) {
+    throw new Error(sourceCapability.reason);
+  }
+  if (destinationCapability.supported === false) {
+    throw new Error(destinationCapability.reason);
+  }
   if (sourcePlatform === destinationPlatform) {
     throw new Error(t("skill.global.samePlatform"));
   }
-  const sourceDirectory = await resolveManagedSkillsDirectory(sourcePlatform, piAgentDir);
+  const sourceDirectory = await resolveManagedSkillsDirectory(sourceCapability.cli, piAgentDir);
   const skillName = assertSkillName(name);
   const sourcePath = await requireListedSkill(sourceDirectory, skillName);
-  const targetDirectory = await resolveManagedSkillsDirectory(destinationPlatform, piAgentDir);
+  const targetDirectory = await resolveManagedSkillsDirectory(destinationCapability.cli, piAgentDir);
   const targetPath = path.resolve(targetDirectory, skillName);
   assertInsideDirectory(targetDirectory, targetPath);
   try {
@@ -329,6 +370,10 @@ export async function installCliSkillDirectory(
   piAgentDir?: string,
 ): Promise<"installed"> {
   const destinationPlatform = assertPlatform(platform);
+  const capability = getCliGlobalSkillsCapability(destinationPlatform, "install");
+  if (capability.supported === false) {
+    throw new Error(capability.reason);
+  }
   const skillName = assertSkillName(name);
   if (typeof sourceDirectory !== "string" || sourceDirectory.trim().length === 0) {
     throw new Error(t("skill.market.installFailed", { error: t("skill.global.invalidName") }));
@@ -354,7 +399,7 @@ export async function installCliSkillDirectory(
     throw new Error(t("skill.global.notFound", { name: skillName }));
   }
   await assertNoSymlinks(sourcePath);
-  const targetDirectory = await resolveManagedSkillsDirectory(destinationPlatform, piAgentDir);
+  const targetDirectory = await resolveManagedSkillsDirectory(capability.cli, piAgentDir);
   await fs.mkdir(targetDirectory, { recursive: true });
   const targetPath = path.resolve(targetDirectory, skillName);
   assertInsideDirectory(targetDirectory, targetPath);

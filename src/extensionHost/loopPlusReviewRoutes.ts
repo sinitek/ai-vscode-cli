@@ -42,6 +42,11 @@ type PiRoutes = {
   realpath: (root: string) => Promise<string>;
 };
 
+export type LoopPlusReviewRouteCapability = Readonly<
+  | { cli: ReviewMainTarget["cli"]; supported: true }
+  | { cli: ReviewMainTarget["cli"]; supported: false; reason: "unverified-cli" }
+>;
+
 export function createLoopPlusReviewRoutes(host: ReviewRouteHost, { codex, grok, pi }: {
   codex: CodexRoutes; grok: GrokRoutes; pi: PiRoutes;
 }) {
@@ -256,25 +261,29 @@ export function createLoopPlusReviewRoutes(host: ReviewRouteHost, { codex, grok,
   ]);
 
   function readIdentity(task: LoopTaskRecord, target: ReviewMainTarget, report?: BindingReporter) {
-    const selection = strategies.get(target.cli)?.selection ?? codex.selection;
-    return readLoopPlusMainReviewIdentity(task, target, identityDependencies(target.cli, selection), report);
+    const strategy = strategies.get(target.cli);
+    if (!strategy) { report?.("unverified-cli"); return; }
+    return readLoopPlusMainReviewIdentity(task, target, identityDependencies(target.cli, strategy.selection), report);
   }
 
   function refresh(owner: CloneReviewOwner, report?: BindingReporter, signal?: AbortSignal) {
-    return strategies.get(owner.target.cli)?.refresh(owner, report, signal) ?? Promise.resolve(undefined);
+    const strategy = strategies.get(owner.target.cli);
+    if (!strategy) { report?.("unverified-cli"); return Promise.resolve(undefined); }
+    return strategy.refresh(owner, report, signal);
   }
 
   return {
+    readCapability(cli: ReviewMainTarget["cli"]): LoopPlusReviewRouteCapability {
+      return strategies.has(cli) ? { cli, supported: true } : { cli, supported: false, reason: "unverified-cli" };
+    },
     readIdentity,
     readPermitRunner(target: NativeReviewTarget) {
-      const runner = strategies.get(target.cli)?.runner ?? grokRunner;
-      return runner(target.sessionId);
+      return strategies.get(target.cli)?.runner(target.sessionId);
     },
     readRoute(task: LoopTaskRecord, target: ReviewMainTarget, report?: BindingReporter) {
       const strategy = strategies.get(target.cli);
       if (strategy) return strategy.readRoute(task, target, report);
-      // Use the shared identity check for unsupported routes so its diagnostic ordering still applies.
-      readIdentity(task, target, report);
+      report?.("unverified-cli");
       return undefined;
     },
     refresh,

@@ -7,6 +7,8 @@ import type { CodexReviewBinding } from "../../extensionHost/loopplusclonereview
 import type { BindingReporter } from "../../interactive/codexReviewBindingTrace";
 import type { GrokReviewIdentity, GrokReviewProvider } from "../../interactive/grokReviewProvider";
 import { PiInteractiveRunner } from "../../interactive/piRunner";
+import { CLI_LIST } from "../../cli/types";
+import { supportsLoopPlusCloneReview } from "../../loopplusclonereview";
 import type { LoopTaskReadUnavailableReason, LoopTaskRecord } from "../../loopTaskStore";
 import type { ConversationTabRecord } from "../../sessionTabs";
 import { installVscodeMock } from "../vscodeMock";
@@ -174,10 +176,18 @@ test("Codex, Grok and Pi expose synchronous identity and route reads and refresh
 
 test("unsupported routes reject synchronously with the shared reason and never attempt a refresh", async () => {
   const env = fixture("claude");
+  for (const cli of CLI_LIST) {
+    const capability = env.routes.readCapability(cli);
+    assert.equal(capability.supported, supportsLoopPlusCloneReview(cli));
+    assert.deepEqual(capability, capability.supported
+      ? { cli, supported: true }
+      : { cli, supported: false, reason: "unverified-cli" });
+  }
   assert.equal(env.routes.readIdentity(env.task, env.target, env.report), undefined);
   assert.equal(env.routes.readRoute(env.task, env.target, env.report), undefined);
+  assert.equal(env.routes.readPermitRunner(env.target), undefined);
   assert.equal(await env.routes.refresh(env.owner, env.report), undefined);
-  assert.deepEqual(env.reasons(), ["route-changed", "route-changed"]);
+  assert.deepEqual(env.reasons(), ["unverified-cli", "unverified-cli", "unverified-cli"]);
   assert.deepEqual(env.reads, { task: 0, codex: 0, grok: 0, pi: 0 });
 });
 

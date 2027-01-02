@@ -10,6 +10,7 @@ import { executeOpenCodeContextCompaction } from "./contextCompaction/openCode";
 import { executePiContextCompaction } from "./contextCompaction/pi";
 import type {
   ContextCompactionOptions,
+  ContextCompactionCapability,
   ContextCompactionRunDeps,
   ContextCompactionRunStatus,
   ContextCompactionStrategy,
@@ -32,6 +33,7 @@ export {
 } from "./contextCompaction/gemini";
 export { executePiContextCompaction };
 export type {
+  ContextCompactionCapability,
   ContextCompactionOptions,
   ContextCompactionRunDeps,
   ContextCompactionRunnerManager,
@@ -49,8 +51,15 @@ type ContextCompactionStrategyRegistry = {
   [TCli in ContextCompactionStrategyCli]: ContextCompactionStrategy & { readonly cli: TCli };
 };
 
+type ContextCompactionCapabilityRegistry = {
+  [TCli in CliName]: TCli extends ContextCompactionStrategyCli
+    ? Readonly<{ supported: true; cli: TCli; strategy: ContextCompactionStrategyRegistry[TCli] }>
+    : Readonly<{ supported: false; cli: TCli; reason: "not-implemented" }>;
+};
+
 export function isAutoContextCompactionCli(cli: string): cli is ContextCompactionStrategyCli {
-  return isAutomaticContextCompactionCandidate(cli);
+  return isAutomaticContextCompactionCandidate(cli)
+    && getContextCompactionCapability(cli).supported;
 }
 
 const contextCompactionStrategyRegistry: ContextCompactionStrategyRegistry = {
@@ -84,11 +93,19 @@ const contextCompactionStrategyRegistry: ContextCompactionStrategyRegistry = {
   },
 };
 
-function resolveManualContextCompactionStrategy(cli: CliName): ContextCompactionStrategy | undefined {
-  if (cli === "dsh") {
-    return undefined;
-  }
-  return contextCompactionStrategyRegistry[cli];
+const contextCompactionCapabilityRegistry: ContextCompactionCapabilityRegistry = {
+  codex: { supported: true, cli: "codex", strategy: contextCompactionStrategyRegistry.codex },
+  claude: { supported: true, cli: "claude", strategy: contextCompactionStrategyRegistry.claude },
+  opencode: { supported: true, cli: "opencode", strategy: contextCompactionStrategyRegistry.opencode },
+  grok: { supported: true, cli: "grok", strategy: contextCompactionStrategyRegistry.grok },
+  dsh: { supported: false, cli: "dsh", reason: "not-implemented" },
+  "kimi-code": { supported: true, cli: "kimi-code", strategy: contextCompactionStrategyRegistry["kimi-code"] },
+  zcode: { supported: true, cli: "zcode", strategy: contextCompactionStrategyRegistry.zcode },
+  pi: { supported: true, cli: "pi", strategy: contextCompactionStrategyRegistry.pi },
+};
+
+export function getContextCompactionCapability(cli: CliName): ContextCompactionCapability {
+  return contextCompactionCapabilityRegistry[cli];
 }
 
 export async function runContextCompactionWithDeps(
@@ -101,7 +118,14 @@ export async function runContextCompactionWithDeps(
   const timeoutMs = typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
     ? Math.floor(options.timeoutMs)
     : null;
-  const strategy = resolveManualContextCompactionStrategy(cli);
+  const capability = getContextCompactionCapability(cli);
+  if (!capability.supported) {
+    if (!silent) {
+      deps.appendSystemMessageForCli(cli, deps.getCurrentSessionId(cli), t("rules.compactUnsupported"));
+    }
+    return false;
+  }
+  const strategy = capability.strategy;
   if (!canHostContextCompaction(cli, deps.isInteractiveSupported(cli))) {
     if (!silent) {
       deps.appendSystemMessageForCli(cli, deps.getCurrentSessionId(cli), t("rules.compactUnsupported"));
@@ -227,30 +251,28 @@ export async function runContextCompactionWithDeps(
   };
 
   try {
-    const compacted = strategy
-      ? await strategy.execute(deps, {
-        cli,
-        tabId,
-        sessionId,
-        cwd,
-        activeConfigId,
-        selectedModel,
-        thinkingMode,
-        compactReviewThread: !!reviewTurn,
-        interactiveMode,
-        args,
-        command,
-        commandForRunner,
-        claudeEntrypoint,
-        messageTarget,
-      }, {
-        withCompactionTimeout,
-        setStopCurrentTurn: (stop) => {
-          checkActive();
-          stopCurrentTurn = stop;
-        },
-      })
-      : true;
+    const compacted = await strategy.execute(deps, {
+      cli,
+      tabId,
+      sessionId,
+      cwd,
+      activeConfigId,
+      selectedModel,
+      thinkingMode,
+      compactReviewThread: !!reviewTurn,
+      interactiveMode,
+      args,
+      command,
+      commandForRunner,
+      claudeEntrypoint,
+      messageTarget,
+    }, {
+      withCompactionTimeout,
+      setStopCurrentTurn: (stop) => {
+        checkActive();
+        stopCurrentTurn = stop;
+      },
+    });
     cleanupAfterRun("end");
     return compacted;
   } catch (error) {

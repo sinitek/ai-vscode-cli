@@ -88,13 +88,23 @@ export function createVibeDelegationCapabilities(deps: VibeDelegationCapabilityD
     },
     async validateRun(input) {
       const { target, options } = await read({ cli: input.cli, model: input.model });
-      if (options.error || (input.thinkingMode !== undefined && !options.thinkingMode.options.some(
+      const invalidThinkingMode = input.thinkingMode !== undefined && !options.thinkingMode.options.some(
         (option) => option.enabled && option.value === input.thinkingMode,
-      ))) {
+      );
+      if (options.error || (invalidThinkingMode && options.thinkingMode.status !== "unsupported")) {
         return { ok: false, code: "INVALID_OPTION", reason: "显式参数不在当前可用选项中。", options };
       }
       if (options.revision !== input.revision) {
         return { ok: false, code: "STALE_OPTIONS", reason: "激活配置或选项已变化，请重新查询。", options };
+      }
+      if (invalidThinkingMode) {
+        return {
+          ok: false,
+          code: "UNSUPPORTED_CAPABILITY",
+          capability: "thinkingMode",
+          reason: options.thinkingMode.reason ?? "当前原生模型不支持设置思考力度。",
+          options,
+        };
       }
       if (!target.configId || options.availability === "unavailable") {
         return { ok: false, code: "TARGET_UNAVAILABLE", reason: options.reason ?? "目标 CLI 暂不可用。", options };

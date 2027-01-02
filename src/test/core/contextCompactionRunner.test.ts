@@ -654,10 +654,22 @@ type StrategySelectionOptions = {
   grokCompactSession?: () => Promise<import("../../interactive/grokRunner").GrokCompactionResult>;
 };
 
-test("automatic compaction candidates preserve OpenCode eligibility and DSH rejection", () => {
-  const { isAutoContextCompactionCli } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
+test("context compaction strategies expose support and preserve automatic eligibility", () => {
+  const { getContextCompactionCapability, isAutoContextCompactionCli } = require("../../contextCompactionRunner") as typeof import("../../contextCompactionRunner");
   for (const cli of ["codex", "claude", "opencode", "grok", "kimi-code", "zcode", "pi"]) assert.equal(isAutoContextCompactionCli(cli), true);
   for (const cli of ["", "gemini", "dsh", "unknown"]) assert.equal(isAutoContextCompactionCli(cli), false);
+
+  const codex = getContextCompactionCapability("codex");
+  assert.equal(codex.supported, true);
+  if (codex.supported) {
+    assert.equal(codex.cli, "codex");
+    assert.equal(codex.strategy.cli, "codex");
+  }
+  assert.deepEqual(getContextCompactionCapability("dsh"), {
+    supported: false,
+    cli: "dsh",
+    reason: "not-implemented",
+  });
 });
 
 test("OpenCode automatic compaction remains blocked when the injected host lacks interactive support", async () => {

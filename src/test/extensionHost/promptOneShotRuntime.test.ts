@@ -790,7 +790,14 @@ test("one-shot runtime host keeps empty and unsupported prompts inside its bound
       { displayPrompt: "run", modelPrompt: "run", contextTags: [] },
       { tabId: "tab-unsupported", cli: "codex", sessionId: null },
     ),
-    /one-shot-run-unsupported:codex/,
+    (error) => {
+      assert.match(String(error), /one-shot-run-unsupported:codex/);
+      assert.equal((error as { code?: string }).code, "CLI_CAPABILITY_UNSUPPORTED");
+      assert.deepEqual((error as { capability?: unknown }).capability, {
+        supported: false, cli: "codex", mode: "one-shot", reason: "execution-mode-unsupported",
+      });
+      return true;
+    },
   );
 });
 

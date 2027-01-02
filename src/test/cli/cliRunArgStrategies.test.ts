@@ -11,6 +11,8 @@ const {
   createCliRunArgStrategies,
   buildCliArgs: buildCliArgsFromStrategy,
   applyOpenCodeVariantArg: applyOpenCodeVariantArgFromStrategy,
+  getCliRunArgCapability,
+  isUnsupportedCliRunArgError,
 } = require("../../cli/cliRunArgStrategies") as typeof import("../../cli/cliRunArgStrategies");
 const {
   applyOpenCodeVariantArg,
@@ -51,6 +53,33 @@ test("registers exactly the current CLI platforms", () => {
   assert.equal(strategies.grok.includeThinkingArgs, true);
   assert.equal(strategies["kimi-code"].includeThinkingArgs, false);
   assert.equal(strategies.pi.includeThinkingArgs, false);
+  assert.equal(strategies.codex.promptArgument.supported, true);
+  assert.equal(strategies.dsh.promptArgument.supported, false);
+  assert.equal(strategies["kimi-code"].promptArgument.supported, false);
+});
+
+test("reports unsupported prompt delivery without launching a CLI", () => {
+  assert.deepEqual(getCliRunArgCapability("dsh", "prompt-argument"), {
+    cli: "dsh",
+    feature: "prompt-argument",
+    supported: false,
+    reason: "DSH one-shot prompt arguments are outside the verified ACP launch contract.",
+  });
+  assert.deepEqual(getCliRunArgCapability("zcode", "prompt-argument"), {
+    cli: "zcode",
+    feature: "prompt-argument",
+    supported: false,
+    reason: "ZCode one-shot prompt arguments are outside the verified app-server contract.",
+  });
+  assert.throws(
+    () => buildCliArgsFromStrategy("dsh", {}, "hello"),
+    (error: unknown) => {
+      assert.equal(isUnsupportedCliRunArgError(error), true);
+      assert.equal((error as { code?: string }).code, "CLI_CAPABILITY_UNSUPPORTED");
+      assert.deepEqual((error as { capability?: unknown }).capability, getCliRunArgCapability("dsh", "prompt-argument"));
+      return true;
+    },
+  );
 });
 
 test("keeps the public arg builders exported from commandRunner", () => {

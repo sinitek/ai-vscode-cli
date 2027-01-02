@@ -6,7 +6,7 @@ import { getCliCommand } from "../cli/config";
 import type { CliName } from "../cli/types";
 import { createConfigPaths } from "../config/configPaths";
 import { buildConversationTaskSummaryPrompt, TASK_SUMMARY_OUTPUT_LIMIT } from "../conversationTaskSummary";
-import { conversationTaskSummaryStrategies, type ConversationTaskSummaryStrategyInput } from "./conversationTaskSummaryStrategies";
+import { getConversationTaskSummaryCapability, type ConversationTaskSummaryStrategyInput } from "./conversationTaskSummaryStrategies";
 
 function readConfig(filePath: string): string {
   try {
@@ -25,6 +25,10 @@ export function captureConversationTaskSummaryExecution(input: ConversationTaskS
   parentEnv?: NodeJS.ProcessEnv;
   homeDir?: string;
 }) {
+  const capability = getConversationTaskSummaryCapability(input.cli);
+  if (!capability.supported) {
+    throw new Error(`Unsupported ${capability.feature} for ${capability.cli}: ${capability.reason}`);
+  }
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-task-summary-"));
   fs.chmodSync(root, 0o700);
   let runner: { dispose: () => void } | undefined;
@@ -66,7 +70,7 @@ export function captureConversationTaskSummaryExecution(input: ConversationTaskS
       fs.writeFileSync(target, content, { mode: 0o600 });
       return target;
     };
-    const runCapturedSummary = conversationTaskSummaryStrategies[input.cli]({
+    const runCapturedSummary = capability.strategy({
       input, source, sourceHome, parentEnv, command, prompt, cwd, env, readConfig, writeConfig,
     });
     // Provider settings can add environment values, so reapply the host's isolated paths.

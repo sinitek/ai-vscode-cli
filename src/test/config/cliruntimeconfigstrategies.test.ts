@@ -155,6 +155,41 @@ test("strategy registration covers every config platform without calling IO", ()
   ]);
 });
 
+test("runtime config strategies expose supported and unsupported capabilities", () => {
+  const strategies = strategiesFrom(createPorts());
+  const unsupportedPairs: Array<[CurrentConfigPlatform, Parameters<typeof strategies.claude.getCapability>[0]]> = [
+    ["codex", "separate-mcp-settings"],
+    ["opencode", "separate-mcp-settings"],
+    ["grok", "separate-mcp-settings"],
+    ["dsh", "separate-mcp-settings"],
+    ["dsh", "profile-skills"],
+    ["kimi-code", "separate-mcp-settings"],
+    ["kimi-code", "profile-skills"],
+    ["zcode", "separate-mcp-settings"],
+    ["zcode", "profile-skills"],
+    ["pi", "external-config-read"],
+    ["pi", "external-config-write"],
+    ["pi", "external-config-backup"],
+    ["pi", "separate-mcp-settings"],
+    ["pi", "profile-skills"],
+  ];
+
+  for (const [cli, feature] of unsupportedPairs) {
+    const capability = strategies[cli].getCapability(feature);
+    assert.equal(capability.supported, false, `${cli} should mark ${feature} unsupported`);
+    if (!capability.supported) {
+      assert.ok(capability.reason.trim(), `${cli} should explain why ${feature} is unsupported`);
+    }
+  }
+
+  for (const cli of ["claude", "codex", "opencode", "grok", "dsh", "kimi-code", "zcode", "pi"] as const) {
+    assert.deepEqual(strategies[cli].getCapability("profile-selection"), { supported: true });
+  }
+  assert.deepEqual(strategies.claude.getCapability("separate-mcp-settings"), { supported: true });
+  assert.deepEqual(strategies.codex.getCapability("external-config-write"), { supported: true });
+  assert.deepEqual(strategies.pi.getCapability("profile-selection"), { supported: true });
+});
+
 test("Claude read, apply, backup, and default fields keep settings and MCP rules", async () => {
   const calls: string[] = [];
   let settings = "{\"theme\":\"dark\"}";

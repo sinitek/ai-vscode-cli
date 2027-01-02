@@ -21,6 +21,7 @@ const {
   piRunnerLifecycleStrategy,
   zcodeRunnerLifecycleStrategy,
   runnerLifecycleStrategies,
+  getInteractiveRunnerLifecycleCapability,
   stopManagedRunner,
 } = require("../../interactive/runnerLifecycleStrategies") as typeof import("../../interactive/runnerLifecycleStrategies");
 const { ZcodeInteractiveRunner } = require("../../interactive/zcodeRunner") as typeof import("../../interactive/zcodeRunner");
@@ -109,6 +110,22 @@ test("lifecycle strategy modules do not import the manager facade", () => {
   assert.equal(runnerLifecycleStrategies.claude.cli, "claude");
   assert.equal(runnerLifecycleStrategies.grok.cli, "grok");
   assert.equal(runnerLifecycleStrategies.dsh.cli, "dsh");
+});
+
+test("interactive runner lifecycle reports supported and unsupported CLI capabilities explicitly", () => {
+  for (const cli of ["codex", "claude", "grok", "dsh", "kimi-code", "zcode", "pi"] as const) {
+    assert.deepEqual(getInteractiveRunnerLifecycleCapability(cli), {
+      supported: true,
+      cli,
+      feature: "interactive-runner-lifecycle",
+    });
+  }
+  assert.deepEqual(getInteractiveRunnerLifecycleCapability("opencode"), {
+    supported: false,
+    cli: "opencode",
+    feature: "interactive-runner-lifecycle",
+    reason: "no-interactive-runner-implementation",
+  });
 });
 
 test("Codex strategy normalizes selection without trimming the session or rebuilding on model", () => {

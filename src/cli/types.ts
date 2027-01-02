@@ -4,6 +4,15 @@ export type PublicCliName = (typeof CLI_LIST)[number];
 
 export type CliName = PublicCliName;
 
+/** Shared capability shape for CLI-specific features that may be unavailable. */
+export type CliCapabilityResult<
+  Cli extends string,
+  Feature extends string,
+  Reason extends string = string,
+> =
+  | Readonly<{ supported: true; cli: Cli; feature: Feature }>
+  | Readonly<{ supported: false; cli: Cli; feature: Feature; reason: Reason }>;
+
 export function isOpenCodeCli(value: unknown): boolean {
   return value === "opencode";
 }

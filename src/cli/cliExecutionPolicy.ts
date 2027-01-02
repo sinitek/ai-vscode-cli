@@ -9,6 +9,16 @@ export type CliExecutionPolicy = {
   readonly compactionRequiresInteractiveHost: boolean;
 };
 
+/** A stable, machine-readable answer for callers that need to branch on support. */
+export type CliExecutionCapability =
+  | Readonly<{ supported: true; cli: CliName; mode: CliExecutionMode }>
+  | Readonly<{
+      supported: false;
+      cli: CliName;
+      mode: CliExecutionMode;
+      reason: "execution-mode-unsupported";
+    }>;
+
 export const CLI_EXECUTION_POLICY = {
   codex: {
     interactive: true,
@@ -73,6 +83,12 @@ export function supportsCliExecutionMode(cli: CliName, mode: CliExecutionMode): 
   return CLI_EXECUTION_POLICY[cli].modes[mode];
 }
 
+export function getCliExecutionCapability(cli: CliName, mode: CliExecutionMode): CliExecutionCapability {
+  return supportsCliExecutionMode(cli, mode)
+    ? { supported: true, cli, mode }
+    : { supported: false, cli, mode, reason: "execution-mode-unsupported" };
+}
+
 export function canHostContextCompaction(cli: CliName, interactiveHostAvailable: boolean): boolean {
   const policy = CLI_EXECUTION_POLICY[cli];
   return policy.automaticContextCompaction
@@ -88,12 +104,19 @@ export function selectCliExecutionMode(
     : options.hasOtherTabRun ? "parallel" : "one-shot";
   if (options.firstMainRun) {
     if (!isInteractiveCli(cli)) {
-      throw new Error(`First main run requires interactive execution: ${cli}`);
+      throw Object.assign(new Error(`First main run requires interactive execution: ${cli}`), {
+        code: "CLI_CAPABILITY_UNSUPPORTED",
+        capability: getCliExecutionCapability(cli, "interactive"),
+      });
     }
     return "interactive";
   }
-  if (!supportsCliExecutionMode(cli, preferredMode)) {
-    throw new Error(`Unsupported ${preferredMode} execution mode: ${cli}`);
+  const capability = getCliExecutionCapability(cli, preferredMode);
+  if (!capability.supported) {
+    throw Object.assign(new Error(`Unsupported ${preferredMode} execution mode: ${cli}`), {
+      code: "CLI_CAPABILITY_UNSUPPORTED",
+      capability,
+    });
   }
   return preferredMode;
 }

@@ -37,6 +37,7 @@ import type {
   PreparedOpenCodeSubagentRuntime,
   PromptRunExecutionOptions,
 } from "./promptExecutionShared";
+import { createUnsupportedPromptRuntimeError, resolvePromptRuntimeCapability } from "./promptExecutionShared";
 import { runOpenCodePromptTemplate } from "./openCodePromptRunTemplate";
 import { createOpenCodePromptSubagentMonitor, type OpenCodePromptMonitorFactory } from "./openCodePromptSubagentMonitor";
 
@@ -588,15 +589,16 @@ export function createPromptParallelRuntimeHost(deps: PromptParallelRuntimeHostD
           return { status: "skip" };
         }
         const cli = runTarget.cli;
-        if (cli !== "opencode") {
-          throw new Error(`parallel-run-unsupported:${cli}`);
+        const capability = resolvePromptRuntimeCapability(cli, "parallel", cli === "opencode");
+        if (!capability.supported) {
+          throw createUnsupportedPromptRuntimeError(capability, `parallel-run-unsupported:${cli}`);
         }
         const modelPrompt = runInput.modelPrompt || displayPrompt;
         const contextTags = Array.isArray(runInput.contextTags)
           ? runInput.contextTags.filter((tag): tag is string => typeof tag === "string" && tag.trim().length > 0)
           : [];
         void contextTags;
-        return { status: "ready", prompt: displayPrompt, modelPrompt, runCli: cli };
+        return { status: "ready", prompt: displayPrompt, modelPrompt, runCli: "opencode" };
       },
       resolveWorkspaceCwd,
       noteMissingWorkspace: () => {},

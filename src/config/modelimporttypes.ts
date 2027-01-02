@@ -1,6 +1,10 @@
 import type { CurrentConfigPlatform } from "./types";
+import type { CliCapabilityResult } from "../cli/types";
 
 export type ModelImportPlatform = CurrentConfigPlatform;
+
+export type ModelImportFeature = "provider-discovery" | "model-discovery" | "model-import";
+export type ModelImportCapability = CliCapabilityResult<ModelImportPlatform, ModelImportFeature>;
 
 export type ModelImportDraft = {
   content?: string;
@@ -67,9 +71,11 @@ export type InternalProvider = ModelImportProvider & {
   sourceId: string;
   existingModelIds: string[];
   config: Record<string, unknown>;
+  unsupportedModelImportReason?: string;
 };
 
 export type ModelImportPlatformStrategy = {
+  getCapability: (feature: ModelImportFeature, provider?: InternalProvider) => ModelImportCapability;
   providers: (draft: ModelImportDraft, env: NodeJS.ProcessEnv) => InternalProvider[];
   writeDraft: (payload: ApplyModelImportPayload, provider: InternalProvider) => ModelImportDraft | Promise<ModelImportDraft>;
   discoveryFields?: (draft: ModelImportDraft, models: ModelImportModel[]) => ModelImportField[];

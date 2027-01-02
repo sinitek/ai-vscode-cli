@@ -27,7 +27,20 @@ export type CliRuntimeInitialFields = {
   grokSkills?: ConfigItem["grokSkills"];
 };
 
+export type CliRuntimeConfigFeature =
+  | "profile-selection"
+  | "external-config-read"
+  | "external-config-write"
+  | "external-config-backup"
+  | "separate-mcp-settings"
+  | "profile-skills";
+
+export type CliRuntimeConfigCapability =
+  | { readonly supported: true }
+  | { readonly supported: false; readonly reason: string };
+
 export type CliRuntimeConfigStrategy = {
+  getCapability: (feature: CliRuntimeConfigFeature) => CliRuntimeConfigCapability;
   readCurrent: () => Promise<CurrentConfig>;
   apply: (payload: ApplyPayload, readCodexReadback?: ReadCodexReadback) => Promise<void>;
   backup: () => Promise<string[]>;
@@ -98,7 +111,98 @@ type LegacyGeminiApplyPayload = ApplyPayload & {
   geminiSkills?: ApplyPayload["openCodeSkills"];
 };
 
-function createClaudeRuntimeConfigStrategy(io: ClaudeRuntimeConfigIo): CliRuntimeConfigStrategy {
+const supportedCapability: CliRuntimeConfigCapability = Object.freeze({ supported: true });
+
+function unsupportedCapability(reason: string): CliRuntimeConfigCapability {
+  return Object.freeze({ supported: false, reason });
+}
+
+const unsupportedReasons = {
+  piExternalConfig: "Pi 档案由插件按运行隔离并传入原生 Agent 目录，不读写或备份 Pi 当前全局配置。",
+  separateMcpSettings: "该 CLI 的配置策略没有单独的 MCP 设置文档读写端口。",
+  profileSkills: "该 CLI 的档案配置策略不保存独立的技能启用列表。",
+} as const;
+
+const CLI_RUNTIME_CONFIG_CAPABILITIES: Record<CurrentConfigPlatform, Record<CliRuntimeConfigFeature, CliRuntimeConfigCapability>> = {
+  claude: {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": supportedCapability,
+    "profile-skills": supportedCapability,
+  },
+  codex: {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": supportedCapability,
+  },
+  opencode: {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": supportedCapability,
+  },
+  grok: {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": supportedCapability,
+  },
+  dsh: {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": unsupportedCapability(unsupportedReasons.profileSkills),
+  },
+  "kimi-code": {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": unsupportedCapability(unsupportedReasons.profileSkills),
+  },
+  zcode: {
+    "profile-selection": supportedCapability,
+    "external-config-read": supportedCapability,
+    "external-config-write": supportedCapability,
+    "external-config-backup": supportedCapability,
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": unsupportedCapability(unsupportedReasons.profileSkills),
+  },
+  pi: {
+    "profile-selection": supportedCapability,
+    "external-config-read": unsupportedCapability(unsupportedReasons.piExternalConfig),
+    "external-config-write": unsupportedCapability(unsupportedReasons.piExternalConfig),
+    "external-config-backup": unsupportedCapability(unsupportedReasons.piExternalConfig),
+    "separate-mcp-settings": unsupportedCapability(unsupportedReasons.separateMcpSettings),
+    "profile-skills": unsupportedCapability(unsupportedReasons.profileSkills),
+  },
+};
+
+function withCapabilities(
+  cli: CurrentConfigPlatform,
+  strategy: Omit<CliRuntimeConfigStrategy, "getCapability">,
+): CliRuntimeConfigStrategy {
+  return {
+    ...strategy,
+    getCapability(feature) {
+      return CLI_RUNTIME_CONFIG_CAPABILITIES[cli][feature];
+    },
+  };
+}
+
+function createClaudeRuntimeConfigStrategy(io: ClaudeRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const [content, mcpContent] = await Promise.all([
@@ -144,7 +248,7 @@ function createClaudeRuntimeConfigStrategy(io: ClaudeRuntimeConfigIo): CliRuntim
   };
 }
 
-function createCodexRuntimeConfigStrategy(io: CodexRuntimeConfigIo): CliRuntimeConfigStrategy {
+function createCodexRuntimeConfigStrategy(io: CodexRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const { config, auth } = await io.readCodexConfig();
@@ -199,7 +303,7 @@ function createCodexRuntimeConfigStrategy(io: CodexRuntimeConfigIo): CliRuntimeC
   };
 }
 
-function createOpenCodeRuntimeConfigStrategy(io: OpenCodeRuntimeConfigIo): CliRuntimeConfigStrategy {
+function createOpenCodeRuntimeConfigStrategy(io: OpenCodeRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const { config } = await io.readOpenCodeConfig();
@@ -235,7 +339,7 @@ function createOpenCodeRuntimeConfigStrategy(io: OpenCodeRuntimeConfigIo): CliRu
   };
 }
 
-function createGrokRuntimeConfigStrategy(io: GrokRuntimeConfigIo): CliRuntimeConfigStrategy {
+function createGrokRuntimeConfigStrategy(io: GrokRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const config = await io.readGrokConfigText();
@@ -291,7 +395,7 @@ function createGrokRuntimeConfigStrategy(io: GrokRuntimeConfigIo): CliRuntimeCon
   };
 }
 
-function createDshRuntimeConfigStrategy(io: DshRuntimeConfigIo): CliRuntimeConfigStrategy {
+function createDshRuntimeConfigStrategy(io: DshRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const config = await io.readDshConfigText();
@@ -328,7 +432,7 @@ function createDshRuntimeConfigStrategy(io: DshRuntimeConfigIo): CliRuntimeConfi
   };
 }
 
-function createZcodeRuntimeConfigStrategy(io: ZcodeRuntimeConfigIo): CliRuntimeConfigStrategy {
+function createZcodeRuntimeConfigStrategy(io: ZcodeRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const config = await io.readZcodeConfigText();
@@ -367,7 +471,7 @@ function createZcodeRuntimeConfigStrategy(io: ZcodeRuntimeConfigIo): CliRuntimeC
   };
 }
 
-function createKimiCodeRuntimeConfigStrategy(io: KimiCodeRuntimeConfigIo): CliRuntimeConfigStrategy {
+function createKimiCodeRuntimeConfigStrategy(io: KimiCodeRuntimeConfigIo): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   return {
     async readCurrent() {
       const config = await io.readKimiCodeConfigText();
@@ -413,7 +517,7 @@ function createKimiCodeRuntimeConfigStrategy(io: KimiCodeRuntimeConfigIo): CliRu
   };
 }
 
-function createPiRuntimeConfigStrategy(): CliRuntimeConfigStrategy {
+function createPiRuntimeConfigStrategy(): Omit<CliRuntimeConfigStrategy, "getCapability"> {
   const content = serializePiConfigContent({ schemaVersion: 2 });
   return {
     async readCurrent() {
@@ -438,13 +542,13 @@ export function createCliRuntimeConfigStrategies(
   ports: CliRuntimeConfigIoPorts,
 ): Record<CurrentConfigPlatform, CliRuntimeConfigStrategy> {
   return {
-    claude: createClaudeRuntimeConfigStrategy(ports.claude),
-    codex: createCodexRuntimeConfigStrategy(ports.codex),
-    opencode: createOpenCodeRuntimeConfigStrategy(ports.opencode),
-    grok: createGrokRuntimeConfigStrategy(ports.grok),
-    dsh: createDshRuntimeConfigStrategy(ports.dsh),
-    "kimi-code": createKimiCodeRuntimeConfigStrategy(ports["kimi-code"]),
-    zcode: createZcodeRuntimeConfigStrategy(ports.zcode),
-    pi: createPiRuntimeConfigStrategy(),
+    claude: withCapabilities("claude", createClaudeRuntimeConfigStrategy(ports.claude)),
+    codex: withCapabilities("codex", createCodexRuntimeConfigStrategy(ports.codex)),
+    opencode: withCapabilities("opencode", createOpenCodeRuntimeConfigStrategy(ports.opencode)),
+    grok: withCapabilities("grok", createGrokRuntimeConfigStrategy(ports.grok)),
+    dsh: withCapabilities("dsh", createDshRuntimeConfigStrategy(ports.dsh)),
+    "kimi-code": withCapabilities("kimi-code", createKimiCodeRuntimeConfigStrategy(ports["kimi-code"])),
+    zcode: withCapabilities("zcode", createZcodeRuntimeConfigStrategy(ports.zcode)),
+    pi: withCapabilities("pi", createPiRuntimeConfigStrategy()),
   };
 }

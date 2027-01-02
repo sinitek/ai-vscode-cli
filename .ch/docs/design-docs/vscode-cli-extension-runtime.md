@@ -120,6 +120,21 @@ PDF/Office 在打开前检查已安装扩展的 `contributes.customEditors` 文�
 
 宿主提交 `loadedConfigStates` 时同时提交该批配置派生模型。选择策略的 getter 每次读取仓储的当前值。历史 Tab 恢复的 Grok、Kimi 校验按历史路由的明确档案 ID 读取，Kimi 编辑保存后用编辑目标的 ID 更新候选。两处继续复用同一个仓储。
 
+## CLI 共享核心与平台策略边界
+
+`src/cli/types.ts#CliCapabilityResult` 是跨平台复用的判别联合，结果带 `supported`、`cli`、`feature`，不支持时还带 `reason`。运行参数、模型导入、模型选择和全局 Skills 等策略直接复用该形状；运行配置、压缩和 Loop+ route 需要附带策略或领域诊断，因此保留字段收窄的同类判别联合。它们只表示当前代码和回归已经核对的功能边界，不表示各 CLI 使用同一种原生协议。共享核心保留编排顺序、状态持有、取消/收口、身份校验和错误投影；平台策略保留启动参数、协议帧、配置字段、模型 wire、原生会话 ID 及平台特有的终态语义。策略表是唯一注册入口，Facade 负责校验输入和把能力结果交给调用方，不在共享层复制平台条件分支。
+
+| 能力边界 | 共享入口与当前策略事实 | unsupported 的处理位置 |
+| --- | --- | --- |
+| 运行模式与参数 | `cliExecutionPolicy.ts` 统一查询模式。Codex、Claude、Grok、DSH、Kimi Code、ZCode、Pi 只注册 `interactive`，OpenCode 注册 `one-shot` 与 `parallel`，首个主任务仍要求 interactive。`cliRunArgStrategies.ts` 按 CLI 生成参数和 prompt 投递，DSH、Kimi Code、ZCode 的 one-shot prompt argument 仍是未验证能力。 | 运行入口通过 `CLI_CAPABILITY_UNSUPPORTED` 拒绝不支持的模式或参数，先于 CLI 启动。模式可用不替代参数和原生协议检查。 |
+| 交互会话 | `InteractiveRunnerManager` 共享 runner 查找、复用、登记、释放和 idle timer。`interactiveTurnStrategy.ts` 目前注册 Codex、Claude、Grok、DSH、Kimi Code、ZCode、Pi，OpenCode 没有交互回合策略。Codex app-server、Claude SDK、Grok app-server、DSH/Kimi ACP、ZCode Protocol 和 Pi RPC 的事件、会话恢复和终态仍由各自 adapter 负责。 | 回合入口返回带 CLI 和 feature 的结构化 unsupported 错误，不创建 runner，也不把另一协议的回执当作当前 CLI 的会话证据。 |
+| 配置与模型 | `cliRuntimeConfigStrategies.ts` 按 profile、外部配置读写/备份、独立 MCP 文档和 profile skills 分项查询。`cliModelSelectionStrategies.ts` 区分普通模型选择与 Loop 角色模型选择，Claude 没有模型选择，OpenCode 和 Pi 仅提供 Loop 角色模型选择，其余策略按各自原生配置来源解析。模型导入策略为每个已注册平台提供统一 Facade，但 provider 协议未知时单独禁用该 provider。 | 调用方在配置或模型操作前查询对应策略能力，模型导入 Facade 在 discovery/import 前复核并抛出带原因的错误。未知 provider 协议被标为 provider 级不可用，缺少凭据不被误报为 CLI 能力缺失。 |
+| 上下文压缩 | `contextCompactionRunner.ts` 先选能力，再调用 `contextCompaction/*` 的 CLI 策略。当前 DSH 没有压缩策略，其他已注册 CLI 由各自 native 或 fallback 实现处理，另须满足交互 host 条件。 | 不支持或 host 不满足时返回 `false`，非静默调用才追加压缩不可用消息，不启动压缩 prompt。每个策略仍保留自己的原生命令、回执和恢复语义。 |
+| Vibe 委派 | `vibeDelegationCapabilities.ts` 共享目标身份、模型和 thinking 选项的查询与修订校验。原生会话公告为 `unknown`、明确不支持或可用时分别保留状态，执行权限、工作区边界和会话来源仍由委派准入层独立核验。 | 不支持的 thinking 选项在 `validateRun` 返回 `UNSUPPORTED_CAPABILITY`，目标不可用返回 `TARGET_UNAVAILABLE`，均在登记子任务或启动 CLI 前结束。 |
+| Loop+ review | `supportsLoopPlusCloneReview` 与 `loopPlusReviewRoutes.ts` 只为 Codex、Grok、Pi 建立可验证的主会话绑定、模型/思考复核和 fork/clone 路由。它们分别沿 Codex thread、Grok ACP 和 Pi session file 的原生身份工作。 | 其它 CLI 的 `readCapability` 返回 `unverified-cli`，review runner/调度器将该槽回退主任务验收；普通交互策略的存在不能推导 clone review 支持。 |
+
+能力查询只在调用边界报告已核对的功能。参数与运行模式由执行入口拒绝，交互回合由 strategy facade 返回结构化错误，配置/模型由 Facade 复核并保留原因，压缩返回布尔失败并按静默规则展示，委派返回协议化拒绝，Loop+ review 记录 `unverified-cli` 并沿既有 fallback。相关回归集中在 `src/test/cli/cliExecutionPolicy.test.ts`、`src/test/cli/cliRunArgStrategies.test.ts`、`src/test/config/cliruntimeconfigstrategies.test.ts`、`src/test/config/modelimportplatformstrategies.test.ts`、`src/test/core/contextCompactionRunner.test.ts`、`src/test/extensionHost/cliModelSelectionStrategies.test.ts`、`src/test/extensionHost/interactiveTurnStrategy.test.ts`、`src/test/extensionHost/loopPlusReviewRoutes.test.ts` 和 `src/test/extensionHost/vibeDelegationCapabilities.test.ts`。
+
 ## 手工管理模型的档案引用
 
 `modelSettings` 将模型改名和删除交给 `modelSelectionStore`，再保存返回的 store。两种操作共用档案内的引用更新，涵盖普通对话选择、经典主子角色标记和选择、旧前端槽、Loop+ 前端与全栈显式模型及各角色按模型保存的思考力度。改名按大小写不敏感的模型名匹配，删除移除命中的引用。显式默认空串、全栈 seed 标记及其他档案独立保留。CLI 共享思考力度在改名时可补到尚无记录的新名，原名和已有新名值继续供其他档案使用。

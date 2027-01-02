@@ -1,5 +1,5 @@
 import type { OpenCodeTaskListItem } from "../cli/openCodeTaskList";
-import type { CliName, InteractiveMode, ThinkingMode } from "../cli/types";
+import type { CliCapabilityResult, CliName, InteractiveMode, ThinkingMode } from "../cli/types";
 import type { I18nKey } from "../i18n";
 import type { CodexStreamHandlers } from "../interactive/codexRunner";
 import type { CodexRunSelection } from "../interactive/codexThreadSelection";
@@ -154,10 +154,49 @@ export type InteractiveTurnStrategy = {
   runAttempt(port: InteractiveTurnAttemptPort): Promise<InteractiveAttemptDisposition>;
 };
 
-type InteractiveTurnRegistry = Record<InteractiveTurnCli, InteractiveTurnStrategy>;
+type InteractiveTurnSupportedCapability = Extract<
+  CliCapabilityResult<CliName, "interactive-turn">,
+  { supported: true }
+>;
+type InteractiveTurnUnsupportedCapability = Extract<
+  CliCapabilityResult<CliName, "interactive-turn">,
+  { supported: false }
+>;
 
-export function runInteractiveTurn(strategies: InteractiveTurnRegistry, port: InteractiveTurnAttemptPort) {
-  return strategies[port.cli].runAttempt(port);
+export type InteractiveTurnCapability =
+  | (InteractiveTurnSupportedCapability & { readonly strategy: InteractiveTurnStrategy })
+  | InteractiveTurnUnsupportedCapability;
+
+export type InteractiveTurnRegistry = Record<InteractiveTurnCli, InteractiveTurnStrategy>
+  & Partial<Record<CliName, InteractiveTurnStrategy>>;
+
+export function resolveInteractiveTurnCapability(
+  cli: CliName,
+  strategies: InteractiveTurnRegistry = createInteractiveTurnStrategies(),
+): InteractiveTurnCapability {
+  const strategy = strategies[cli];
+  if (strategy) return { supported: true, cli, feature: "interactive-turn", strategy };
+  return {
+    supported: false,
+    cli,
+    feature: "interactive-turn",
+    reason: `${cli} CLI 不支持交互式回合执行。`,
+  };
+}
+
+export async function runInteractiveTurn(
+  strategies: InteractiveTurnRegistry,
+  port: InteractiveTurnAttemptPort,
+): Promise<InteractiveAttemptDisposition> {
+  const capability = resolveInteractiveTurnCapability(port.cli, strategies);
+  if (!capability.supported) {
+    throw Object.assign(new Error(capability.reason), {
+      code: "UNSUPPORTED_CLI_FEATURE",
+      cli: capability.cli,
+      feature: capability.feature,
+    });
+  }
+  return capability.strategy.runAttempt(port);
 }
 
 export function createInteractiveTurnStrategies(): InteractiveTurnRegistry {

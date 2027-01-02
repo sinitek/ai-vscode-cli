@@ -61,7 +61,10 @@ export function readLoopPlusMainReviewIdentity(task: LoopTaskRecord, target: Rev
   const route = task.modelRouting?.main;
   if (task.workspaceKey !== deps.workspaceKey) return rejectBinding(report, "permit-workspace-changed");
   if (!sessionId || task.sessionId !== sessionId) return rejectBinding(report, "permit-session-changed");
-  if (!supportsLoopPlusCloneReview(task.cli) || target.cli !== task.cli || (route?.cli && route.cli !== target.cli)) {
+  if (!supportsLoopPlusCloneReview(task.cli) || !supportsLoopPlusCloneReview(target.cli)) {
+    return rejectBinding(report, "unverified-cli");
+  }
+  if (target.cli !== task.cli || (route?.cli && route.cli !== target.cli)) {
     return rejectBinding(report, "route-changed");
   }
   const tab = tabId && deps.getTab(tabId);

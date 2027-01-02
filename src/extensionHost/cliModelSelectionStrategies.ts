@@ -3,7 +3,7 @@ import { resolveGrokConfigModel, type GrokConfigModels } from "../cli/grokConfig
 import { resolveKimiCodeConfigModel, type KimiCodeConfigModels } from "../config/kimiCodeConfig";
 import { resolveZcodeConfigModel, type ZcodeConfigModels } from "../config/zcodeConfig";
 import type { PiLoopModels } from "../config/piConfig";
-import type { CliName } from "../cli/types";
+import type { CliCapabilityResult, CliName } from "../cli/types";
 import {
   getManagedModelOptionsForCliFromStore,
   getModelOptionsForCliFromStore,
@@ -30,7 +30,15 @@ export type CliModelSelectionStrategyDeps = {
   getPiLoopModels?: (configId: string | null | undefined) => PiLoopModels | undefined;
 };
 
+export type CliModelSelectionFeature = "model-selection" | "loop-role-model-selection";
+export type CliModelSelectionCapability = CliCapabilityResult<
+  CliName,
+  CliModelSelectionFeature,
+  "unsupported-by-cli"
+>;
+
 export type CliModelSelectionStrategy = {
+  getCapability: (feature: CliModelSelectionFeature) => CliModelSelectionCapability;
   getSelectedModel: (store: CliModelStore, configId: string | null) => string | null;
   getSelectedLoopModel: (
     store: CliModelStore,
@@ -52,12 +60,33 @@ export type CliModelSelectionStrategy = {
 
 type StoreBackedCliName = Exclude<CliName, "grok" | "dsh" | "kimi-code" | "zcode">;
 
+function withCapabilities(
+  cli: CliName,
+  supportedFeatures: readonly CliModelSelectionFeature[],
+  strategy: Omit<CliModelSelectionStrategy, "getCapability">,
+): CliModelSelectionStrategy {
+  return {
+    ...strategy,
+    getCapability(feature) {
+      if (supportedFeatures.includes(feature)) {
+        return { supported: true, cli, feature };
+      }
+      return { supported: false, cli, feature, reason: "unsupported-by-cli" };
+    },
+  };
+}
+
 const UNCONFIGURED_DSH_STORE_KEY = "dsh:unconfigured";
 const UNCONFIGURED_KIMI_CODE_STORE_KEY = "kimi-code:unconfigured";
 const UNCONFIGURED_ZCODE_STORE_KEY = "zcode:unconfigured";
 
 function createStoreBackedCliModelSelectionStrategy(cli: StoreBackedCliName): CliModelSelectionStrategy {
-  return {
+  const supportedFeatures: CliModelSelectionFeature[] = cli === "codex"
+    ? ["model-selection", "loop-role-model-selection"]
+    : cli === "opencode" || cli === "pi"
+      ? ["loop-role-model-selection"]
+      : [];
+  return withCapabilities(cli, supportedFeatures, {
     getSelectedModel(store, configId) {
       return getSelectedCliModelFromStore(store, cli, configId);
     },
@@ -82,7 +111,7 @@ function createStoreBackedCliModelSelectionStrategy(cli: StoreBackedCliName): Cl
     getModelDisplayName(model) {
       return model;
     },
-  };
+  });
 }
 
 function createCodexCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
@@ -132,7 +161,7 @@ function createGrokCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps
     return resolveGrokConfigModel(deps.getGrokConfigModels(configId), selectedModel);
   }
 
-  return {
+  return withCapabilities("grok", ["model-selection", "loop-role-model-selection"], {
     getSelectedModel,
     getSelectedLoopModel(store, role, configId) {
       const storedRoleModel = store.selectedLoopByConfigId?.[resolveStoreConfigKey(configId)]?.[role];
@@ -182,12 +211,13 @@ function createGrokCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps
       }
       return model;
     },
-  };
+  });
 }
 
 type ProfileModelList = { models: string[]; labels: Record<string, string> };
 
 type ProfileModelSelectionOptions = {
+  cli: CliName;
   getModels: (configId: string | null | undefined) => ProfileModelList | undefined;
   resolveModel: (models: ProfileModelList | undefined, model: string | null) => string | null;
   resolveDefaultStoreKey: () => string | undefined;
@@ -205,7 +235,7 @@ function createProfileModelSelectionStrategy(options: ProfileModelSelectionOptio
     return options.resolveModel(options.getModels(configId), typeof storedModel === "string" ? storedModel : null);
   }
 
-  return {
+  return withCapabilities(options.cli, ["model-selection", "loop-role-model-selection"], {
     getSelectedModel,
     getSelectedLoopModel(store, role, configId) {
       const storedRoleModel = store.selectedLoopByConfigId?.[resolveStoreConfigKey(configId)]?.[role];
@@ -246,11 +276,12 @@ function createProfileModelSelectionStrategy(options: ProfileModelSelectionOptio
       }
       return options.getModelDisplayName(options.getModels(configId), model);
     },
-  };
+  });
 }
 
 function createDshCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
   return createProfileModelSelectionStrategy({
+    cli: "dsh",
     getModels: (configId) => deps.getDshConfigModels?.(configId),
     resolveModel: (models, model) => resolveDshConfigModel(models as DshConfigModels | undefined, model),
     resolveDefaultStoreKey: () => deps.resolveDefaultDshStoreKey?.(),
@@ -267,6 +298,7 @@ function createDshCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps)
 
 function createKimiCodeCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
   return createProfileModelSelectionStrategy({
+    cli: "kimi-code",
     getModels: (configId) => deps.getKimiCodeConfigModels?.(configId),
     resolveModel: (models, model) => resolveKimiCodeConfigModel(models as KimiCodeConfigModels | undefined, model),
     resolveDefaultStoreKey: () => deps.resolveDefaultKimiCodeStoreKey?.(),
@@ -277,6 +309,7 @@ function createKimiCodeCliModelSelectionStrategy(deps: CliModelSelectionStrategy
 
 function createZcodeCliModelSelectionStrategy(deps: CliModelSelectionStrategyDeps): CliModelSelectionStrategy {
   return createProfileModelSelectionStrategy({
+    cli: "zcode",
     getModels: (configId) => deps.getZcodeConfigModels?.(configId),
     resolveModel: (models, model) => resolveZcodeConfigModel(models as ZcodeConfigModels | undefined, model),
     resolveDefaultStoreKey: () => deps.resolveDefaultZcodeStoreKey?.(),

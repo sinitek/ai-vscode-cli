@@ -1,4 +1,5 @@
 import type { OpenCodeSubagentConnection } from "../cli/openCodeSubagentMonitor";
+import { getCliExecutionCapability, type CliExecutionMode } from "../cli/cliExecutionPolicy";
 import type { OpenCodeCanonicalModelRole, OpenCodeModelRoleInput } from "../cli/opencodeconfigmodels";
 import type { CliName } from "../cli/types";
 import type { CodexRuntimeConfigEvidence } from "../config/codexRuntimeConfigIdentity";
@@ -9,6 +10,41 @@ import type { PromptRunInput } from "../promptRunTypes";
 import type { PreparedLoopMainExecution } from "./promptRunHandoff";
 
 export type ClassicSubtaskRunnerEvidence = "interactive-runner-registered" | "opencode-process-handle";
+
+export type PromptRuntimeCapability =
+  | Readonly<{ supported: true; cli: CliName; mode: CliExecutionMode }>
+  | Readonly<{
+      supported: false;
+      cli: CliName;
+      mode: CliExecutionMode;
+      reason: "execution-mode-unsupported" | "runtime-strategy-unavailable";
+    }>;
+
+/** Resolve policy support together with the runtime strategy registered for a CLI. */
+export function resolvePromptRuntimeCapability(
+  cli: CliName,
+  mode: CliExecutionMode,
+  strategyAvailable = true,
+): PromptRuntimeCapability {
+  const policyCapability = getCliExecutionCapability(cli, mode);
+  if (!policyCapability.supported) {
+    return policyCapability;
+  }
+  if (!strategyAvailable) {
+    return { supported: false, cli, mode, reason: "runtime-strategy-unavailable" };
+  }
+  return policyCapability;
+}
+
+export function createUnsupportedPromptRuntimeError(
+  capability: Extract<PromptRuntimeCapability, { supported: false }>,
+  message: string,
+): Error & { code: "CLI_CAPABILITY_UNSUPPORTED"; capability: typeof capability } {
+  return Object.assign(new Error(message), {
+    code: "CLI_CAPABILITY_UNSUPPORTED" as const,
+    capability,
+  });
+}
 
 export type PromptRunExecutionOptions = {
   loopMainDraftSessionId?: string;

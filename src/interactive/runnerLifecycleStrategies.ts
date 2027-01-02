@@ -6,10 +6,13 @@ import { KimiInteractiveRunner } from "./kimiRunner";
 import { ZcodeInteractiveRunner } from "./zcodeRunner";
 import { GrokInteractiveRunner } from "./grokRunner";
 import { PiInteractiveRunner } from "./piRunner";
+import type { CliName } from "../cli/types";
 import type {
   CodexRunnerEntry,
   DshRunnerCreateOptions,
   DshRunnerEntry,
+  InteractiveRunnerLifecycleCapability,
+  InteractiveRunnerCli,
   RunnerEntry,
   RunnerRelease,
   PiRunnerCreateOptions,
@@ -619,6 +622,26 @@ export const runnerLifecycleStrategies: StrategyRegistry = {
   zcode: zcodeRunnerLifecycleStrategy,
   pi: piRunnerLifecycleStrategy,
 };
+
+/**
+ * Reports whether a CLI has an interactive runner lifecycle implementation.
+ * Callers can distinguish an unsupported CLI from a missing session or runner.
+ */
+export function getInteractiveRunnerLifecycleCapability(cli: CliName): InteractiveRunnerLifecycleCapability {
+  if (Object.prototype.hasOwnProperty.call(runnerLifecycleStrategies, cli)) {
+    return {
+      supported: true,
+      cli: cli as InteractiveRunnerCli,
+      feature: "interactive-runner-lifecycle",
+    };
+  }
+  return {
+    supported: false,
+    cli: cli as Exclude<CliName, InteractiveRunnerCli>,
+    feature: "interactive-runner-lifecycle",
+    reason: "no-interactive-runner-implementation",
+  };
+}
 
 export function stopManagedRunner(entry: RunnerEntry): void {
   runnerLifecycleStrategies[entry.cli].stop(entry.runner as never);

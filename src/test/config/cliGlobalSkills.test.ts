@@ -6,8 +6,10 @@ import * as path from "path";
 import test = require("node:test");
 
 import {
+  CLI_GLOBAL_SKILL_PLATFORMS,
   copyCliSkill,
   deleteCliSkill,
+  getCliGlobalSkillsCapability,
   getCliSkillsList,
   installCliSkillDirectory,
   openCliSkillsDirectory,
@@ -116,6 +118,19 @@ async function writeSkill(root: string, name: string, description?: string): Pro
 }
 
 test.describe("cli global skills", { concurrency: false }, () => {
+  test("reports global skills directory features for every CLI through the shared capability shape", () => {
+    const features = ["list", "open", "copy", "delete", "install"] as const;
+    for (const cli of CLI_GLOBAL_SKILL_PLATFORMS) {
+      for (const feature of features) {
+        assert.deepEqual(getCliGlobalSkillsCapability(cli, feature), {
+          supported: true,
+          cli,
+          feature,
+        });
+      }
+    }
+  });
+
   test("Pi lists and mutates the selected Agent skills directory independently", async () => {
     await withTempHome(async (home) => {
       const agentA = path.join(home, "pi-profile-a");
@@ -580,10 +595,20 @@ test.describe("cli global skills", { concurrency: false }, () => {
     const params = buildDshSessionPromptParams("session-1", "do the task");
     assert.deepEqual(params.prompt, [{ type: "text", text: "do the task" }]);
     assert.equal(JSON.stringify(params).includes(rules), false);
-    assert.equal(readDshUnsupportedCapability("explicitSkillsApi").supported, false);
-    assert.match(readDshUnsupportedCapability("explicitSkillsApi").reason, /<DSH_HOME>\/skills/);
-    assert.equal(readDshUnsupportedCapability("nativeCompaction").supported, false);
-    assert.match(readDshUnsupportedCapability("nativeCompaction").reason, /compactSession/);
+    const noExplicitSkillsApi = readDshUnsupportedCapability("explicitSkillsApi");
+    assert.deepEqual({
+      supported: noExplicitSkillsApi.supported,
+      cli: noExplicitSkillsApi.cli,
+      feature: noExplicitSkillsApi.feature,
+    }, {
+      supported: false,
+      cli: "dsh",
+      feature: "explicit-skills-api",
+    });
+    assert.match(noExplicitSkillsApi.reason, /<DSH_HOME>\/skills/);
+    const noNativeCompaction = readDshUnsupportedCapability("nativeCompaction");
+    assert.equal(noNativeCompaction.feature, "native-compaction");
+    assert.match(noNativeCompaction.reason, /compactSession/);
     const turnSource = fs.readFileSync(path.join(process.cwd(), "src/extensionHost/interactiveTurnDsh.ts"), "utf8");
     assert.match(turnSource, /runner\.prompt\(port\.attemptPrompt/);
     assert.equal(turnSource.includes("AGENTS.md"), false);

@@ -1,7 +1,7 @@
 import { buildZcodeLaunchArgs } from "../interactive/zcodeAppServerProtocol";
 import { getCliArgs, getThinkingArgs, readExplicitDshPatchArgs, readExplicitKimiAcpArgs } from "./config";
 import { applyModelArg } from "./modelArgs";
-import type { CliName, ThinkingMode } from "./types";
+import type { CliCapabilityResult, CliName, ThinkingMode } from "./types";
 import { buildClaudePrompt } from "./claudeToolPolicy";
 import { buildOpenCodeRunArgs } from "./openCodeRunArgs";
 import { buildPiRunArgs, type ResolvedPiProfile } from "../config/piConfig";
@@ -36,10 +36,52 @@ type CliRunArgBuildOptions = CliRunArgOptions & {
 
 export type CliRunArgStrategy = {
   readonly includeThinkingArgs: boolean;
+  readonly promptArgument: CliRunArgPromptCapability;
   applyIsolation: (args: readonly string[]) => string[];
   applyBeforePrompt: (args: readonly string[], options: CliRunArgOptions) => string[];
   appendPrompt: (args: readonly string[], options: CliRunArgOptions, prompt: string) => string[];
 };
+
+type DistributiveOmit<T, Key extends PropertyKey> = T extends unknown ? Omit<T, Key> : never;
+
+export type CliRunArgPromptCapability = DistributiveOmit<CliCapabilityResult<CliName, "prompt-argument">, "cli">;
+
+export type CliRunArgCapabilityResult = CliCapabilityResult<CliName, "prompt-argument">;
+
+export type UnsupportedCliRunArgError = Error & Readonly<{
+  code: "CLI_CAPABILITY_UNSUPPORTED";
+  capability: Extract<CliRunArgCapabilityResult, { supported: false }>;
+}>;
+
+export function createUnsupportedCliRunArgError(
+  capability: CliRunArgCapabilityResult,
+): UnsupportedCliRunArgError {
+  if (capability.supported) {
+    throw new Error(`Cannot create an unsupported capability error for supported CLI ${capability.cli}.`);
+  }
+  return Object.assign(new Error(capability.reason), {
+    name: "UnsupportedCliRunArgError",
+    code: "CLI_CAPABILITY_UNSUPPORTED" as const,
+    capability,
+  });
+}
+
+export function isUnsupportedCliRunArgError(error: unknown): error is UnsupportedCliRunArgError {
+  if (!(error instanceof Error) || !("capability" in error) || !("code" in error)) return false;
+  const capability = (error as { capability?: unknown }).capability;
+  return (error as { code?: unknown }).code === "CLI_CAPABILITY_UNSUPPORTED"
+    && typeof capability === "object" && capability !== null
+    && (capability as { supported?: unknown }).supported === false;
+}
+
+const PROMPT_ARGUMENT_SUPPORTED: CliRunArgPromptCapability = {
+  supported: true,
+  feature: "prompt-argument",
+};
+
+function promptArgumentUnsupported(reason: string): CliRunArgPromptCapability {
+  return { supported: false, feature: "prompt-argument", reason };
+}
 
 function copyArgs(args: readonly string[]): string[] {
   return [...args];
@@ -100,6 +142,7 @@ export { buildOpenCodeRunArgs } from "./openCodeRunArgs";
 function createCodexRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: true,
+    promptArgument: PROMPT_ARGUMENT_SUPPORTED,
     applyIsolation(args) {
       return copyWithFlag(args, "--ignore-rules");
     },
@@ -115,6 +158,7 @@ function createCodexRunArgStrategy(): CliRunArgStrategy {
 function createClaudeRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: true,
+    promptArgument: PROMPT_ARGUMENT_SUPPORTED,
     applyIsolation(args) {
       return copyWithFlag(args, "--safe-mode");
     },
@@ -130,6 +174,7 @@ function createClaudeRunArgStrategy(): CliRunArgStrategy {
 function createGrokRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: true,
+    promptArgument: PROMPT_ARGUMENT_SUPPORTED,
     applyIsolation(args) {
       return copyWithFlag(args, "--pure");
     },
@@ -145,6 +190,7 @@ function createGrokRunArgStrategy(): CliRunArgStrategy {
 function createOpenCodeRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: false,
+    promptArgument: PROMPT_ARGUMENT_SUPPORTED,
     applyIsolation(args) {
       return copyWithFlag(args, "--pure");
     },
@@ -160,6 +206,7 @@ function createOpenCodeRunArgStrategy(): CliRunArgStrategy {
 function createDshRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: false,
+    promptArgument: promptArgumentUnsupported("DSH one-shot prompt arguments are outside the verified ACP launch contract."),
     applyIsolation(args) {
       return readExplicitDshPatchArgs(args);
     },
@@ -168,7 +215,7 @@ function createDshRunArgStrategy(): CliRunArgStrategy {
     },
     appendPrompt(args, _options, prompt) {
       if (prompt.trim()) {
-        throw new Error("DSH one-shot prompt arguments are outside the verified ACP launch contract.");
+        throw createUnsupportedCliRunArgError(getCliRunArgCapability("dsh", "prompt-argument"));
       }
       return readExplicitDshPatchArgs(args);
     },
@@ -178,6 +225,7 @@ function createDshRunArgStrategy(): CliRunArgStrategy {
 function createZcodeRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: false,
+    promptArgument: promptArgumentUnsupported("ZCode one-shot prompt arguments are outside the verified app-server contract."),
     applyIsolation(args) {
       return buildZcodeLaunchArgs(args);
     },
@@ -186,7 +234,7 @@ function createZcodeRunArgStrategy(): CliRunArgStrategy {
     },
     appendPrompt(args, _options, prompt) {
       if (prompt.trim()) {
-        throw new Error("ZCode one-shot prompt arguments are outside the verified app-server contract.");
+        throw createUnsupportedCliRunArgError(getCliRunArgCapability("zcode", "prompt-argument"));
       }
       return buildZcodeLaunchArgs(args);
     },
@@ -196,6 +244,7 @@ function createZcodeRunArgStrategy(): CliRunArgStrategy {
 function createPiRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: false,
+    promptArgument: PROMPT_ARGUMENT_SUPPORTED,
     applyIsolation(args) {
       return copyArgs(args);
     },
@@ -211,6 +260,7 @@ function createPiRunArgStrategy(): CliRunArgStrategy {
 function createKimiCodeRunArgStrategy(): CliRunArgStrategy {
   return {
     includeThinkingArgs: false,
+    promptArgument: promptArgumentUnsupported("Kimi Code one-shot prompt arguments are outside the verified ACP launch contract."),
     applyIsolation(args) {
       return readExplicitKimiAcpArgs(args);
     },
@@ -219,7 +269,7 @@ function createKimiCodeRunArgStrategy(): CliRunArgStrategy {
     },
     appendPrompt(args, _options, prompt) {
       if (prompt.trim()) {
-        throw new Error("Kimi Code one-shot prompt arguments are outside the verified ACP launch contract.");
+        throw createUnsupportedCliRunArgError(getCliRunArgCapability("kimi-code", "prompt-argument"));
       }
       return readExplicitKimiAcpArgs(args);
     },
@@ -237,6 +287,14 @@ export function createCliRunArgStrategies(): Record<CliName, CliRunArgStrategy> 
     zcode: createZcodeRunArgStrategy(),
     pi: createPiRunArgStrategy(),
   };
+}
+
+/** Returns the strategy's prompt delivery support without attempting to launch a CLI. */
+export function getCliRunArgCapability(cli: CliName, feature: "prompt-argument"): CliRunArgCapabilityResult {
+  const capability = createCliRunArgStrategies()[cli].promptArgument;
+  return capability.supported
+    ? { supported: true, cli, feature }
+    : { supported: false, cli, feature, reason: capability.reason };
 }
 
 export function buildCliArgs(

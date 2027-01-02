@@ -4,6 +4,7 @@ import { CLI_LIST, CliName } from "../../cli/types";
 import {
   canHostContextCompaction,
   CLI_EXECUTION_POLICY,
+  getCliExecutionCapability,
   isAutomaticContextCompactionCandidate,
   isInteractiveCli,
   selectCliExecutionMode,
@@ -27,6 +28,20 @@ test("OpenCode remains a compaction candidate but requires an interactive host",
   assert.equal(isInteractiveCli("opencode"), false);
 });
 
+test("returns a stable unsupported capability result for unavailable execution modes", () => {
+  assert.deepEqual(getCliExecutionCapability("opencode", "interactive"), {
+    supported: false,
+    cli: "opencode",
+    mode: "interactive",
+    reason: "execution-mode-unsupported",
+  });
+  assert.deepEqual(getCliExecutionCapability("opencode", "parallel"), {
+    supported: true,
+    cli: "opencode",
+    mode: "parallel",
+  });
+});
+
 test("invalid compaction candidate values fail closed", () => {
   for (const value of ["", "gemini", "unknown", "dsh"]) {
     assert.equal(isAutomaticContextCompactionCandidate(value), false, value);
@@ -43,5 +58,15 @@ test("execution mode selection preserves interactive, parallel, one-shot and fir
   }
   assert.equal(select("opencode", false), "one-shot");
   assert.equal(select("opencode", true), "parallel");
-  assert.throws(() => select("opencode", false, true), /requires interactive execution/);
+  assert.throws(() => select("opencode", false, true), (error: unknown) => {
+    assert.match(String((error as Error).message), /requires interactive execution/);
+    assert.equal((error as { code?: string }).code, "CLI_CAPABILITY_UNSUPPORTED");
+    assert.deepEqual((error as { capability?: unknown }).capability, {
+      supported: false,
+      cli: "opencode",
+      mode: "interactive",
+      reason: "execution-mode-unsupported",
+    });
+    return true;
+  });
 });

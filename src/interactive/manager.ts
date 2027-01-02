@@ -8,6 +8,7 @@ import type { ZcodeInteractiveRunner } from "./zcodeRunner";
 import type { GrokInteractiveRunner } from "./grokRunner";
 import {
   runnerLifecycleStrategies,
+  getInteractiveRunnerLifecycleCapability,
   disposeManagedRunner,
   stopManagedRunner,
 } from "./runnerLifecycleStrategies";
@@ -331,10 +332,11 @@ export class InteractiveRunnerManager {
   }
 
   private buildKeyForCli(cli: CliName, sessionId: string | null): string | null {
-    if (!sessionId || !this.isInteractiveRunnerCli(cli)) {
+    const capability = getInteractiveRunnerLifecycleCapability(cli);
+    if (!sessionId || !capability.supported) {
       return null;
     }
-    return this.buildKey(cli, sessionId);
+    return this.buildKey(capability.cli, sessionId);
   }
 
   private getEntry(cli: CliName, sessionId: string | null): RunnerEntry | null {
@@ -343,10 +345,6 @@ export class InteractiveRunnerManager {
       return null;
     }
     return this.entries.get(key) ?? null;
-  }
-
-  private isInteractiveRunnerCli(cli: CliName): cli is InteractiveRunnerCli {
-    return cli === "codex" || cli === "claude" || cli === "grok" || cli === "dsh" || cli === "kimi-code" || cli === "zcode" || cli === "pi";
   }
 
   private disposeEntry(key: string): void {

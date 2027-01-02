@@ -20,6 +20,8 @@ import type {
   DiscoverImportModelsResult,
   InternalProvider,
   ModelImportDraft,
+  ModelImportCapability,
+  ModelImportFeature,
   ModelImportOptions,
   ModelImportPayload,
   ModelImportPlatform,
@@ -32,6 +34,8 @@ export type {
   DiscoverImportModelsPayload,
   DiscoverImportModelsResult,
   ModelImportDraft,
+  ModelImportCapability,
+  ModelImportFeature,
   ModelImportFetch,
   ModelImportField,
   ModelImportModel,
@@ -126,6 +130,7 @@ function publicProvider(item: InternalProvider) {
     sourceId: _sourceId,
     existingModelIds: _existing,
     config: _config,
+    unsupportedModelImportReason: _unsupportedModelImportReason,
     ...publicValue
   } = item;
   return publicValue;
@@ -153,6 +158,24 @@ export function getModelImportProviders(
   return { providers: providersFor(validated, options).map(publicProvider) };
 }
 
+export function getModelImportCapability(
+  platform: ModelImportPlatform,
+  feature: ModelImportFeature,
+): ModelImportCapability {
+  return MODEL_IMPORT_PLATFORM_STRATEGIES[platform].getCapability(feature);
+}
+
+export function getModelImportProviderCapability(
+  payload: DiscoverImportModelsPayload,
+  feature: Exclude<ModelImportFeature, "provider-discovery">,
+  options: ModelImportOptions = {},
+): ModelImportCapability {
+  const validated = assertProviderPayload(payload, "getModelImportProviderCapability");
+  const item = providersFor(validated, options).find((candidate) => candidate.id === validated.providerId);
+  if (!item) throw new Error("Provider is not present in the current draft.");
+  return MODEL_IMPORT_PLATFORM_STRATEGIES[validated.platform].getCapability(feature, item);
+}
+
 export async function discoverImportModels(
   payload: DiscoverImportModelsPayload,
   options: ModelImportOptions = {},
@@ -161,6 +184,8 @@ export async function discoverImportModels(
   const providers = providersFor(validated, options);
   const item = providers.find((candidate) => candidate.id === validated.providerId);
   if (!item) throw new Error("Provider is not present in the current draft.");
+  const capability = MODEL_IMPORT_PLATFORM_STRATEGIES[validated.platform].getCapability("model-discovery", item);
+  if (!capability.supported) throw new Error(capability.reason);
   const models = await discover(item, options);
   const result: DiscoverImportModelsResult = {
     models,
@@ -179,6 +204,8 @@ export async function applyModelImport(
   const providers = providersFor(validated, options);
   const item = providers.find((candidate) => candidate.id === validated.providerId);
   if (!item) throw new Error("Provider is not present in the current draft.");
+  const capability = MODEL_IMPORT_PLATFORM_STRATEGIES[validated.platform].getCapability("model-import", item);
+  if (!capability.supported) throw new Error(capability.reason);
   if (item.disabledReason) throw new Error(item.disabledReason);
   if (validated.selectedModelIds.length === 0) throw new Error("Select at least one model to import.");
   assertSafeImportIds(validated, item);

@@ -3,7 +3,29 @@ import fs = require("fs");
 import path = require("path");
 import test = require("node:test");
 import ts = require("typescript");
-import { shouldUseClassicLoopProjectInstructions } from "../../extensionHost/promptExecutionShared";
+import {
+  createUnsupportedPromptRuntimeError,
+  resolvePromptRuntimeCapability,
+  shouldUseClassicLoopProjectInstructions,
+} from "../../extensionHost/promptExecutionShared";
+
+test("prompt runtime capabilities report policy and missing-strategy reasons explicitly", () => {
+  assert.deepEqual(resolvePromptRuntimeCapability("opencode", "one-shot"), {
+    supported: true, cli: "opencode", mode: "one-shot",
+  });
+  const policyUnsupported = resolvePromptRuntimeCapability("codex", "one-shot");
+  assert.deepEqual(policyUnsupported, {
+    supported: false, cli: "codex", mode: "one-shot", reason: "execution-mode-unsupported",
+  });
+  const strategyUnavailable = resolvePromptRuntimeCapability("codex", "interactive", false);
+  assert.deepEqual(strategyUnavailable, {
+    supported: false, cli: "codex", mode: "interactive", reason: "runtime-strategy-unavailable",
+  });
+  if (policyUnsupported.supported) assert.fail("expected unsupported capability");
+  const error = createUnsupportedPromptRuntimeError(policyUnsupported, "unsupported");
+  assert.equal(error.code, "CLI_CAPABILITY_UNSUPPORTED");
+  assert.equal(error.capability.reason, "execution-mode-unsupported");
+});
 
 test("classic and legacy Loop subtasks load project instructions on initial execution and continuation", () => {
   for (const schedulingMode of ["classic", undefined] as const) {

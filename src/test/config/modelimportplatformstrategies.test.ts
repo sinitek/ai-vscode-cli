@@ -7,6 +7,8 @@ import { MODEL_IMPORT_PLATFORM_STRATEGIES } from "../../config/modelimportplatfo
 import {
   applyModelImport,
   discoverImportModels,
+  getModelImportCapability,
+  getModelImportProviderCapability,
   getModelImportProviders,
   type ModelImportDraft,
   type ModelImportPlatform,
@@ -92,6 +94,7 @@ test("registers one complete strategy per model import platform", () => {
   assert.deepEqual(Object.keys(MODEL_IMPORT_PLATFORM_STRATEGIES).sort(), [...PLATFORMS].sort());
   for (const platform of PLATFORMS) {
     const strategy = MODEL_IMPORT_PLATFORM_STRATEGIES[platform];
+    assert.equal(typeof strategy.getCapability, "function", `${platform} getCapability`);
     assert.equal(typeof strategy.providers, "function", `${platform} providers`);
     assert.equal(typeof strategy.writeDraft, "function", `${platform} writeDraft`);
   }
@@ -99,6 +102,88 @@ test("registers one complete strategy per model import platform", () => {
   for (const platform of PLATFORMS.filter((value) => value !== "claude")) {
     assert.equal(MODEL_IMPORT_PLATFORM_STRATEGIES[platform].discoveryFields, undefined);
   }
+});
+
+test("declares the shared model-import operations supported for every registered CLI", () => {
+  const features = ["provider-discovery", "model-discovery", "model-import"] as const;
+  for (const platform of PLATFORMS) {
+    for (const feature of features) {
+      assert.deepEqual(getModelImportCapability(platform, feature), {
+        supported: true,
+        cli: platform,
+        feature,
+      });
+    }
+  }
+});
+
+test("reports unsupported provider protocol without classifying missing credentials as CLI capability", async () => {
+  const unsupportedDraft: ModelImportDraft = { configContent: JSON.stringify({
+    provider: {
+      gateway: {
+        npm: "@foreign/unsupported-provider",
+        options: { baseURL: "https://opencode.example/v1", apiKey: "secret" },
+      },
+    },
+  }) };
+  const unsupportedProvider = getModelImportProviders({ platform: "opencode", draft: unsupportedDraft }).providers[0];
+  const protocolReason = "该 OpenCode provider 的 npm 协议未知，未套用 OpenAI 兼容接口。";
+  assert.equal(unsupportedProvider.disabledReason, protocolReason);
+  for (const feature of ["model-discovery", "model-import"] as const) {
+    assert.deepEqual(getModelImportProviderCapability({
+      platform: "opencode",
+      providerId: unsupportedProvider.id,
+      draft: unsupportedDraft,
+    }, feature), {
+      supported: false,
+      cli: "opencode",
+      feature,
+      reason: protocolReason,
+    });
+  }
+  await assert.rejects(
+    discoverImportModels({ platform: "opencode", providerId: unsupportedProvider.id, draft: unsupportedDraft }),
+    new RegExp(protocolReason),
+  );
+
+  const missingCredentialDraft: ModelImportDraft = { configContent: JSON.stringify({
+    provider: {
+      gateway: {
+        npm: "@ai-sdk/openai-compatible",
+        options: { baseURL: "https://opencode.example/v1" },
+      },
+    },
+  }) };
+  const missingCredentialProvider = getModelImportProviders({ platform: "opencode", draft: missingCredentialDraft }).providers[0];
+  assert.match(missingCredentialProvider.disabledReason ?? "", /没有可用的 API key/);
+  assert.deepEqual(getModelImportProviderCapability({
+    platform: "opencode",
+    providerId: missingCredentialProvider.id,
+    draft: missingCredentialDraft,
+  }, "model-discovery"), {
+    supported: true,
+    cli: "opencode",
+    feature: "model-discovery",
+  });
+
+  const codexUnsupportedDraft: ModelImportDraft = {
+    ...codexDraft(),
+    configContent: codexDraft().configContent!.replace('wire_api = "responses"', 'wire_api = "chat"'),
+  };
+  const codexProvider = getModelImportProviders({
+    platform: "codex",
+    draft: codexUnsupportedDraft,
+  }, { env: { CODEX_KEY: "codex-secret" } }).providers[0];
+  assert.deepEqual(getModelImportProviderCapability({
+    platform: "codex",
+    providerId: codexProvider.id,
+    draft: codexUnsupportedDraft,
+  }, "model-discovery", { env: { CODEX_KEY: "codex-secret" } }), {
+    supported: false,
+    cli: "codex",
+    feature: "model-discovery",
+    reason: "当前 Codex 仅允许 Responses API；未知或非 Responses 协议不会伪装请求。",
+  });
 });
 
 test("exposes only public provider fields for every model import platform", () => {

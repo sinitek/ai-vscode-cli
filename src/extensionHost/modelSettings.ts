@@ -30,7 +30,7 @@ import { resolveEffectiveLoopTaskDispatchLimit } from "../loopPlusDecision";
 import { getLongTermMemoryRuntimeDisableReason, isLongTermMemoryRuntimeEnabled, type MemoryRuntimeGateSettings } from "../memory/runtimeGate";
 import { resolveWorkspaceMemoryPaths } from "../memory/memoryPaths";
 import { ensureWorkspaceHarnessScaffold } from "../workspaceScaffold";
-import { createCliModelSelectionStrategies } from "./cliModelSelectionStrategies";
+import { createCliModelSelectionStrategies, type CliModelSelectionFeature } from "./cliModelSelectionStrategies";
 import { createVibeDelegationCapabilities, createVibeSelection, projectVibeDelegationNativeOptions } from "./vibeDelegationCapabilities";
 import { projectVibeModelSelection, projectVibeOpenCodeModelSelection, projectVibeThinkingSelection } from "../webview/viewContentScript/cliModelStrategies";
 import type { VibeDelegationCapabilityService } from "../vibeDelegationTypes";
@@ -1935,6 +1935,7 @@ return {
   prepareOpenCodeModels,
   refreshConfigModels: wrap(refreshConfigModels, ['currentCli', 'activeWorkspaceKey']),
   getSelectedCliModel: wrap(getSelectedCliModel, ['modelStore', 'activeWorkspaceKey']),
+  getCliModelSelectionCapability: (cli: CliName, feature: CliModelSelectionFeature) => cliModelSelectionStrategies[cli].getCapability(feature),
   getSelectedLoopCliModel: wrap(getSelectedLoopCliModel, ['modelStore', 'activeWorkspaceKey']),
   getSelectedLoopThinkingMode: wrap(getSelectedLoopThinkingMode, ['modelStore', 'activeWorkspaceKey']),
   getSelectedLoopSubtaskCli: wrap(getSelectedLoopSubtaskCli, ['modelStore']),
