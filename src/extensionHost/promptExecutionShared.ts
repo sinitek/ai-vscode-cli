@@ -15,6 +15,7 @@ export type PromptRunExecutionOptions = {
   onRunRegistered?: () => void;
   loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
   loopPeerPi?: import("../loopPeerCommunication").LoopPeerPiLaunch;
+  loopPeerTool?: import("../loopPeerCommunication").LoopPeerToolLaunch;
   onClassicSubtaskRunnerObserved?: (evidence: ClassicSubtaskRunnerEvidence) => void;
   registerQuestionRun?: (runId: string) => void;
   requireOriginalSession?: boolean;

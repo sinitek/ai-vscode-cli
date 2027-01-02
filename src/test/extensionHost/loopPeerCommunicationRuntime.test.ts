@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import {
-  createLoopPeerCommunicationRuntime, createLoopPeerInboxWake, resolveLoopPeerExecution,
+  createLoopPeerCommunicationRuntime, createLoopPeerInboxWake, resolveLoopPeerExecution, resolveLoopPeerRuntimeCli,
 } from "../../extensionHost/loopPeerCommunicationRuntime";
 import {
   LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL,
@@ -19,6 +19,41 @@ import { connectPiLoopPeerHost, receivePiLoopPeerFrames } from "../../interactiv
 const taskId = "parent";
 const workspaceKey = "workspace";
 const tick = () => new Promise<void>(resolve => setImmediate(resolve));
+
+test("运行时只开放已验证的 native receiver adapter", () => {
+  for (const cli of ["codex", "pi", "claude", "dsh", "grok", "kimi-code", "opencode", "zcode"] as const) {
+    assert.equal(resolveLoopPeerRuntimeCli(cli), cli);
+  }
+});
+
+test("Claude 原生工具仅在当前 lease 可用，提醒订阅随执行撤销", async t => {
+  const directory = mkdtempSync(path.join(tmpdir(), "peer-tool-runtime-"));
+  const task = classicTask();
+  const runtime = createLoopPeerCommunicationRuntime({
+    readTask: id => id === task.id ? task : null,
+    workspaceKey: () => workspaceKey,
+    refreshGroupChat: () => undefined,
+    directory,
+  });
+  const controller = new AbortController();
+  const launch = await runtime.prepare(input("target"), { cli: "claude", isCurrent: () => true, signal: controller.signal });
+  assert.ok(launch?.tool);
+  t.after(async () => { await runtime.dispose(); rmSync(directory, { recursive: true, force: true }); });
+
+  const premature = launch.tool.execute({ op: "list" });
+  assert.ok(!premature.ok && premature.code === "inactive-execution");
+  let reminders = 0;
+  const stopListening = launch.tool.subscribeInboxWake(() => { reminders++; });
+  launch.tool.setAvailable(true);
+  launch.markReady();
+  assert.ok(launch.tool.execute({ op: "list" }).ok);
+  stopListening();
+  controller.abort();
+  launch.tool.markInboxWakeDelivered();
+  const revoked = launch.tool.execute({ op: "list" });
+  assert.ok(!revoked.ok && revoked.code === "inactive-execution");
+  assert.equal(reminders, 0);
+});
 
 function input(member: string, attemptId = `${member}-attempt`): PromptRunInput {
   return {
@@ -144,9 +179,9 @@ for (const mode of ["classic", "event_driven"] as const) {
       refreshGroupChat: scope => refreshes.push(scope), directory,
     });
     const controller = new AbortController();
-    const codex = await runtime.prepare(input("sender"), { nativeWake: true, codexMcp: true, isCurrent: () => true });
+    const codex = await runtime.prepare(input("sender"), { cli: "codex", nativeWake: true, isCurrent: () => true });
     const pi = await runtime.prepare(input("target"), {
-      nativeWake: true, piExtension: true, isCurrent: () => true, signal: controller.signal,
+      cli: "pi", nativeWake: true, isCurrent: () => true, signal: controller.signal,
     });
     assert.ok(codex && pi?.pi);
     const previousPiConnection = pi.pi.connect();
@@ -246,11 +281,13 @@ test("宿主 MCP 按代次交换提问、回复和变更，业务进度只刷新
   });
   t.after(async () => { await runtime.dispose(); rmSync(directory, { recursive: true, force: true }); });
 
-  assert.equal(await runtime.prepare(input("sender"), { nativeWake: true, isCurrent: () => true }), null);
-  const sender = await runtime.prepare(input("sender"), { nativeWake: false, codexMcp: true, isCurrent: () => true });
+  const dsh = await runtime.prepare(input("sender"), { cli: "dsh", isCurrent: () => true });
+  assert.ok(dsh);
+  dsh.dispose();
+  const sender = await runtime.prepare(input("sender"), { cli: "codex", nativeWake: false, isCurrent: () => true });
   const controller = new AbortController();
   const target = await runtime.prepare(input("target"), {
-    nativeWake: true, codexMcp: true, isCurrent: () => true, signal: controller.signal,
+    cli: "codex", nativeWake: true, isCurrent: () => true, signal: controller.signal,
   });
   assert.ok(sender && target);
   assert.equal(target.input.displayPrompt, "原执行标题");
@@ -298,7 +335,7 @@ test("宿主 MCP 按代次交换提问、回复和变更，业务进度只刷新
 
   controller.abort();
   assert.equal((await targetCall("tools/call", { name: LOOP_PEER_MCP_TOOL, arguments: { op: "inbox" } })).status, 403);
-  const replacement = await runtime.prepare(input("target"), { nativeWake: false, codexMcp: true, isCurrent: () => true });
+  const replacement = await runtime.prepare(input("target"), { cli: "codex", isCurrent: () => true });
   assert.ok(replacement);
   const replacementCall = client(replacement.mcp);
   await advertise(replacement.mcp, replacementCall);

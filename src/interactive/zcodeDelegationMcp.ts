@@ -1,6 +1,7 @@
 import { realpath, stat, writeFile } from "node:fs/promises";
 import { runDshDelegationFileMcpServer } from "./dshDelegationFiles";
 import { readZcodeRecord } from "./zcodeAppServerProtocol";
+import { LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL, type LoopPeerMcpLaunch } from "../loopPeerCommunication";
 
 const SERVER_NAME = "vibe_readonly_files";
 const SERVICE_ARGUMENT = "--sinitek-zcode-vibe-mcp";
@@ -22,6 +23,41 @@ export function createZcodeDelegationMcpOptions(cwd: string, receipt: string) {
     offPeakToolEnabled: false,
     dynamicWorkflowEnabled: false,
   };
+}
+
+export function createZcodeLoopPeerSessionOptions(peer: LoopPeerMcpLaunch): { mcpServers: Record<string, unknown>[] } {
+  const server = readZcodeRecord(peer.configure()[`mcp_servers.${LOOP_PEER_MCP_NAME}`]);
+  const headers = readZcodeRecord(server?.http_headers);
+  const url = server?.url;
+  const authorization = headers?.Authorization;
+  if (typeof url !== "string" || !url.startsWith("http://127.0.0.1:")
+    || typeof authorization !== "string" || !authorization.startsWith("Bearer ")
+    || !Array.isArray(server?.enabled_tools) || !server.enabled_tools.includes(LOOP_PEER_MCP_TOOL)) {
+    throw new Error("ZCode Loop peer MCP launch configuration is invalid.");
+  }
+  return {
+    mcpServers: [{
+      name: LOOP_PEER_MCP_NAME,
+      type: "http",
+      url,
+      headers: [{ name: "Authorization", value: authorization }],
+      isolation: "session",
+      protocolVersion: "legacy",
+      alwaysLoad: true,
+    }],
+  };
+}
+
+export function hasZcodeLoopPeerToolPreview(result: unknown, sessionId: string, modelRef: string): boolean {
+  const composition = readZcodeRecord(readZcodeRecord(result)?.composition);
+  const model = readZcodeRecord(composition?.model);
+  if (composition?.phase !== "draft-preview" || composition.sessionId !== sessionId
+    || !model || `${model.providerId}/${model.modelId}` !== modelRef || !Array.isArray(composition.categories)) return false;
+  return composition.categories.some((value: unknown) => {
+    const category = readZcodeRecord(value);
+    return category?.id === "mcp_tool_schemas" && Array.isArray(category.items)
+      && category.items.some((item: unknown) => readZcodeRecord(item)?.name === `mcp__${LOOP_PEER_MCP_NAME}__${LOOP_PEER_MCP_TOOL}`);
+  });
 }
 
 export function verifyZcodeDelegationMcpProcess(result: unknown, receipt: unknown, cwd: string): void {

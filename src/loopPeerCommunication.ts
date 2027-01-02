@@ -122,6 +122,7 @@ export type LoopPeerMcpLaunch = Readonly<{
   configure: () => Record<string, unknown>;
   isDiscovered: () => boolean;
   setAvailable: (available: boolean) => void;
+  markReady?: () => void;
 }>;
 
 /** Host-only operations backed by one execution, without an HTTP credential. */
@@ -131,10 +132,19 @@ export type LoopPeerPiConnection = Readonly<{
 }>;
 export type LoopPeerPiLaunch = Readonly<{ connect: () => LoopPeerPiConnection }>;
 
+/** A CLI-native tool surface that invokes the shared lease without exposing MCP credentials. */
+export type LoopPeerToolLaunch = Readonly<{
+  execute: (request: unknown) => LoopPeerResponse;
+  isCurrent: () => boolean;
+  setAvailable: (available: boolean) => void;
+  subscribeInboxWake: (notify: () => void) => () => void;
+  markInboxWakeDelivered: () => void;
+}>;
+
 export type LoopPeerBinding = {
   readonly address: LoopPeerAddress;
   readonly channel: string;
-  readonly mcp: Omit<LoopPeerMcpLaunch, "setAvailable">;
+  readonly mcp: Omit<LoopPeerMcpLaunch, "setAvailable" | "markReady">;
   execute: (request: unknown) => LoopPeerResponse;
   dispose: () => void;
 };

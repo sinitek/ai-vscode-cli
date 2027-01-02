@@ -53,6 +53,7 @@ type RunCliOptions = {
   openCodeSmallModel?: string | null;
   openCodeSmallVariant?: string | null;
   openCodeConfigContent?: string | null;
+  loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
   imagePaths?: string[];
   envOverrides?: Record<string, string>;
   openCodeServerUrl?: string;
@@ -195,6 +196,7 @@ function createOpenCodeRuntimeOverlayForOptions(options: RunCliOptions) {
         smallModel: options.openCodeSmallModel ?? null,
         primaryVariant: options.openCodeVariant ?? null,
         smallVariant: options.openCodeSmallVariant ?? null,
+        loopPeerMcp: options.loopPeerMcp,
       })
     : null;
 }

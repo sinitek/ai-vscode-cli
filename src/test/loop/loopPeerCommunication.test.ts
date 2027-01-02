@@ -26,6 +26,10 @@ function bind(service: LoopPeerCommunication, subtaskId: string, options: Partia
   return service.registerExecution({ ...scope, subtaskId, attemptId: "try-1", isCurrent: () => true, ...options });
 }
 
+function readProgress(service: LoopPeerCommunication, targetScope: LoopPeerScope) {
+  return service.readConversation(targetScope).progress;
+}
+
 function invoke<Op extends "list" | "inbox" | "ack">(binding: LoopPeerBinding, request: LoopPeerRequest & { op: Op }) {
   const response = binding.execute(request);
   assert.ok(response.ok, JSON.stringify(response));
@@ -140,7 +144,7 @@ test("keeps latest progress across brokers and rejects old, aborted and uncertai
 
   const cancellation = new AbortController();
   const next = await bind(otherBroker, "a", { attemptId: "try-2", signal: cancellation.signal });
-  assert.deepEqual(otherBroker.readProgress(scope), [
+  assert.deepEqual(readProgress(otherBroker, scope), [
     { subtaskId: "a", attemptId: "try-1", text: "已梳理接口", updatedAt: first.result.updatedAt },
   ]);
   const latest = next.execute({ op: "progress", requestId: "p-1", text: "验证兼容性" });
@@ -156,8 +160,8 @@ test("keeps latest progress across brokers and rejects old, aborted and uncertai
   cancellation.abort();
   assert.equal(code(next.execute({ op: "inbox" })), "inactive-execution");
   await otherBroker.dispose();
-  assert.equal(service.readProgress(scope)[0].text, "兼容性用例通过");
-  assert.deepEqual(service.readProgress({ ...scope, workspaceKey: "other" }), []);
+  assert.equal(readProgress(service, scope)[0].text, "兼容性用例通过");
+  assert.deepEqual(readProgress(service, { ...scope, workspaceKey: "other" }), []);
   assert.deepEqual(progressEvents, [scope]);
   assert.equal(messageEvents, 0);
 
@@ -179,7 +183,7 @@ test("fails closed on unknown persisted state without overwriting it or issuing 
   const unsupported = JSON.stringify({ version: 2 });
   await writeFile(path.join(leaf, file), unsupported);
   assert.equal(code(worker.execute({ op: "progress", requestId: "unsafe", text: "更新" })), "storage-unavailable");
-  assert.throws(() => service.readProgress(scope));
+  assert.throws(() => readProgress(service, scope));
   assert.equal(await readFile(path.join(leaf, file), "utf8"), unsupported);
   assert.equal(events, 0);
 });
@@ -202,5 +206,5 @@ test("serializes shared storage across independent Node hosts without losing mem
   const run = promisify(execFile);
   await Promise.all(workers.map(member => run(process.execPath,
     ["-e", child, require.resolve("../../loopPeerCommunication"), directory, member], { timeout: 15_000 })));
-  assert.deepEqual(service.readProgress(scope).map(item => item.text).sort(), workers);
+  assert.deepEqual(readProgress(service, scope).map(item => item.text).sort(), workers);
 });

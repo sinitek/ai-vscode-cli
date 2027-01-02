@@ -1,6 +1,7 @@
 import { mapThinkingModeToGrokEffort, type GrokReasoningEffort } from "../cli/types";
 import { isLocalSessionId } from "./sessionHistoryRepair";
 import { t } from "../i18n";
+import type { GrokAcpMcpServer } from "./grokLoopPeer";
 
 export const GROK_PROTOCOL_VERSION = 1;
 export const GROK_CLIENT_INFO_VERSION = "0.24.5";
@@ -234,21 +235,21 @@ export function buildGrokAuthenticateParams(methodId: string): { methodId: strin
   };
 }
 
-export function buildGrokSessionNewParams(cwd: string): {
+export function buildGrokSessionNewParams(cwd: string, mcpServers: readonly GrokAcpMcpServer[] = []): {
   cwd: string;
-  mcpServers: [];
+  mcpServers: GrokAcpMcpServer[];
   _meta: { yoloMode: true };
 } {
-  return { cwd, mcpServers: [], _meta: { yoloMode: true } };
+  return { cwd, mcpServers: [...mcpServers], _meta: { yoloMode: true } };
 }
 
-export function buildGrokSessionLoadParams(sessionId: string, cwd: string): {
+export function buildGrokSessionLoadParams(sessionId: string, cwd: string, mcpServers: readonly GrokAcpMcpServer[] = []): {
   sessionId: string;
   cwd: string;
-  mcpServers: [];
+  mcpServers: GrokAcpMcpServer[];
   _meta: { yoloMode: true };
 } {
-  return { sessionId, cwd, mcpServers: [], _meta: { yoloMode: true } };
+  return { sessionId, cwd, mcpServers: [...mcpServers], _meta: { yoloMode: true } };
 }
 
 export function buildGrokSessionSetModelParams(sessionId: string, modelId: string): {

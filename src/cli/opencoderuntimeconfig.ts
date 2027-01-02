@@ -8,6 +8,7 @@ import {
   applyOpenCodeRuntimeModelOverlay,
   type OpenCodeConfigModelIssue,
 } from "./opencodeconfigmodels";
+import { LOOP_PEER_MCP_NAME, type LoopPeerMcpLaunch } from "../loopPeerCommunication";
 
 export type OpenCodeRuntimeConfigOverlay = {
   configPath: string;
@@ -35,6 +36,7 @@ export function createOpenCodeRuntimeConfigOverlay(input: {
   primaryVariant?: string | null;
   /** @deprecated Use subtaskVariant. */
   smallVariant?: string | null;
+  loopPeerMcp?: LoopPeerMcpLaunch;
 }): OpenCodeRuntimeConfigOverlayResult {
   let parsedConfig: Record<string, unknown>;
   try {
@@ -64,6 +66,41 @@ export function createOpenCodeRuntimeConfigOverlay(input: {
   );
   if (!applied.ok || !applied.config) {
     return { ok: false, overlay: null, issues: applied.issues };
+  }
+  if (input.loopPeerMcp) {
+    const peerConfig = input.loopPeerMcp.configure()[`mcp_servers.${LOOP_PEER_MCP_NAME}`];
+    if (!peerConfig || typeof peerConfig !== "object" || Array.isArray(peerConfig)) {
+      return { ok: false, overlay: null, issues: [{
+        code: "invalid-json",
+        severity: "error",
+        message: "Loop peer MCP runtime configuration is invalid.",
+      }] };
+    }
+    const peer = peerConfig as Record<string, unknown>;
+    if (typeof peer.url !== "string" || !peer.url || !peer.http_headers || typeof peer.http_headers !== "object" || Array.isArray(peer.http_headers)) {
+      return { ok: false, overlay: null, issues: [{
+        code: "invalid-json",
+        severity: "error",
+        message: "Loop peer MCP runtime endpoint is invalid.",
+      }] };
+    }
+    const config = applied.config as Record<string, unknown>;
+    const mcp = config.mcp && typeof config.mcp === "object" && !Array.isArray(config.mcp)
+      ? config.mcp as Record<string, unknown> : {};
+    const servers = mcp.servers && typeof mcp.servers === "object" && !Array.isArray(mcp.servers)
+      ? mcp.servers as Record<string, unknown> : {};
+    config.mcp = { ...mcp, servers: {
+      ...servers,
+      [LOOP_PEER_MCP_NAME]: {
+        type: "remote",
+        url: peer.url,
+        headers: peer.http_headers,
+        oauth: false,
+        codemode: false,
+        pool: false,
+        protocol: "legacy",
+      },
+    } };
   }
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "sinitek-opencode-"));

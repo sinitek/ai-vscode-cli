@@ -7,6 +7,7 @@ import {
 } from "./acpStdioTransport";
 import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
+import { type LoopPeerMcpLaunch } from "../loopPeerCommunication";
 import { KimiReplayStream } from "./kimiReplayStream";
 import { getKimiCodeConfigRevision } from "../config/kimiCodeConfig";
 import {
@@ -23,6 +24,7 @@ import {
   buildKimiSessionNewParams,
   buildKimiSessionPromptParams,
   buildKimiSessionResumeParams,
+  buildKimiSessionSteeringParams,
   buildKimiSetConfigOptionParams,
   classifyKimiSessionUpdate,
   KimiCompactionUnsupportedError,
@@ -61,6 +63,7 @@ import {
   type KimiTokenUsageUpdate,
   type KimiToolProjection,
 } from "./kimiAppServerProtocol";
+import { buildKimiLoopPeerMcpServers, KIMI_LOOP_PEER_STEERING_METHOD, readKimiSessionSteeringAccepted } from "./kimiLoopPeer";
 
 export {
   KimiCompactionUnsupportedError,
@@ -110,6 +113,7 @@ export type KimiRunnerOptions = {
 
 export type KimiStartOptions = {
   requireResume?: boolean;
+  loopPeerMcp?: LoopPeerMcpLaunch;
 };
 
 export type KimiSessionInfo = {
@@ -171,6 +175,8 @@ export class KimiInteractiveRunner {
   private modeOptions: string[] = [];
   private currentModeId: string | null = null;
   private requestedThinkingMode: string | null = null;
+  private loopPeerMcp: LoopPeerMcpLaunch | undefined;
+  private sessionPeerToolsConfigured = false;
   private readonly turnOutput = new AcpTurnOutputState<KimiToolProjection>();
   private readonly configRevision: number;
 
@@ -242,9 +248,12 @@ export class KimiInteractiveRunner {
         "config-reload-required",
       );
     }
-    if (this.sessionId && this.transport.hasChild && this.isReusable()) {
+    const currentProcessSessionId = this.sessionId && this.transport.hasChild && this.isReusable()
+      ? this.sessionId : null;
+    const refreshPeerTools = options.loopPeerMcp !== undefined || this.sessionPeerToolsConfigured;
+    if (currentProcessSessionId && !refreshPeerTools) {
       return {
-        acpSessionId: this.sessionId,
+        acpSessionId: currentProcessSessionId,
         resumed: true,
         retainedLocalSessionId: this.retainedLocalSessionId,
       };
@@ -253,8 +262,9 @@ export class KimiInteractiveRunner {
       throw this.failed ?? new KimiProtocolError("Kimi Code runner is closed", "closed");
     }
     const requireResume = options.requireResume === true;
-    const mappedSessionId = isKimiResumableSessionId(this.options.localSessionId)
-      ? String(this.options.localSessionId).trim()
+    const sessionIdToResume = currentProcessSessionId ?? this.options.localSessionId;
+    const mappedSessionId = isKimiResumableSessionId(sessionIdToResume)
+      ? String(sessionIdToResume).trim()
       : null;
     if (requireResume && !mappedSessionId) {
       throw new KimiProtocolError(
@@ -262,10 +272,15 @@ export class KimiInteractiveRunner {
         "resume-required",
       );
     }
-    this.launch();
+    this.loopPeerMcp = options.loopPeerMcp;
+    const peerServers = buildKimiLoopPeerMcpServers(this.loopPeerMcp);
+    this.sessionPeerToolsConfigured = peerServers.length > 0;
     try {
-      const initialized = await this.request("initialize", buildKimiInitializeParams());
-      this.assertProtocolVersion(initialized);
+      if (!currentProcessSessionId) {
+        this.launch();
+        const initialized = await this.request("initialize", buildKimiInitializeParams());
+        this.assertProtocolVersion(initialized);
+      }
       const opened = await this.openSession(requireResume, mappedSessionId);
       const returnedSessionId = readKimiSessionId(opened);
       const acpSessionId = returnedSessionId ?? (requireResume ? mappedSessionId : null);
@@ -350,6 +365,25 @@ export class KimiInteractiveRunner {
       this.endTurn(epoch);
       this.promptInFlight = false;
     }
+  }
+
+  /** Injects a reminder only into the currently running ACP turn. */
+  public async steer(text: string): Promise<boolean> {
+    if (typeof text !== "string" || text.trim() === "") {
+      throw new KimiProtocolError("Kimi Code steering text is empty", "empty-steering");
+    }
+    if (!this.sessionId || this.closed || this.failed || !this.promptInFlight || !this.turnOpen || this.turnCancelled) {
+      return false;
+    }
+    const sessionId = this.sessionId;
+    const result = await this.request(
+      KIMI_LOOP_PEER_STEERING_METHOD,
+      buildKimiSessionSteeringParams(sessionId, text),
+    );
+    return this.sessionId === sessionId
+      && !this.closed
+      && !this.turnCancelled
+      && readKimiSessionSteeringAccepted(result);
   }
 
   public cancelTurn(): void {
@@ -563,20 +597,21 @@ export class KimiInteractiveRunner {
   }
 
   private async openSession(requireResume: boolean, mappedSessionId: string | null): Promise<unknown> {
+    const mcpServers = buildKimiLoopPeerMcpServers(this.loopPeerMcp);
     if (!mappedSessionId) {
-      return this.request("session/new", buildKimiSessionNewParams(this.options.cwd));
+      return this.request("session/new", buildKimiSessionNewParams(this.options.cwd, mcpServers));
     }
     try {
       return await this.request(
         "session/resume",
-        buildKimiSessionResumeParams(mappedSessionId, this.options.cwd),
+        buildKimiSessionResumeParams(mappedSessionId, this.options.cwd, mcpServers),
       );
     } catch (error) {
       if (requireResume || this.closed || this.failed) {
         throw error;
       }
       this.lastResumed = false;
-      return this.request("session/new", buildKimiSessionNewParams(this.options.cwd));
+      return this.request("session/new", buildKimiSessionNewParams(this.options.cwd, mcpServers));
     }
   }
 

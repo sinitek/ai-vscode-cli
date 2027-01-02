@@ -50,6 +50,8 @@ export type InteractiveTurnAttemptPort = {
   readonly originalCodexThreadTurn?: import("../interactive/codexRunner").OriginalCodexThreadTurn;
   readonly loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
   readonly loopPeerPi?: import("../loopPeerCommunication").LoopPeerPiLaunch;
+  readonly loopPeerTool?: import("../loopPeerCommunication").LoopPeerToolLaunch;
+  readonly claudeLoopPeer?: import("../loopPeerCommunication").LoopPeerToolLaunch;
   readonly loopPlusMain?: CodexStreamHandlers["loopPlusMain"];
   readonly loopPlusReviewBinding?: CodexStreamHandlers["loopPlusReviewBinding"];
   readonly cli: InteractiveTurnCli;

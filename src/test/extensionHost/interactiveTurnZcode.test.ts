@@ -12,7 +12,7 @@ const { ZcodeInteractiveRunner } = require("../../interactive/zcodeRunner") as t
 
 function createReplayHarness(
   terminalType: "turn.completed" | "turn.failed" = "turn.completed",
-  options: { startupUsage?: ZcodeContextUsage; uiSessionId?: string | null; promoteSession?: boolean } = {},
+  options: { startupUsage?: ZcodeContextUsage; uiSessionId?: string | null; promoteSession?: boolean; loopPeerMcp?: NonNullable<InteractiveTurnAttemptPort["loopPeerMcp"]> } = {},
 ) {
   let uiSessionId = options.uiSessionId === undefined ? "sess_ui" : options.uiSessionId;
   let handlers: ZcodeStreamHandlers = {};
@@ -20,6 +20,7 @@ function createReplayHarness(
   let onStart = () => {};
   let holdPrompt = false;
   let completePrompt = () => {};
+  const runnerOptions: Record<string, unknown>[] = [];
   const runEntry = { runId: "run_zcode", stopped: false };
   const runs = new Map([["tab_zcode", runEntry]]);
   const messages: Record<string, unknown>[] = [];
@@ -38,6 +39,7 @@ function createReplayHarness(
     cancelTurn: () => { handlers.onEvent?.(events[0]); },
     prompt: async (_content: string, callbacks: ZcodeStreamHandlers) => {
       handlers = callbacks;
+      callbacks.onTurnStarted?.();
       for (const event of events) {
         callbacks.onEvent?.(event);
       }
@@ -59,8 +61,11 @@ function createReplayHarness(
     attemptPrompt: "执行任务",
     cwd: process.cwd(),
     zcodeLaunch: { agentArgs: [], env: {}, modeId: "yolo", modelRef: null, thinkingValue: null },
+    loopPeerMcp: options.loopPeerMcp,
     interactiveRunnerManager: {
-      getOrCreateZcodeRunner: ({ sessionId }: { sessionId: string }) => {
+      getOrCreateZcodeRunner: (runnerOption: Record<string, unknown> & { sessionId: string }) => {
+        runnerOptions.push(runnerOption);
+        const { sessionId } = runnerOption;
         managedRunners.set(sessionId, runner);
         return runner;
       },
@@ -90,6 +95,7 @@ function createReplayHarness(
     port,
     messages,
     debugEvents,
+    runnerOptions,
     events,
     runner,
     getHandlers: () => handlers,
@@ -114,6 +120,34 @@ function createReplayHarness(
     runEntry,
   };
 }
+
+test("ZCode peer execution starts a fresh session and becomes available only for the confirmed native turn", async () => {
+  const availability: boolean[] = [];
+  const peerMcp = {
+    configure: () => ({}),
+    isDiscovered: () => true,
+    setAvailable: (value: boolean) => { availability.push(value); },
+  };
+  const harness = createReplayHarness("turn.completed", { loopPeerMcp: peerMcp });
+  assert.equal(await createZcodeInteractiveTurnStrategy().runAttempt(harness.port), "return");
+  assert.equal(harness.runnerOptions.length, 1);
+  assert.equal(harness.runnerOptions[0].localSessionId, null);
+  assert.equal(harness.runnerOptions[0].loopPeerMcp, peerMcp);
+  assert.match(String(harness.runnerOptions[0].configFingerprint), /loop-peer/u);
+  assert.deepEqual(availability, [false, true, false]);
+});
+
+test("ZCode peer execution becomes unavailable when the native turn fails", async () => {
+  const availability: boolean[] = [];
+  const peerMcp = {
+    configure: () => ({}),
+    isDiscovered: () => true,
+    setAvailable: (value: boolean) => { availability.push(value); },
+  };
+  const harness = createReplayHarness("turn.failed", { loopPeerMcp: peerMcp });
+  await assert.rejects(createZcodeInteractiveTurnStrategy().runAttempt(harness.port), /任务失败/u);
+  assert.deepEqual(availability, [false, true, false]);
+});
 
 test("ZCode sends task replay events to the current tab and the same debug log stream", async () => {
   const harness = createReplayHarness();

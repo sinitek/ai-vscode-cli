@@ -10,6 +10,8 @@ import type { I18nKey } from "../i18n";
 import type { LoopMainAutoCompactRequest } from "../loopMainAutoCompact";
 import { scheduleAutoCompactAfterPrompt } from "../loopSubtaskAutoCompact";
 import { recordLoopSubtaskProcessResult } from "../loopSubtaskProcessActivity";
+import { appendLoopPeerCapabilityPrompt } from "../loopPromptBuilders";
+import { LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL } from "../loopPeerCommunication";
 import type { LoopTaskRole } from "../promptRunState";
 import type { ChatMessage } from "../webview/types";
 import type { PromptRunInput, PromptRunTarget } from "../promptRunTypes";
@@ -226,6 +228,7 @@ export type OpenCodePromptRunPorts = {
     runId: string;
     runtime: OpenCodeRuntimePreparation;
     isolateProjectInstructions?: boolean;
+    loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
   }) => Promise<PreparedOpenCodeSubagentRuntime>;
   shouldAnnounceSubagentMonitorUnavailable: (error: Error | null, alreadyShown: boolean) => boolean;
   prepareSubagentMonitorUnavailableNotice: () => void;
@@ -455,6 +458,7 @@ export async function runOpenCodePromptTemplate(
       runId: ports.getRunId(),
       runtime: runtimePreparation,
       isolateProjectInstructions: executionOptions.isolateProjectInstructions,
+      loopPeerMcp: executionOptions.loopPeerMcp,
     });
     let attemptResult: OpenCodePromptAttemptResult;
     try {
@@ -465,6 +469,26 @@ export async function runOpenCodePromptTemplate(
         monitorUnavailableNoticeShown = true;
         ports.prepareSubagentMonitorUnavailableNotice();
         ports.publishSystem(ports.t("run.openCodeSubagentMonitorUnavailable"));
+      }
+      let managedAttemptPrompt = attemptPrompt;
+      const loopPeerMcp = executionOptions.loopPeerMcp;
+      const markLoopPeerReady = loopPeerMcp
+        && "markReady" in loopPeerMcp
+        && typeof loopPeerMcp.markReady === "function"
+        ? loopPeerMcp.markReady
+        : undefined;
+      const loopPeerAvailable = Boolean(loopPeerMcp
+        && markLoopPeerReady
+        && subagentRuntime.endpointSource === "managed-server"
+        && await subagentRuntime.verifyOwnership?.()
+        && loopPeerMcp.isDiscovered());
+      if (loopPeerAvailable) markLoopPeerReady?.();
+      loopPeerMcp?.setAvailable(loopPeerAvailable);
+      if (loopPeerAvailable) {
+        managedAttemptPrompt = appendLoopPeerCapabilityPrompt(
+          attemptPrompt,
+          `mcp__${LOOP_PEER_MCP_NAME}__${LOOP_PEER_MCP_TOOL}`,
+        );
       }
       ports.logSubagentMonitorStart({
         subagentRuntime,
@@ -477,7 +501,7 @@ export async function runOpenCodePromptTemplate(
         input,
         stream,
         runCli,
-        attemptPrompt,
+        attemptPrompt: managedAttemptPrompt,
         cwd,
         runtimeSessionId,
         thinkingMode,

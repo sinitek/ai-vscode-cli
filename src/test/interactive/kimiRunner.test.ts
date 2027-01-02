@@ -245,6 +245,10 @@ class FakeKimi extends EventEmitter {
       this.send({ jsonrpc: "2.0", id, result: this.sessionState() });
       return;
     }
+    if (method === "_session/steering") {
+      this.send({ jsonrpc: "2.0", id, result: { outcome: { outcome: "injected" } } });
+      return;
+    }
     if (method === "session/set_config_option") {
       const params = message.params as { configId?: string; value?: string };
       const reply = this.configReplies.get(String(params.configId));
@@ -315,6 +319,59 @@ class FakeKimi extends EventEmitter {
     });
   }
 }
+
+test("Kimi refreshes the exact MCP lease on resume and clears it before a later non-peer run", async () => {
+  const fake = new FakeKimi();
+  const { runner } = createRunner(fake);
+  const peer = {
+    configure: () => ({
+      "mcp_servers.sinitek_loop_peer": {
+        url: "http://127.0.0.1:43123/v1/peer/mcp",
+        http_headers: { Authorization: "Bearer synthetic-lease-token" },
+      },
+    }),
+    isDiscovered: () => true,
+    setAvailable: () => undefined,
+  };
+
+  await runner.start();
+  await runner.start({ loopPeerMcp: peer });
+  await runner.start();
+
+  const requests = fake.lines.map((line) => JSON.parse(line) as { method: string; params?: Record<string, unknown> });
+  const resumeRequests = requests.filter((request) => request.method === "session/resume");
+  assert.equal(requests.filter((request) => request.method === "initialize").length, 1);
+  assert.equal(resumeRequests.length, 2);
+  assert.deepEqual(resumeRequests[0].params?.mcpServers, [{
+    type: "http",
+    name: "sinitek_loop_peer",
+    url: "http://127.0.0.1:43123/v1/peer/mcp",
+    headers: [{ name: "Authorization", value: "Bearer synthetic-lease-token" }],
+  }]);
+  assert.deepEqual(resumeRequests[1].params?.mcpServers, []);
+});
+
+test("Kimi native steering reports only an injected active-turn reminder as delivered", async () => {
+  const fake = new FakeKimi();
+  const { runner } = createRunner(fake);
+  await runner.start();
+  assert.equal(await runner.steer("查收成员消息"), false);
+
+  fake.pendingPromptRequested = true;
+  const prompt = runner.prompt("继续执行");
+  await tick();
+  assert.equal(await runner.steer("收件箱有新消息，请查收"), true);
+  const steerRequest = fake.lines
+    .map((line) => JSON.parse(line) as { method?: string; params?: unknown })
+    .find((message) => message.method === "_session/steering");
+  assert.deepEqual(steerRequest?.params, {
+    sessionId: SESSION_ID,
+    prompt: [{ type: "text", text: "收件箱有新消息，请查收" }],
+  });
+  fake.releasePrompt();
+  await prompt;
+  assert.equal(await runner.steer("不能作为新回合投递"), false);
+});
 
 function createRunner(fake: FakeKimi, options: Partial<ConstructorParameters<typeof KimiInteractiveRunner>[0]> = {}): {
   runner: InstanceType<typeof KimiInteractiveRunner>;

@@ -23,17 +23,26 @@ function createFixture(context: test.TestContext) {
   let mappedSessionId: string | null = null;
   let failResume = false;
   let prompts = 0;
+  const promptTexts: string[] = [];
   const manager = {
     getOrCreateGrokRunner: (options: GrokRunnerCreateOptions) => {
       created.push(options);
+      let loopPeerMcp: InteractiveTurnAttemptPort["loopPeerMcp"];
       return {
+        setLoopPeerMcp: (peer: InteractiveTurnAttemptPort["loopPeerMcp"]) => { loopPeerMcp = peer; },
         start: async (startOptions: { requireResume?: boolean }) => {
           starts.push(startOptions);
           if (failResume && startOptions.requireResume) throw new Error("Path not found.");
-          return { acpSessionId: sessionId, resumed: Boolean(startOptions.requireResume), retainedLocalSessionId: null };
+          return {
+            acpSessionId: sessionId,
+            resumed: Boolean(startOptions.requireResume),
+            retainedLocalSessionId: null,
+            loopPeerAvailable: Boolean(loopPeerMcp?.isDiscovered()),
+          };
         },
-        prompt: async (_prompt: string, handlers: { onAssistantDelta?: (text: string) => void; onComplete?: (result: { stopReason: string }) => void }) => {
+        prompt: async (prompt: string, handlers: { onAssistantDelta?: (text: string) => void; onComplete?: (result: { stopReason: string }) => void }) => {
           prompts += 1;
+          promptTexts.push(prompt);
           handlers.onAssistantDelta?.("completed");
           handlers.onComplete?.({ stopReason: "end_turn" });
         },
@@ -46,10 +55,11 @@ function createFixture(context: test.TestContext) {
     detachRunner: () => undefined,
     hasGrokRunner: () => false,
   };
-  const port = (tabId: string, grokLoopResumeSessionId?: string | null): InteractiveTurnAttemptPort => ({
+  const port = (tabId: string, grokLoopResumeSessionId?: string | null, loopPeerMcp?: InteractiveTurnAttemptPort["loopPeerMcp"]): InteractiveTurnAttemptPort => ({
     cli: "grok",
     cwd: workspaceCwd,
     grokLoopResumeSessionId,
+    loopPeerMcp,
     tabId,
     runId: tabId,
     attemptPrompt: "continue the task",
@@ -116,6 +126,7 @@ function createFixture(context: test.TestContext) {
     created,
     starts,
     getPrompts: () => prompts,
+    getPromptTexts: () => promptTexts,
     failResume: (value: boolean) => { failResume = value; },
     setMappedSessionId: (value: string | null) => { mappedSessionId = value; },
     port,
@@ -144,6 +155,20 @@ test("a new Loop+ Grok session ignores a stale UI session mapping", async (conte
   await createGrokInteractiveTurnStrategy().runAttempt(fixture.port("new-session-tab", null));
   assert.equal(fixture.created[0].localSessionId, null);
   assert.deepEqual(fixture.starts, [{ requireResume: false }]);
+});
+
+test("Grok adds Loop peer instructions only after MCP discovery is confirmed", async (context) => {
+  const fixture = createFixture(context);
+  await createGrokInteractiveTurnStrategy().runAttempt(fixture.port("without-peer"));
+  assert.equal(fixture.getPromptTexts()[0], "continue the task");
+
+  const withPeer = fixture.port("with-peer", undefined, {
+    configure: () => ({}),
+    isDiscovered: () => true,
+    setAvailable: () => undefined,
+  });
+  await createGrokInteractiveTurnStrategy().runAttempt(withPeer);
+  assert.match(fixture.getPromptTexts()[1], /成员通信工具 exchange/);
 });
 
 test("Grok Vibe keeps its original cwd and non-strict session startup", async (context) => {

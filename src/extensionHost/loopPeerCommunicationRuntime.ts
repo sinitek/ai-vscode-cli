@@ -1,10 +1,34 @@
 import {
   createLoopPeerCommunication, loopPeerFailure, type LoopPeerAddress, type LoopPeerBinding,
   type LoopPeerMcpLaunch, type LoopPeerPiConnection, type LoopPeerPiLaunch, type LoopPeerScope,
+  type LoopPeerToolLaunch,
 } from "../loopPeerCommunication";
 import { readSnapshot } from "../loopPlusSchedulerSnapshot";
 import type { LoopTaskRecord } from "../loopTaskStore";
 import type { PromptRunInput } from "../promptRunTypes";
+import type { CliName } from "../cli/types";
+
+export type LoopPeerRuntimeCli = "codex" | "pi" | "claude" | "dsh" | "grok" | "kimi-code" | "opencode" | "zcode";
+
+type LoopPeerAdapterSpec = {
+  transport: "mcp" | "pi" | "tool";
+  wake: "appender" | "subscription" | "none";
+};
+
+const LOOP_PEER_ADAPTERS: Record<LoopPeerRuntimeCli, LoopPeerAdapterSpec> = {
+  codex: { transport: "mcp", wake: "appender" },
+  pi: { transport: "pi", wake: "appender" },
+  claude: { transport: "tool", wake: "subscription" },
+  dsh: { transport: "mcp", wake: "none" },
+  grok: { transport: "mcp", wake: "none" },
+  "kimi-code": { transport: "mcp", wake: "none" },
+  opencode: { transport: "mcp", wake: "none" },
+  zcode: { transport: "mcp", wake: "none" },
+};
+
+export function resolveLoopPeerRuntimeCli(cli: CliName): LoopPeerRuntimeCli | null {
+  return Object.prototype.hasOwnProperty.call(LOOP_PEER_ADAPTERS, cli) ? cli as LoopPeerRuntimeCli : null;
+}
 
 export type LoopPeerExecutionIdentity = Omit<LoopPeerAddress, "leaseId">;
 
@@ -102,12 +126,18 @@ export function createLoopPeerCommunicationRuntime(deps: {
   directory?: string;
 }) {
   const wakes = new Map<string, ReturnType<typeof createLoopPeerInboxWake>>();
+  const wakeListeners = new Map<string, Set<() => void>>();
   const active = new Map<string, () => void>();
   let shutdown = false;
   const service = createLoopPeerCommunication({
     directory: deps.directory,
     onMessage: ({ message, recipients }) => {
-      for (const address of recipients) wakes.get(address.leaseId)?.notify(message.id);
+      for (const address of recipients) {
+        wakes.get(address.leaseId)?.notify(message.id);
+        for (const notify of wakeListeners.get(address.leaseId) ?? []) {
+          try { notify(); } catch { /* A native wake listener cannot affect message delivery. */ }
+        }
+      }
       const recipient = recipients[0];
       if (recipient) refresh(recipient);
     },
@@ -123,16 +153,16 @@ export function createLoopPeerCommunicationRuntime(deps: {
   async function prepare(
     input: PromptRunInput,
     options: {
+      cli: CliName;
       isCurrent: () => boolean;
-      /** The enclosing runner can append an inbox reminder to its current turn. */
-      nativeWake: boolean;
-      codexMcp?: boolean;
-      piExtension?: boolean;
       signal?: AbortSignal;
+      nativeWake?: boolean;
     },
   ) {
-    if (shutdown || Boolean(options.codexMcp) === Boolean(options.piExtension)
-      || !input.loopTaskId || input.taskRole !== "subtask"
+    const runtimeCli = resolveLoopPeerRuntimeCli(options.cli);
+    if (!runtimeCli) return null;
+    const adapter = LOOP_PEER_ADAPTERS[runtimeCli];
+    if (shutdown || !input.loopTaskId || input.taskRole !== "subtask"
       || options.signal?.aborted || !options.isCurrent()) return null;
     const workspaceKey = deps.workspaceKey();
     let task: LoopTaskRecord | null;
@@ -149,6 +179,7 @@ export function createLoopPeerCommunicationRuntime(deps: {
     let ready = false;
     let available = false;
     let piConnection: LoopPeerPiConnection | undefined;
+    const listeners = new Set<() => void>();
     const isCurrent = () => {
       try {
         return !shutdown && active.get(key) === dispose && !options.signal?.aborted
@@ -158,14 +189,17 @@ export function createLoopPeerCommunicationRuntime(deps: {
         return false;
       }
     };
-    const wake = options.nativeWake ? createLoopPeerInboxWake(() => available && isCurrent(), INBOX_REMINDER) : undefined;
+    const wake = adapter.wake === "appender" && options.nativeWake === true
+      ? createLoopPeerInboxWake(() => available && isCurrent(), INBOX_REMINDER) : undefined;
     const dispose = () => {
       if (active.get(key) === dispose) active.delete(key);
       options.signal?.removeEventListener("abort", dispose);
       wake?.dispose();
+      listeners.clear();
       piConnection = undefined;
       if (binding) {
         wakes.delete(binding.address.leaseId);
+        wakeListeners.delete(binding.address.leaseId);
         binding.dispose();
         binding = undefined;
       }
@@ -189,9 +223,12 @@ export function createLoopPeerCommunicationRuntime(deps: {
     if (wake) wakes.set(binding.address.leaseId, wake);
     const mcp: LoopPeerMcpLaunch = {
       ...binding.mcp,
-      setAvailable: value => { available = value && options.codexMcp === true && binding?.mcp.isDiscovered() === true; },
+      markReady: () => { if (isCurrent()) ready = true; },
+      setAvailable: value => {
+        available = value && adapter.transport === "mcp" && binding?.mcp.isDiscovered() === true;
+      },
     };
-    const pi: LoopPeerPiLaunch | undefined = options.piExtension ? {
+    const pi: LoopPeerPiLaunch | undefined = adapter.transport === "pi" ? {
       connect: () => {
         available = false;
         const connection: LoopPeerPiConnection = {
@@ -209,10 +246,28 @@ export function createLoopPeerCommunicationRuntime(deps: {
         return connection;
       },
     } : undefined;
+    const tool: LoopPeerToolLaunch | undefined = adapter.transport === "tool" ? {
+      execute: request => available && isCurrent()
+        ? binding?.execute(request) ?? loopPeerFailure("inactive-execution")
+        : loopPeerFailure("inactive-execution"),
+      isCurrent,
+      setAvailable: value => { available = value && isCurrent(); },
+      subscribeInboxWake: notify => {
+        if (shutdown || !isCurrent()) return () => undefined;
+        listeners.add(notify);
+        wakeListeners.set(binding!.address.leaseId, listeners);
+        return () => {
+          listeners.delete(notify);
+          if (listeners.size === 0) wakeListeners.delete(binding!.address.leaseId);
+        };
+      },
+      markInboxWakeDelivered: () => undefined,
+    } : undefined;
     return {
       input: { ...input, onLoopPeerAppender: wake?.setAppender },
       mcp,
       pi,
+      tool,
       markReady: () => { if (isCurrent()) ready = true; },
       dispose,
     };

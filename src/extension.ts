@@ -7269,7 +7269,8 @@ async function runPromptNow(
           assertPromptTargetAvailable(attemptTarget.tabId, currentAttemptInput.loopTaskId);
           options.onTaskHandoff?.();
           let peerRun: InteractiveTabRun | undefined;
-          if (shouldUseInteractive && (attemptTarget.cli === "codex" || attemptTarget.cli === "pi")
+          if (((shouldUseInteractive && ["codex", "pi", "claude", "dsh", "grok", "kimi-code", "zcode"].includes(attemptTarget.cli))
+            || attemptTarget.cli === "opencode")
             && currentAttemptInput.taskRole === "subtask"
             && currentAttemptInput.loopTaskId && currentAttemptInput.loopSubtaskId && currentAttemptInput.loopAttemptId
             && !currentAttemptInput.vibeChild && !currentAttemptInput.loopAsk && !currentAttemptInput.loopPlusReviewBinding) {
@@ -7280,9 +7281,9 @@ async function runPromptNow(
                 && !peerRun.stopped && !peerRun.terminal
                 && peerRun.sessionId === getConversationTabSessionIdForCli(currentTab, attemptTarget.cli)));
             peer = await loopPeerCommunication?.prepare(currentAttemptInput, {
-              isCurrent, signal: options.signal, nativeWake: true,
-              codexMcp: attemptTarget.cli === "codex",
-              piExtension: attemptTarget.cli === "pi",
+              cli: attemptTarget.cli,
+              nativeWake: attemptTarget.cli === "codex" || attemptTarget.cli === "pi",
+              isCurrent, signal: options.signal,
             });
             if (options.signal?.aborted || executionOptions.isAborted()) return;
             if (peer) currentAttemptInput = peer.input;
@@ -7326,6 +7327,7 @@ async function runPromptNow(
               isAborted: () => options.signal?.aborted === true || isPreparationAborted(Boolean(peerRun)),
               loopPeerMcp: peer.mcp,
               loopPeerPi: peer.pi,
+              loopPeerTool: peer.tool,
               onRunRegistered: () => {
                 executionOptions.onRunRegistered?.();
                 const registered = interactiveRunsByTabId.get(attemptTarget.tabId);
@@ -7338,9 +7340,9 @@ async function runPromptNow(
               },
             } : executionOptions);
           } else if (resolvePromptExecutionMode(attemptTarget.cli, hasOtherTabRun(attemptTarget.tabId)) === "parallel") {
-            await runPromptParallel(currentAttemptInput, attemptTarget, executionOptions);
+            await runPromptParallel(currentAttemptInput, attemptTarget, peer ? { ...executionOptions, loopPeerMcp: peer.mcp } : executionOptions);
           } else {
-            await runPromptOneShot(currentAttemptInput, attemptTarget, executionOptions);
+            await runPromptOneShot(currentAttemptInput, attemptTarget, peer ? { ...executionOptions, loopPeerMcp: peer.mcp } : executionOptions);
           }
         } catch (error) {
           finishRunner?.("threw");

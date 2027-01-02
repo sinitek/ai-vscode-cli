@@ -10,6 +10,8 @@ import {
 } from "./acpStdioTransport";
 import { applyAcpConfigOption } from "./acpConfigApplication";
 import { AcpTurnOutputState } from "./acpTurnOutputState";
+import { buildDshLoopPeerMcpServer, confirmDshLoopPeerAvailability } from "./dshLoopPeer";
+import type { LoopPeerMcpLaunch } from "../loopPeerCommunication";
 import {
   buildDshDelegationMcpServer,
   buildDshDelegationProfilePatch,
@@ -102,6 +104,7 @@ export type DshRunnerOptions = {
   platform?: NodeJS.Platform;
   shutdownGraceMs?: number;
   delegatedReadOnlyWorkspace?: string;
+  loopPeerMcp?: LoopPeerMcpLaunch;
 };
 
 export type DshStartOptions = {
@@ -395,24 +398,39 @@ export class DshInteractiveRunner {
   }
 
   private async openSession(requireResume: boolean, mappedSessionId: string | null): Promise<unknown> {
+    const mcpServers: Record<string, unknown>[] = [];
+    if (this.options.delegatedReadOnlyWorkspace) {
+      mcpServers.push(buildDshDelegationMcpServer(this.options.delegatedReadOnlyWorkspace));
+    }
+    const peerServer = this.options.loopPeerMcp
+      ? buildDshLoopPeerMcpServer(this.options.loopPeerMcp)
+      : null;
+    if (peerServer) {
+      mcpServers.push(peerServer);
+    } else if (this.options.loopPeerMcp) {
+      this.options.loopPeerMcp.setAvailable(false);
+    }
     if (!mappedSessionId) {
-      const mcpServers = this.options.delegatedReadOnlyWorkspace
-        ? [buildDshDelegationMcpServer(this.options.delegatedReadOnlyWorkspace)]
-        : [];
       return this.request("session/new", buildDshSessionNewParams(this.options.cwd, mcpServers));
     }
     try {
       return await this.request(
         "session/resume",
-        buildDshSessionResumeParams(mappedSessionId, this.options.cwd),
+        buildDshSessionResumeParams(mappedSessionId, this.options.cwd, mcpServers),
       );
     } catch (error) {
       if (requireResume || this.closed || this.failed) {
         throw error;
       }
       this.lastResumed = false;
-      return this.request("session/new", buildDshSessionNewParams(this.options.cwd));
+      return this.request("session/new", buildDshSessionNewParams(this.options.cwd, mcpServers));
     }
+  }
+
+  public confirmLoopPeerAvailability(): boolean {
+    return this.options.loopPeerMcp
+      ? confirmDshLoopPeerAvailability(this.options.loopPeerMcp)
+      : false;
   }
 
   private async prepareDelegationProfilePatch(): Promise<void> {

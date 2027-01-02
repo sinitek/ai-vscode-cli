@@ -11,6 +11,7 @@ import type {
   OpenCodeRuntimePreparation,
   PreparedOpenCodeSubagentRuntime,
 } from "./promptExecutionShared";
+import type { LoopPeerMcpLaunch } from "../loopPeerCommunication";
 
 type OpenCodeSubagentRuntimeLogPayload = Record<string, unknown>;
 
@@ -55,6 +56,7 @@ type OpenCodeSubagentServerOptions = {
   envOverrides?: Record<string, string>;
   isolateProjectInstructions?: boolean;
   processLabel?: string;
+  loopPeerMcp?: LoopPeerMcpLaunch;
 };
 
 export type PrepareOpenCodeSubagentRuntimeOptions = {
@@ -62,6 +64,7 @@ export type PrepareOpenCodeSubagentRuntimeOptions = {
   runId: string;
   runtime: OpenCodeRuntimePreparation;
   isolateProjectInstructions?: boolean;
+  loopPeerMcp?: LoopPeerMcpLaunch;
   signal?: AbortSignal;
 };
 
@@ -105,6 +108,12 @@ export function createOpenCodeSubagentRuntimePreparer(
   ): Promise<PreparedOpenCodeSubagentRuntime> {
     const directory = options.cwd ?? deps.getDefaultDirectory();
     let managedServerProcess: RunProcess | null = null;
+    let loopPeerAvailable = false;
+    const setLoopPeerAvailable = (available: boolean): void => {
+      if (loopPeerAvailable === available) return;
+      loopPeerAvailable = available;
+      options.loopPeerMcp?.setAvailable(available);
+    };
     try {
       const connection = await deps.resolveConnection(deps.getOpenCodeCliArgs(), {
         env: options.runtime.envOverrides,
@@ -165,6 +174,7 @@ export function createOpenCodeSubagentRuntimePreparer(
         },
         onExit: (code) => {
           processActive = false;
+          setLoopPeerAvailable(false);
           deps.logInfo("opencode-subagent-server-exit", {
             runId: options.runId,
             port: ownedConnection.serverPort,
@@ -183,6 +193,7 @@ export function createOpenCodeSubagentRuntimePreparer(
         openCodeConfigContent: options.runtime.configContent,
         envOverrides: managedServerEnvOverrides,
         isolateProjectInstructions: options.isolateProjectInstructions,
+        loopPeerMcp: options.loopPeerMcp,
         processLabel: deps.buildServerProcessLabel(options.runId),
       });
       managedServerProcess = serverProcess;
@@ -213,6 +224,7 @@ export function createOpenCodeSubagentRuntimePreparer(
         throw new Error("opencode-managed-owner-verification-failed");
       }
       serverReady = true;
+      setLoopPeerAvailable(true);
       deps.logInfo("opencode-subagent-server-ready", {
         runId: options.runId,
         port: ownedConnection.serverPort,
@@ -238,6 +250,7 @@ export function createOpenCodeSubagentRuntimePreparer(
       function release(): Promise<boolean> {
         if (releasePromise) return releasePromise;
         processActive = false;
+        setLoopPeerAvailable(false);
         if (abortOwner) options.signal?.removeEventListener("abort", abortOwner);
         serverProcess.kill();
         releasePromise = serverProcess.lifecycle
@@ -248,6 +261,7 @@ export function createOpenCodeSubagentRuntimePreparer(
         return releasePromise;
       }
     } catch (error) {
+      setLoopPeerAvailable(false);
       managedServerProcess?.kill();
       if (managedServerProcess?.lifecycle) await managedServerProcess.lifecycle.catch(() => undefined);
       const normalizedError = error instanceof Error ? error : new Error(String(error));

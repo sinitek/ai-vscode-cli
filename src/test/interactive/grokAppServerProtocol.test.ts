@@ -6,6 +6,7 @@ import {
   buildGrokAuthenticateParams,
   buildGrokRequestError,
   buildGrokInitializeParams,
+  buildGrokSessionLoadParams,
   buildGrokSessionNewParams,
   buildGrokSessionSetModelParams,
   buildGrokReasoningConfigParams,
@@ -237,6 +238,14 @@ test("parses a Grok session update and keeps line separators inside strings", as
     cwd: "/tmp/grok",
     mcpServers: [],
     _meta: { yoloMode: true },
+  });
+  const peerServer = { name: "sinitek_loop_peer", type: "http" as const, url: "http://127.0.0.1:43123/v1/peer/mcp",
+    headers: [{ name: "Authorization", value: `Bearer ${"x".repeat(43)}` }] };
+  assert.deepEqual(buildGrokSessionNewParams("/tmp/grok", [peerServer]), {
+    cwd: "/tmp/grok", mcpServers: [peerServer], _meta: { yoloMode: true },
+  });
+  assert.deepEqual(buildGrokSessionLoadParams("grok-session", "/tmp/grok", [peerServer]), {
+    sessionId: "grok-session", cwd: "/tmp/grok", mcpServers: [peerServer], _meta: { yoloMode: true },
   });
   const auth = buildGrokAuthenticateParams("cached_token");
   assert.deepEqual(auth, { methodId: "cached_token", _meta: { headless: true } });

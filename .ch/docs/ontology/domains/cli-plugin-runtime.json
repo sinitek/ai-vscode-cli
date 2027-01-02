@@ -7698,7 +7698,7 @@
     {
       "id": "plugin.rule.loop_peer_execution_communication",
       "name": "Loop 与 Loop+ 子任务执行身份和成员通信",
-      "description": "经典 Loop 与 Loop+ 的交互式 Codex 和 Pi 子任务在共同入口 runPromptNow 按实际 CLI 接入同一宿主通信运行时。宿主按工作区、父任务、逻辑成员、当前 attempt 和确切执行租约绑定通信，并核对已登记的执行、会话及取消状态。Codex 使用当前线程确认加载的 MCP 工具，Pi 使用当前原生会话中启用的扩展工具与专属子进程管道。只有已确认工具可用的执行参与跨 CLI 发现和收发，可提问、回复关联问题、提交多目标变更通知并确认自己收件箱的前缀。消息寻址精确到接收租约，替代执行不接手旧收件。静默进度按成员保存最新摘要及提交 attempt，通知供群聊刷新。主提示词只提供只读按需查询命令，主任务可调用 `loopMainDecisionHelper.js running-subtasks --task-id <父任务 ID>` 获取当前仍运行的子任务及其匹配当前 attempt 的进度，没有进度时返回 null；不自动读取或注入业务进度，也不返回已结束、待启动或历史 attempt。进度只作非正式状态参考，不当作汇报或验收证据，不触发唤醒，也不改变父任务进度和门禁。消息和进度独立于群聊主时间线、父任务控制、调度、验收和完成汇报。",
+      "description": "经典 Loop 与 Loop+ 的交互式 Codex、Pi、Claude Code、DSH、Grok、Kimi Code 和 ZCode 子任务按各自原生工具通道接入共同宿主通信运行时。宿主按工作区、父任务、逻辑成员、当前 attempt 和确切执行租约绑定通信，并核对已登记执行、会话及取消状态。每种 adapter 在当前执行工具发现后才允许 peer 发现和收发；OpenCode v1.19.6 的真实 run --attach 已通过项目 dist runtime 及隔离源码构建和合成 classic 租约由模型触发 list/question，receiver 完成关联 reply/ack，换绑后的旧租约请求返回 403，源码定向测试 23/23；没有活动回合 wake 证据。OpenCode v2.7.0 的标准 client-MCP 握手及 tools/list 成功；源码确认 MCP 默认注册为 Code Mode 工具，由 execute 按精确 namespace/path 调用，但 attach / Tool 服务为 Location 级 scope，没有 session 或执行租约隔离证据。Responses 顶层未直接暴露 exchange，但 Code Mode 可由 execute/search(...) 调用已注册 MCP，顶层缺少 exchange 不证明不可达。Round 33 静态核查未证明模型生成 Loop 调用、业务 ACK 或旧租约拒绝，也未发现 per-attempt Location/transport 独占绑定证据，因此暂未接入；受控 initialize 错误以 1011 / attach failed 关闭，具体原因未定。活动回合提醒与消息 ACK 分开核验，只有 Codex、Pi 和 Claude Code 有当前回合送达回执并启用提醒，DSH、Grok、Kimi、ZCode 及两个 OpenCode 版本均关闭。消息寻址精确到接收租约，替代执行不接手旧收件。静默进度按成员保存最新摘要及提交 attempt，通知供群聊刷新。主提示词只提供只读按需查询命令，主任务可调用 `loopMainDecisionHelper.js running-subtasks --task-id <父任务 ID>` 获取当前仍运行的子任务及其匹配当前 attempt 的进度，没有进度时返回 null；不自动读取或注入业务进度，也不返回已结束、待启动或历史 attempt。进度只作非正式状态参考，不当作汇报或验收证据，不触发唤醒，也不改变父任务进度和门禁。消息和进度独立于群聊主时间线、父任务控制、调度、验收和完成汇报。",
       "status": "active",
       "applies_to": [
         "plugin.loop_task",
@@ -7708,6 +7708,10 @@
       "source_refs": [
         {
           "path": ".ch/docs/design-docs/loop-peer-communication.md"
+        },
+        {
+          "path": ".ch/docs/references/cli-runtime-reference.md",
+          "anchor": "补充：2027-01-02 Loop 成员通信 CLI 版本与安装状态"
         },
         {
           "path": "src/loopPeerCommunication.ts",

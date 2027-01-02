@@ -19,6 +19,7 @@ import {
   buildZcodeRuntimePreferences,
   buildZcodeWorkspace,
   isZcodeSessionId,
+  formatZcodeModelRef,
   parseZcodeModelRef,
   parseZcodeWireLine,
   readZcodeContextUsage,
@@ -47,7 +48,10 @@ import {
 } from "./zcodeAppServerProtocol";
 import { ZcodeToolTraceProjector } from "./zcodeTrace";
 import { ZcodeReplayStream } from "./zcodeReplayStream";
-import { hasZcodeDelegationToolPreview } from "./zcodeDelegationMcp";
+import { createZcodeLoopPeerSessionOptions, hasZcodeDelegationToolPreview, hasZcodeLoopPeerToolPreview } from "./zcodeDelegationMcp";
+import type { LoopPeerMcpLaunch } from "../loopPeerCommunication";
+import { LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL } from "../loopPeerCommunication";
+import { appendLoopPeerCapabilityPrompt } from "../loopPromptBuilders";
 
 const ZCODE_DELEGATION_RPC_TIMEOUT_MS = 8_000;
 
@@ -75,10 +79,12 @@ export type ZcodeStreamHandlers = {
   onEvent?: (event: ZcodeWireMessage) => void;
   onTokenUsageUpdate?: (usage: ZcodeContextUsage) => void;
   onActivity?: () => void;
+  onTurnStarted?: () => void;
 };
 
 export type ZcodeRunnerOptions = {
   denyToolPermissions?: boolean;
+  loopPeerMcp?: LoopPeerMcpLaunch;
   delegation?: ZcodeDelegationTrustLaunch;
   cwd: string;
   command?: string;
@@ -331,6 +337,8 @@ export class ZcodeInteractiveRunner {
         throw error;
       }
     } else {
+      const loopPeerOptions = this.options.loopPeerMcp
+        ? createZcodeLoopPeerSessionOptions(this.options.loopPeerMcp) : undefined;
       result = await this.request("session/create", {
         workspace,
         mode,
@@ -338,6 +346,7 @@ export class ZcodeInteractiveRunner {
         titleGenerationEnabled: false,
         ...buildZcodeSessionModelSettings(model, delegation?.thoughtLevel),
         ...isolatedLaunch?.sessionOptions,
+        ...loopPeerOptions,
       });
     }
     const snapshot = readZcodeSnapshot(result);
@@ -357,6 +366,14 @@ export class ZcodeInteractiveRunner {
     }
     if (model && !delegation) {
       await this.applyModel(model);
+    }
+    if (this.options.loopPeerMcp) {
+      if (!model) throw new ZcodeProtocolError("ZCode Loop peer session has no confirmed model.", "peer-not-ready");
+      const preview = await this.request("v4/conversation/contextComposition", { sessionId: this.sessionId });
+      if (!hasZcodeLoopPeerToolPreview(preview, this.sessionId, formatZcodeModelRef(model))
+        || !this.options.loopPeerMcp.isDiscovered()) {
+        throw new ZcodeProtocolError("ZCode did not confirm the Loop peer tool in this session.", "peer-not-ready");
+      }
     }
     this.initialized = true;
     return {
@@ -378,6 +395,9 @@ export class ZcodeInteractiveRunner {
     if (this.turnWait || this.compactWait) {
       throw new ZcodeProtocolError("ZCode already has an active prompt.", "busy");
     }
+    const promptContent = this.options.loopPeerMcp
+      ? appendLoopPeerCapabilityPrompt(content, `mcp__${LOOP_PEER_MCP_NAME}__${LOOP_PEER_MCP_TOOL}`)
+      : content;
     this.traceProjector.beginTurn();
     const replay = new ZcodeReplayStream((message) => handlers.onEvent?.(message));
     const turnCompleted = new Promise<string>((resolve, reject) => {
@@ -385,7 +405,7 @@ export class ZcodeInteractiveRunner {
     });
     try {
       const [, text] = await Promise.all([
-        this.request("session/send", { sessionId: this.sessionId, content }).then((result) => {
+        this.request("session/send", { sessionId: this.sessionId, content: promptContent }).then((result) => {
           const accepted = result && typeof result === "object" && (result as { accepted?: unknown }).accepted === true;
           if (!accepted) {
             throw new ZcodeProtocolError("ZCode did not accept the prompt.", "send");
@@ -761,6 +781,10 @@ export class ZcodeInteractiveRunner {
       wait.replay.finish();
       this.turnWait = null;
       wait.resolve(response || wait.text);
+      return;
+    }
+    if (event.type === "turn.started" && wait) {
+      wait.handlers.onTurnStarted?.();
       return;
     }
     if (event.type === "turn.failed" && (wait || this.compactWait)) {

@@ -1,5 +1,7 @@
 import { isGrokCompletedStopReason, resolveGrokResumeSessionId } from "../interactive/grokAppServerProtocol";
 import { GrokInteractiveRunner } from "../interactive/grokRunner";
+import { appendLoopPeerCapabilityPrompt } from "../loopPromptBuilders";
+import { LOOP_PEER_MCP_TOOL } from "../loopPeerCommunication";
 import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 import { resolveGrokVibeSandboxProfile, runGrokVibeReadOnly, verifyGrokVibeDelegationSend } from "./vibeDelegationGrok";
@@ -59,6 +61,7 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
             ...(grokSandbox ? { sandboxProfile: grokSandbox.profile } : {}),
             ...(!vibeGrokChild && port.grokSandboxProfile ? { sandboxProfile: port.grokSandboxProfile } : {}),
           });
+      runner.setLoopPeerMcp(port.loopPeerMcp);
 
 
       let flushingGrokStop = false;
@@ -105,7 +108,10 @@ export function createGrokInteractiveTurnStrategy(): InteractiveTurnStrategy {
         let grokPromptCompleted = false;
         let lastGrokActivityAt = 0;
         const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitGrokPresentation);
-        await runner.prompt(port.attemptPrompt, {
+        const attemptPrompt = started.loopPeerAvailable
+          ? appendLoopPeerCapabilityPrompt(port.attemptPrompt, LOOP_PEER_MCP_TOOL)
+          : port.attemptPrompt;
+        await runner.prompt(attemptPrompt, {
           onRequest: port.handleStructuredHumanInteractionRequest,
           onActivity: () => {
             if (!port.isCurrentRunActive()) {

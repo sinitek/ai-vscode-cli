@@ -13,6 +13,7 @@ import {
   buildKimiSessionNewParams,
   buildKimiSessionPromptParams,
   buildKimiSessionResumeParams,
+  buildKimiSessionSteeringParams,
   buildKimiSetConfigOptionParams,
   buildKimiSetModeParams,
   classifyKimiSessionUpdate,
@@ -91,10 +92,19 @@ test("kimi builds only the documented ACP payloads", () => {
     clientInfo: { name: "sinitek-kimi-code-runner", version: "0" },
   });
   assert.deepEqual(buildKimiSessionNewParams("/tmp/work"), { cwd: "/tmp/work", mcpServers: [] });
+  assert.deepEqual(buildKimiSessionNewParams("/tmp/work", [{ name: "peer" }]), {
+    cwd: "/tmp/work", mcpServers: [{ name: "peer" }],
+  });
   assert.deepEqual(buildKimiSessionResumeParams("session_a", "/tmp/work"), {
     sessionId: "session_a",
     cwd: "/tmp/work",
     mcpServers: [],
+  });
+  assert.deepEqual(buildKimiSessionResumeParams("session_a", "/tmp/work", [{ name: "peer" }]), {
+    sessionId: "session_a", cwd: "/tmp/work", mcpServers: [{ name: "peer" }],
+  });
+  assert.deepEqual(buildKimiSessionSteeringParams("session_a", "查收消息"), {
+    sessionId: "session_a", prompt: [{ type: "text", text: "查收消息" }],
   });
   assert.deepEqual(buildKimiSessionPromptParams("session_a", "hi"), {
     sessionId: "session_a",

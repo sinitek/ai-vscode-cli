@@ -3,6 +3,7 @@ import assert = require("node:assert/strict");
 import * as path from "node:path";
 import { runOpenCodePromptTemplate } from "../../extensionHost/openCodePromptRunTemplate";
 import type { OpenCodePromptRunPorts } from "../../extensionHost/openCodePromptRunTemplate";
+import type { LoopPeerMcpLaunch } from "../../loopPeerCommunication";
 import type { PromptRunInput, PromptRunTarget } from "../../promptRunTypes";
 import { loopSubtaskAutoCompactions } from "../../loopSubtaskAutoCompact";
 import { createVibeCompactionQueueFixture } from "./fixtures/vibeCompactionQueueFixture";
@@ -247,6 +248,76 @@ test("cancelling during OpenCode configuration preparation prevents run activati
   await runOpenCodePromptTemplate(createInput(), createTarget(), { isAborted: () => aborted }, ports);
   assert.equal(events.includes("finishRunActivation"), false);
   assert.equal(events.includes("runCliStream"), false);
+});
+
+test("OpenCode adds Loop peer tools only after managed ownership and discovery checks", async () => {
+  const events: string[] = [];
+  let available = false;
+  let ready = false;
+  let receivedPrompt = "";
+  const peer = {
+    configure: () => ({ "mcp_servers.sinitek_loop_peer": { url: "http://127.0.0.1:46000/v1/peer/mcp" } }),
+    isDiscovered: () => true,
+    markReady: () => { ready = true; events.push("peer.markReady"); },
+    setAvailable: (value: boolean) => {
+      if (value) assert.equal(ready, true);
+      available = value;
+      events.push(`peer.available:${value}`);
+    },
+  };
+  const ports = createRecordingPorts(events, {
+    prepareOpenCodeSubagentRuntime: async (options) => {
+      assert.equal(options.loopPeerMcp, peer);
+      return {
+        connection: { serverUrl: "http://127.0.0.1:46000" },
+        endpointSource: "managed-server",
+        error: null,
+        isOwned: () => true,
+        verifyOwnership: async () => true,
+        dispose: () => undefined,
+      };
+    },
+    runCliStream: (_cli, prompt, handlers) => {
+      receivedPrompt = prompt;
+      handlers.onExit(1);
+      return { kill: () => true };
+    },
+    maxHiddenRetries: 0,
+  });
+  await runOpenCodePromptTemplate(createInput(), createTarget(), { loopPeerMcp: peer }, ports);
+  assert.equal(available, true);
+  assert.ok(events.indexOf("peer.markReady") < events.indexOf("peer.available:true"));
+  assert.match(receivedPrompt, /mcp__sinitek_loop_peer__exchange/u);
+});
+
+test("OpenCode leaves Loop peer unavailable when the launch has no readiness gate", async () => {
+  const events: string[] = [];
+  let available = false;
+  let receivedPrompt = "";
+  const peer = {
+    configure: () => ({ "mcp_servers.sinitek_loop_peer": { url: "http://127.0.0.1:46000/v1/peer/mcp" } }),
+    isDiscovered: () => true,
+    setAvailable: (value: boolean) => { available = value; },
+  };
+  const ports = createRecordingPorts(events, {
+    prepareOpenCodeSubagentRuntime: async () => ({
+      connection: { serverUrl: "http://127.0.0.1:46000" },
+      endpointSource: "managed-server",
+      error: null,
+      isOwned: () => true,
+      verifyOwnership: async () => true,
+      dispose: () => undefined,
+    }),
+    runCliStream: (_cli, prompt, handlers) => {
+      receivedPrompt = prompt;
+      handlers.onExit(1);
+      return { kill: () => true };
+    },
+    maxHiddenRetries: 0,
+  });
+  await runOpenCodePromptTemplate(createInput(), createTarget(), { loopPeerMcp: peer as unknown as LoopPeerMcpLaunch }, ports);
+  assert.equal(available, false);
+  assert.doesNotMatch(receivedPrompt, /mcp__sinitek_loop_peer__exchange/u);
 });
 
 test("cancelling during OpenCode subagent preparation disposes resources without spawning", async () => {

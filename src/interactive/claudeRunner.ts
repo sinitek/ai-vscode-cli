@@ -18,6 +18,7 @@ import {
   extractClaudeTodoWriteItems,
   hasClaudeTodoWriteResultShape,
 } from "./claudeTaskList";
+import { CLAUDE_LOOP_PEER_SDK_TOOL_NAME, createClaudeLoopPeerSession, type ClaudeLoopPeerLaunch, type ClaudeLoopPeerSession } from "./claudeLoopPeer";
 
 const CLAUDE_SUCCESSFUL_RESULT_SUBTYPES = new Set(["", "success"]);
 
@@ -474,6 +475,7 @@ type ClaudePersistentSession = {
   query: ClaudeQuery;
   input: ClaudePromptInput;
   abortController: AbortController;
+  loopPeerSession?: ClaudeLoopPeerSession;
   closed: boolean;
 };
 
@@ -907,6 +909,7 @@ export class ClaudeInteractiveRunner {
       textOnly?: boolean;
       env?: NodeJS.ProcessEnv;
       vibeChild?: ClaudeVibePermissionPolicy;
+      loopPeer?: ClaudeLoopPeerLaunch;
     }
   ) {
     const policy = options.vibeChild;
@@ -1128,6 +1131,11 @@ export class ClaudeInteractiveRunner {
       }
       await this.ensureSession(abortGeneration, disposeGeneration, legacyThinking);
       this.throwIfSuperseded(abortGeneration, disposeGeneration);
+      const loopPeerSession = this.session?.loopPeerSession;
+      if (loopPeerSession && !(await loopPeerSession.waitUntilReady())) {
+        throw Object.assign(new Error("Claude 成员通信工具未在当前 SDK 会话中就绪。"), { code: "CLAUDE_LOOP_PEER_UNAVAILABLE" });
+      }
+      this.throwIfSuperseded(abortGeneration, disposeGeneration);
       if (this.freshSessionIdentityError) {
         throw this.freshSessionIdentityError;
       }
@@ -1304,6 +1312,16 @@ export class ClaudeInteractiveRunner {
       queryOptions.extraArgs = { ...queryOptions.extraArgs, "session-id": this.freshSessionId };
     }
 
+    let loopPeerSession: ClaudeLoopPeerSession | undefined;
+    if (this.options.loopPeer && !this.options.textOnly) {
+      const zod = await dynamicImport<any>("zod/v4");
+      this.throwIfSuperseded(abortGeneration, disposeGeneration);
+      loopPeerSession = createClaudeLoopPeerSession(mod, zod.z, this.options.loopPeer);
+      queryOptions.mcpServers = loopPeerSession.mcpServers;
+      queryOptions.hooks = loopPeerSession.hooks;
+      queryOptions.allowedTools = [...queryOptions.allowedTools, CLAUDE_LOOP_PEER_SDK_TOOL_NAME];
+    }
+
     const input = new ClaudePromptInput();
     void logInfo("claude-persistent-session-open", {
       model,
@@ -1316,11 +1334,18 @@ export class ClaudeInteractiveRunner {
       settingSources: queryOptions.settingSources,
       resumed: Boolean(this.options.sessionId),
     });
-    const query = queryFn({ prompt: input, options: queryOptions }) as ClaudeQuery;
+    let query: ClaudeQuery;
+    try {
+      query = queryFn({ prompt: input, options: queryOptions }) as ClaudeQuery;
+    } catch (error) {
+      loopPeerSession?.dispose();
+      throw error;
+    }
     const session: ClaudePersistentSession = {
       query,
       input,
       abortController,
+      loopPeerSession,
       closed: false,
     };
     this.session = session;
@@ -1361,6 +1386,9 @@ export class ClaudeInteractiveRunner {
 
   private dispatchMessage(message: any): void {
     this.captureSessionId(message);
+    if (message?.type === "system" && message?.subtype === "init") {
+      this.session?.loopPeerSession?.observeSystemMessage(message);
+    }
     const turn = this.activeTurn;
     if (!turn || turn.settled) {
       if (message?.type === "result") {
@@ -1482,6 +1510,7 @@ export class ClaudeInteractiveRunner {
     }
     session.closed = true;
     this.session = null;
+    session.loopPeerSession?.dispose();
     session.input.finish();
     if (!session.abortController.signal.aborted) {
       session.abortController.abort();

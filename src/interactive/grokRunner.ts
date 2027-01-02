@@ -20,6 +20,8 @@ import { isHumanInteractionRejectedErrorInfo } from "../humanInteraction";
 import { GROK_USER_QUESTION_METHOD, isGrokUserQuestionMethod, readGrokUserQuestionResponse } from "./grokUserQuestion";
 import { readGrokReviewProvider, type GrokReviewIdentity } from "./grokReviewProvider";
 import { GrokReplayStream } from "./grokReplayStream";
+import { buildGrokLoopPeerMcpServer, updateGrokLoopPeerAvailability } from "./grokLoopPeer";
+import type { LoopPeerMcpLaunch } from "../loopPeerCommunication";
 import {
   buildGrokAuthenticateParams,
   buildGrokRequestError,
@@ -122,6 +124,7 @@ export type GrokSessionInfo = {
   retainedLocalSessionId: string | null;
   model?: string | null;
   thinkingMode?: string | null;
+  loopPeerAvailable?: boolean;
   sandboxLaunch?: GrokSandboxLaunchRecord;
 };
 
@@ -161,6 +164,8 @@ export class GrokInteractiveRunner {
   private stderrText = "";
   private reviewIdentity?: GrokReviewIdentity;
   private readonly acpClient: GrokAcpClient;
+  private loopPeerMcp?: LoopPeerMcpLaunch;
+  private configuredLoopPeer?: LoopPeerMcpLaunch;
 
   public constructor(private readonly options: GrokRunnerOptions) {
     this.acpClient = new GrokAcpClient(options.cwd, async (params) => {
@@ -184,6 +189,12 @@ export class GrokInteractiveRunner {
     return !this.closed && !this.failed;
   }
 
+  public setLoopPeerMcp(peer?: LoopPeerMcpLaunch): void {
+    if (this.loopPeerMcp !== peer) this.loopPeerMcp?.setAvailable(false);
+    this.loopPeerMcp = peer;
+    peer?.setAvailable(false);
+  }
+
   public readReviewIdentity(nativeSessionId: string) {
     return this.isReusable() && this.sessionId === nativeSessionId && this.reviewIdentity?.responseModel
       ? this.reviewIdentity : undefined;
@@ -191,12 +202,14 @@ export class GrokInteractiveRunner {
 
   public async start(options: { requireResume?: boolean } = {}): Promise<GrokSessionInfo> {
     if (this.sessionId && this.child && this.isReusable()) {
+      const loopPeerAvailable = await this.refreshLoopPeerSession();
       return {
         acpSessionId: this.sessionId,
         resumed: true,
         retainedLocalSessionId: String(this.options.localSessionId ?? "").trim() || null,
         model: this.effectiveModel,
         thinkingMode: this.effectiveThinkingMode,
+        loopPeerAvailable,
         ...(this.sandboxLaunchRecord ? { sandboxLaunch: this.sandboxLaunchRecord } : {}),
       };
     }
@@ -424,6 +437,9 @@ export class GrokInteractiveRunner {
       await this.request("authenticate", buildGrokAuthenticateParams(selected.methodId));
     }
     const localSessionId = String(this.options.localSessionId ?? "").trim();
+    const loopPeerServer = this.loopPeerMcp ? buildGrokLoopPeerMcpServer(this.loopPeerMcp) : null;
+    this.loopPeerMcp?.setAvailable(false);
+    const mcpServers = loopPeerServer ? [loopPeerServer] : [];
     const canLoad = readGrokLoadSessionCapability(initialized);
     if (requireResume && (!localSessionId || !canLoad)) {
       throw new Error(t("rules.compactNoSession"));
@@ -432,22 +448,24 @@ export class GrokInteractiveRunner {
     let created: unknown;
     if (localSessionId && canLoad) {
       try {
-        created = await this.request("session/load", buildGrokSessionLoadParams(localSessionId, this.options.cwd));
+        created = await this.request("session/load", buildGrokSessionLoadParams(localSessionId, this.options.cwd, mcpServers));
         resumed = true;
       } catch (error) {
         if (requireResume || this.closed || this.failed) {
           throw error;
         }
-        created = await this.request("session/new", buildGrokSessionNewParams(this.options.cwd));
+        created = await this.request("session/new", buildGrokSessionNewParams(this.options.cwd, mcpServers));
       }
     } else {
-      created = await this.request("session/new", buildGrokSessionNewParams(this.options.cwd));
+      created = await this.request("session/new", buildGrokSessionNewParams(this.options.cwd, mcpServers));
     }
     const acpSessionId = readGrokSessionId(created);
     if (!acpSessionId || (requireResume && acpSessionId !== localSessionId)) {
       throw new Error(t("grok.requestFailed"));
     }
     this.sessionId = acpSessionId;
+    this.configuredLoopPeer = loopPeerServer ? this.loopPeerMcp : undefined;
+    const loopPeerAvailable = updateGrokLoopPeerAvailability(this.loopPeerMcp, Boolean(loopPeerServer));
     const modelId = String(this.options.model ?? "").trim();
     if (resumed && modelId) {
       await this.request("session/set_model", buildGrokSessionSetModelParams(acpSessionId, modelId));
@@ -480,8 +498,32 @@ export class GrokInteractiveRunner {
       retainedLocalSessionId: localSessionId || null,
       model: this.effectiveModel,
       thinkingMode: this.effectiveThinkingMode,
+      loopPeerAvailable,
       ...(this.sandboxLaunchRecord ? { sandboxLaunch: this.sandboxLaunchRecord } : {}),
     };
+  }
+
+  private async refreshLoopPeerSession(): Promise<boolean> {
+    if (this.configuredLoopPeer === this.loopPeerMcp) {
+      return updateGrokLoopPeerAvailability(this.loopPeerMcp, Boolean(this.loopPeerMcp?.isDiscovered()));
+    }
+    const sessionId = this.sessionId;
+    const peer = this.loopPeerMcp;
+    const server = peer ? buildGrokLoopPeerMcpServer(peer) : null;
+    peer?.setAvailable(false);
+    if (!sessionId || this.closed || this.failed) return false;
+    try {
+      await this.request("session/load", buildGrokSessionLoadParams(
+        sessionId,
+        this.options.cwd,
+        server ? [server] : [],
+      ));
+    } catch {
+      this.configuredLoopPeer = undefined;
+      return false;
+    }
+    this.configuredLoopPeer = server ? peer : undefined;
+    return updateGrokLoopPeerAvailability(peer, Boolean(server));
   }
 
   public readSessionEvidence(): GrokSessionInfo | undefined {

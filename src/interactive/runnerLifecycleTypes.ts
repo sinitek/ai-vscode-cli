@@ -128,6 +128,7 @@ export type ZcodeRunnerCreateOptions = {
   modeId?: string | null;
   localSessionId?: string | null;
   env?: NodeJS.ProcessEnv;
+  loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
 };
 
 export type PreparedZcodeCreate = {
@@ -224,6 +225,7 @@ export type DshRunnerCreateOptions = {
   model: string | null;
   localSessionId?: string | null;
   env?: NodeJS.ProcessEnv;
+  loopPeerMcp?: import("../loopPeerCommunication").LoopPeerMcpLaunch;
 };
 
 export type PreparedDshCreate = {

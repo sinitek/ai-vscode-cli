@@ -155,6 +155,11 @@ test("DSH initialize goes directly to a versioned handshake without Grok metadat
     cwd: "/tmp/work",
     mcpServers: [],
   });
+  assert.deepEqual(buildDshSessionResumeParams("sess-1", "/tmp/work", [{ type: "http", name: "peer" }]), {
+    sessionId: "sess-1",
+    cwd: "/tmp/work",
+    mcpServers: [{ type: "http", name: "peer" }],
+  });
   assert.equal(findDshForbiddenWire({ method: "session/load", params: { _meta: { yoloMode: true } } }), "$.method=session/load");
 });
 

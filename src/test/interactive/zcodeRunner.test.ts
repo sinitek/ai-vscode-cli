@@ -285,6 +285,61 @@ test("consecutive ZCode tasks capture streaming and completion before send ackno
   }
 });
 
+test("ZCode discovers the session-scoped peer MCP tool before send and confirms activity only on turn.started", async () => {
+  const child = new FakeZcode();
+  let discovered = false;
+  let available = false;
+  const peerMcp = {
+    configure: () => ({
+      "mcp_servers.sinitek_loop_peer": {
+        url: "http://127.0.0.1:43123/v1/peer/mcp",
+        http_headers: { Authorization: "Bearer opaque-token" },
+        enabled_tools: ["exchange"],
+      },
+    }),
+    isDiscovered: () => discovered,
+    setAvailable: (value: boolean) => { available = value && discovered; },
+  };
+  child.responseForRequest = request => request.method === "v4/conversation/contextComposition" ? {
+    composition: {
+      phase: "draft-preview", sessionId: "sess_test",
+      model: { providerId: "local", modelId: "echo" },
+      categories: [{ id: "mcp_tool_schemas", items: [{ name: "mcp__sinitek_loop_peer__exchange" }] }],
+    },
+  } : undefined;
+  child.beforeSendReply = () => {
+    assert.equal(available, false, "accepted send does not imply that the turn is active");
+    child.emitEvent("turn.started", {});
+    child.completeTurn("done");
+  };
+  const runner = new ZcodeInteractiveRunner({
+    cwd: process.cwd(), model: "local/echo", loopPeerMcp: {
+      ...peerMcp,
+      isDiscovered: () => { discovered = true; return true; },
+    },
+    spawnImpl: () => child, killTreeImpl: target => { target.kill(); },
+  });
+  try {
+    await runner.start();
+    const create = child.requests.find(request => request.method === "session/create");
+    assert.deepEqual(create?.params.mcpServers, [{
+      name: "sinitek_loop_peer", type: "http", url: "http://127.0.0.1:43123/v1/peer/mcp",
+      headers: [{ name: "Authorization", value: "Bearer opaque-token" }],
+      isolation: "session", protocolVersion: "legacy", alwaysLoad: true,
+    }]);
+    let started = false;
+    const pending = runner.prompt("Do the task", { onTurnStarted: () => { started = true; available = true; } });
+    const result = await pending;
+    assert.equal(started, true);
+    assert.equal(result.text, "done");
+    const send = child.requests.find(request => request.method === "session/send");
+    assert.match(String(send?.params.content), /mcp__sinitek_loop_peer__exchange/u);
+    assert.match(String(send?.params.content), /在开始工作、跨阶段和提交报告前/u);
+  } finally {
+    await runner.dispose();
+  }
+});
+
 test("ZCode replay preserves native text, reasoning, tool and terminal events before send acknowledgement", async () => {
   const child = new FakeZcode();
   const events: ZcodeWireMessage[] = [

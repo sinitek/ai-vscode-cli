@@ -267,11 +267,21 @@
 - 格式、字段和调度拒绝共用一次自动继续执行，部分应用决策不重置该资格。显式续跑从持久暂停摘要恢复原因，按当前快照重新判断。参见[协议失败后的自动续跑](../design-docs/loop-plus-scheduling.md#协议失败后的自动续跑)。
 - 回归与限制：`src/test/extensionHost/loopPlusHandoffContracts.test.ts` 使用真实临时磁盘和底层 write/rename 故障；不证明 Windows 实机、断电 fsync 或真实 VS Code GUI。持续磁盘故障后崩溃只能恢复最后提交快照，不能承诺未落盘内存事件。
 
+## CLI 本地模型探针必须先隔离配置与外连
+
+- OpenCode `2.7.0` 的一次探测未指定模型，默认 agent 请求了远程免费模型并收到 `429`，随后进入重试；发现误路由后立即中断。后续探测显式选择本地 fixture，并设置 `OPENCODE_DISABLE_FREE_MODELS=true`。早期 v1 探针曾进入全局配置加载路径，存在读取全局配置的可能，后续通过文件和网络限制隔离。Kimi 的早期失败探针继承了父进程环境，无法确认其中是否带有凭据变量；成功验证改用最小环境。以上记录的是探针行为和隔离缺口，不证明发生了凭据泄露。
+- 启动 CLI 前先为该次测试隔离 `HOME`、CLI 配置目录及环境变量，只传入运行所需的最小环境；显式绑定本地模型 fixture，并对测试进程及其后代施加外连限制。若请求实际路由到远程模型、收到意外上游响应或重试，立即中止，不继续等待或重放。记录 CLI 版本、模型选择、隔离方式、触发阶段和可核验结果，不保存完整环境、配置或私有运行数据，也不把无法确认的配置读取或凭据状态写成既成事实。
+
 ## 执行配置租约释放失败不能改写 CLI 终态
 
 - 现象：子任务 CLI 已成功结束并通知主任务，但跨窗口执行租约释放在配置互斥锁等待中超时。若让清理异常继续冒泡，Loop+ 会收到执行失败结果、面板标错，并跳过成功关页回调；这与随后可选的上下文压缩是否触发无关。
 - 长期规避：主执行和隔离压缩都必须将租约释放作为资源清理处理。首次释放失败记录包含 CLI、Tab、Loop 身份和释放阶段的错误，并对原租约作有界后台重试；失败不能改变真实任务结果。持锁写入仍有效期间不得强拆锁、丢弃租约或允许配置切换。成功回报后，无压缩、压缩失败和压缩成功都沿用原有安全关页生命周期。
 - 验证：`src/test/config/sharedRuntimeConfig.test.ts` 覆盖释放重试与耗尽；`src/test/extensionHost/promptSessionHealth.test.ts` 覆盖 release 超时不变成执行失败；`src/test/loop/loopSubtaskLifecycle.test.ts` 覆盖未安排压缩时仍关闭；Loop+ 压缩成功/失败及关页保护由 `src/test/extensionHost/loopPlusRuntimeIntegration.test.ts` 覆盖。
+
+## OpenCode v2 Code Mode 的会话权限不代表 MCP 租约隔离
+
+- OpenCode `2.7.0` 的 MCP attach/catalog 由 Location 生命周期管理，Code Mode 内层工具调用携带 `sessionID` 并执行工具权限检查。`sessionID` 证明调用带有会话上下文，不证明 MCP Location、catalog 或 transport 按 Loop attempt 隔离。
+- 当多租户隔离依赖每个 attempt 独占 MCP 能力时，必须另有 lease-scoped 的 Location/transport 所有权与释放证据；没有该证据时，不要从 session-scoped permission 推断租约隔离。当前核验未发现 CLI execution lease 独占 Location 或 MCP transport 的契约。依据为官方 v2.7.0 `packages/core/src/mcp/index.ts`、`packages/core/src/tool/mcp.ts` 与 `packages/core/src/tool.ts`。
 
 ## 临时 outDir 的 NODE_PATH 不补齐 Webview 相对资源
 

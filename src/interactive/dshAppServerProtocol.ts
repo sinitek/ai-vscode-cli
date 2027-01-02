@@ -232,11 +232,15 @@ export function buildDshSessionNewParams(
   };
 }
 
-export function buildDshSessionResumeParams(sessionId: string, cwd: string): Record<string, unknown> {
+export function buildDshSessionResumeParams(
+  sessionId: string,
+  cwd: string,
+  mcpServers: readonly Record<string, unknown>[] = [],
+): Record<string, unknown> {
   return {
     sessionId,
     cwd,
-    mcpServers: [],
+    mcpServers: [...mcpServers],
   };
 }
 

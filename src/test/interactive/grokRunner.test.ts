@@ -284,6 +284,36 @@ test("Grok start records the requested profile and reports new session options",
   runner.dispose();
 });
 
+test("Grok registers the leased Loop peer MCP with a new ACP session", async () => {
+  const fake = new FakeGrok();
+  const home = await emptyGrokHome();
+  const availability: boolean[] = [];
+  const authorization = `Bearer ${"x".repeat(43)}`;
+  const runner = new GrokInteractiveRunner({
+    cwd: process.cwd(), command: process.execPath, agentArgs: [],
+    env: { ...process.env, XAI_API_KEY: "set", GROK_HOME: home },
+    spawnImpl: () => fake as unknown as GrokChild,
+  });
+  runner.setLoopPeerMcp({
+    configure: () => ({ "mcp_servers.sinitek_loop_peer": {
+      url: "http://127.0.0.1:43123/v1/peer/mcp", http_headers: { Authorization: authorization },
+    } }),
+    isDiscovered: () => true,
+    setAvailable: available => availability.push(available),
+  });
+
+  const started = await runner.start();
+  const sessionNew = fake.lines.map(line => JSON.parse(line) as Record<string, unknown>)
+    .find(line => line.method === "session/new");
+  assert.deepEqual((sessionNew?.params as { mcpServers?: unknown })?.mcpServers, [{
+    name: "sinitek_loop_peer", type: "http", url: "http://127.0.0.1:43123/v1/peer/mcp",
+    headers: [{ name: "Authorization", value: authorization }],
+  }]);
+  assert.equal(started.loopPeerAvailable, true);
+  assert.deepEqual(availability, [false, false, true]);
+  runner.dispose();
+});
+
 test("bounds Grok stderr retained for a failed interactive run", async () => {
   const fake = new FakeGrok();
   const runner = new GrokInteractiveRunner({
@@ -1466,6 +1496,7 @@ function createHostHarness(options: {
   const runner = {
     start: async () => ({ acpSessionId: "acp-session", resumed: false, retainedLocalSessionId: null }),
     prompt: options.behavior,
+    setLoopPeerMcp: () => undefined,
     cancelTurn: () => options.onCancel?.(),
     dispose: () => undefined,
     isReusable: () => true,

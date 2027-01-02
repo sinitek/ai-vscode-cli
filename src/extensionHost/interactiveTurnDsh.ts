@@ -1,4 +1,5 @@
 import * as path from "path";
+import { randomUUID } from "node:crypto";
 import { isDshCompletedStopReason, resolveDshHostResumeId } from "../interactive/dshAppServerProtocol";
 import { DshInteractiveRunner } from "../interactive/dshRunner";
 import { DSH_REASONING_OPTIONS } from "../cli/dshConfigModels";
@@ -115,11 +116,14 @@ async function runDshAttempt(
     localSessionId: resumeSessionId,
     env: launch.env,
     delegatedReadOnlyWorkspace: vibeChild?.workspaceCwd,
+    loopPeerMcp: port.loopPeerMcp,
+    configFingerprint: port.loopPeerMcp
+      ? `${port.configFingerprint ?? ""}:loop-peer:${randomUUID()}`
+      : port.configFingerprint,
   };
   const runner = uiSessionIdAtStart
     ? port.interactiveRunnerManager.getOrCreateDshRunner({
       sessionId: uiSessionIdAtStart,
-      configFingerprint: port.configFingerprint,
       ...runnerOptions,
     })
     : new DshInteractiveRunner({
@@ -150,6 +154,7 @@ async function runDshAttempt(
       }
       throw error;
     });
+    runner.confirmLoopPeerAvailability();
     if (vibeChild) await assertDshDelegationProfileCurrent(vibeChild);
     try {
       await persistDshSessionHome(launch, started.acpSessionId);

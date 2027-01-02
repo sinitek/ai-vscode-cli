@@ -64,7 +64,7 @@ for (const schedulingMode of ["classic", "event_driven"] as const) {
     const prepare = (member: typeof members[number], cli: "codex" | "pi" = "codex") => runtime.prepare({
       displayPrompt: "子任务", modelPrompt: "本轮执行", contextTags: [],
       taskRole: "subtask", loopTaskId: task.id, loopSubtaskId: member.id, loopAttemptId: member.classicAttemptId,
-    }, { codexMcp: cli === "codex", piExtension: cli === "pi", nativeWake: true, isCurrent: () => true });
+    }, { cli, nativeWake: true, isCurrent: () => true });
     const left = await prepare(members[0]);
     const right = await prepare(members[1], "pi");
     assert.ok(left?.mcp && right?.pi);

@@ -8,6 +8,9 @@ import {
 import { getErrorInfo, type ErrorInfo } from "../promptRetry";
 import { normalizeRawStreamContent } from "../promptRunState";
 import { isLocalSessionId } from "../interactive/sessionHistoryRepair";
+import { LOOP_PEER_MCP_NAME, LOOP_PEER_MCP_TOOL } from "../loopPeerCommunication";
+import { appendLoopPeerCapabilityPrompt } from "../loopPromptBuilders";
+import type { ClaudeLoopPeerLaunch } from "../interactive/claudeLoopPeer";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
 import { verifyClaudeVibeDelegationSend, createClaudeVibePermissionPolicy, type ClaudeVibeDelegationTurn } from "./vibeDelegationClaude";
 
@@ -20,9 +23,15 @@ function isClaudeSessionNotFoundErrorInfo(info: ErrorInfo): boolean {
 export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
   return {
     async runAttempt(port: InteractiveTurnAttemptPort) {
-      const claudePort = port as InteractiveTurnAttemptPort & { vibeClaudeTurn?: ClaudeVibeDelegationTurn };
+      const claudePort = port as InteractiveTurnAttemptPort & {
+        vibeClaudeTurn?: ClaudeVibeDelegationTurn;
+        claudeLoopPeer?: ClaudeLoopPeerLaunch;
+      };
       const vibeClaudeTurn = claudePort.vibeClaudeTurn;
       const vibeChild = vibeClaudeTurn?.child;
+      const requestedLoopPeer = claudePort.claudeLoopPeer;
+      const loopPeer = requestedLoopPeer && !vibeChild && port.interactiveMode !== "plan" ? requestedLoopPeer : undefined;
+      if (requestedLoopPeer && !loopPeer) requestedLoopPeer.setAvailable(false);
       const vibePolicy = vibeClaudeTurn && vibeClaudeTurn.getBoundary()
         ? createClaudeVibePermissionPolicy(vibeClaudeTurn.getBoundary()!, port.cwd ?? process.cwd()) : undefined;
       if (vibeChild && !vibePolicy) {
@@ -30,8 +39,8 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
       }
       const uiSessionIdAtStart = port.uiSessionId;
       const mappedSessionId = resolveInteractiveTurnMappedSessionId(port);
-      const runnerWasManaged = Boolean(uiSessionIdAtStart);
-      let runner = uiSessionIdAtStart
+      const runnerWasManaged = Boolean(uiSessionIdAtStart && !loopPeer);
+      let runner = uiSessionIdAtStart && !loopPeer
         ? port.interactiveRunnerManager.getOrCreateClaudeRunner({
             sessionId: uiSessionIdAtStart,
             configFingerprint: port.configFingerprint,
@@ -53,9 +62,10 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
             interactiveMode: port.interactiveMode,
             model: port.selectedModel,
             entrypoint: port.claudeEntrypoint,
-            sessionId: null,
+            sessionId: loopPeer ? mappedSessionId : null,
             isolateProjectInstructions: port.isolateProjectInstructions,
             vibeChild: vibePolicy,
+            loopPeer,
           });
 
       let vibeStarted = false;
@@ -144,6 +154,7 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
       };
 
       const retainClaudeRunner = (): void => {
+        if (loopPeer) return;
         const uiSessionId = port.uiSessionId;
         if (!uiSessionId) {
           return;
@@ -183,7 +194,10 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
             && (bindingMatchesSnapshot || isLocalDraftPromotion);
         };
         try {
-          await turnRunner.runStreamed(port.attemptPrompt, {
+          const attemptPrompt = loopPeer
+            ? appendLoopPeerCapabilityPrompt(port.attemptPrompt, `mcp__${LOOP_PEER_MCP_NAME}__${LOOP_PEER_MCP_TOOL}`)
+            : port.attemptPrompt;
+          await turnRunner.runStreamed(attemptPrompt, {
             ...runStreamHandlers,
             onSessionId: (sessionId) => {
               if (!isBound()) {
@@ -250,6 +264,7 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
               sessionId: null,
               isolateProjectInstructions: port.isolateProjectInstructions,
               vibeChild: vibePolicy,
+              loopPeer,
             });
             retainClaudeRunner();
             port.setStopCurrentTurn(() => runner.stopAndRebuild());
@@ -274,7 +289,9 @@ export function createClaudeInteractiveTurnStrategy(): InteractiveTurnStrategy {
         }
         return await port.settleInteractiveAttempt("claude");
       } finally {
-        if (vibeChild) {
+        if (loopPeer) {
+          await runner.disposeAndWait();
+        } else if (vibeChild) {
           await runner.disposeAndWait().catch(() => {
             throw Object.assign(new Error("无法确认 Claude 委派进程已退出。"), { code: "CHILD_RELEASE_FAILED" });
           });

@@ -339,6 +339,70 @@ test("DSH ACP handshake and prompt complete only from stopReason", async () => {
   runner.dispose();
 });
 
+test("DSH ACP session receives the loop peer MCP descriptor and confirms availability after start", async () => {
+  const fake = new FakeDsh();
+  const availability: boolean[] = [];
+  const { runner } = createRunner(fake, {
+    loopPeerMcp: {
+      configure: () => ({
+        "mcp_servers.sinitek_loop_peer": {
+          url: "http://127.0.0.1:43121/v1/peer/mcp",
+          http_headers: { Authorization: "Bearer fixture-token" },
+        },
+      }),
+      isDiscovered: () => true,
+      setAvailable: value => availability.push(value),
+    },
+  });
+
+  await runner.start();
+  assert.equal(runner.confirmLoopPeerAvailability(), true);
+  const sessionNew = fake.lines
+    .map(line => JSON.parse(line) as { method?: string; params?: { mcpServers?: unknown[] } })
+    .find(message => message.method === "session/new");
+  assert.deepEqual(sessionNew?.params?.mcpServers, [{
+    type: "http",
+    name: "sinitek_loop_peer",
+    url: "http://127.0.0.1:43121/v1/peer/mcp",
+    headers: [{ name: "Authorization", value: "Bearer fixture-token" }],
+  }]);
+  assert.deepEqual(availability, [true]);
+  runner.dispose();
+});
+
+test("DSH ACP resume replaces the prior session lease with the current peer descriptor", async () => {
+  const fake = new FakeDsh();
+  const availability: boolean[] = [];
+  const { runner } = createRunner(fake, {
+    localSessionId: SESSION_ID,
+    loopPeerMcp: {
+      configure: () => ({
+        "mcp_servers.sinitek_loop_peer": {
+          url: "http://127.0.0.1:43121/v1/peer/mcp",
+          http_headers: { Authorization: "Bearer current-lease-token" },
+        },
+      }),
+      isDiscovered: () => true,
+      setAvailable: value => availability.push(value),
+    },
+  });
+
+  const started = await runner.start({ requireResume: true });
+  assert.equal(started.resumed, true);
+  assert.equal(runner.confirmLoopPeerAvailability(), true);
+  const sessionResume = fake.lines
+    .map(line => JSON.parse(line) as { method?: string; params?: { mcpServers?: unknown[] } })
+    .find(message => message.method === "session/resume");
+  assert.deepEqual(sessionResume?.params?.mcpServers, [{
+    type: "http",
+    name: "sinitek_loop_peer",
+    url: "http://127.0.0.1:43121/v1/peer/mcp",
+    headers: [{ name: "Authorization", value: "Bearer current-lease-token" }],
+  }]);
+  assert.deepEqual(availability, [true]);
+  runner.dispose();
+});
+
 test("DSH delegated session owns its read-only profile patch and workspace MCP server", async () => {
   const fake = new FakeDsh();
   const { runner, spawnArgs } = createRunner(fake, {

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ZcodeInteractiveRunner } from "../interactive/zcodeRunner";
 import { isZcodeSessionId } from "../interactive/zcodeAppServerProtocol";
 import { normalizeRawStreamContent } from "../promptRunState";
@@ -27,6 +28,7 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
       const mappedSessionId = resolveInteractiveTurnMappedSessionId(port);
       const resumeSessionId = isZcodeSessionId(mappedSessionId) ? mappedSessionId : null;
       const model = port.zcodeModelWire ?? launch.modelRef;
+      const peerMcp = port.loopPeerMcp;
       const nativeTurn = port.vibeNativeTurn;
       const child = nativeTurn?.child;
       assertVibeNativeTargetCurrent(nativeTurn, !port.originalSessionId && !previousSessionId && !resumeSessionId);
@@ -56,10 +58,11 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
         }
       }
       const thinkingValue = child ? null : launch.thinkingValue;
+      const runnerConfigFingerprint = peerMcp ? `${port.configFingerprint ?? ""}:loop-peer:${randomUUID()}` : port.configFingerprint;
       const runner = uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateZcodeRunner({
           sessionId: uiSessionIdAtStart,
-          configFingerprint: port.configFingerprint,
+          configFingerprint: runnerConfigFingerprint,
           command: port.commandForRunner,
           agentArgs: launch.agentArgs,
           cwd,
@@ -68,8 +71,9 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           interactiveMode: port.interactiveMode,
           model,
           modeId: launch.modeId,
-          localSessionId: resumeSessionId,
+          localSessionId: peerMcp ? null : resumeSessionId,
           env: launch.env,
+          loopPeerMcp: peerMcp,
         })
         : new ZcodeInteractiveRunner({
           command: port.commandForRunner,
@@ -80,6 +84,7 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           modeId: launch.modeId,
           localSessionId: null,
           env: launch.env,
+          loopPeerMcp: peerMcp,
         });
       let flushingZcodeStop = false;
 
@@ -202,57 +207,66 @@ export function createZcodeInteractiveTurnStrategy(): InteractiveTurnStrategy {
           publishVibeDelegationNativeOptions(nativeTurn, session, runner, isLive, readOptions);
         }
       }
-      const result = await runner.prompt(port.attemptPrompt, {
-        onAssistantDelta: (text) => {
-          if (port.isCurrentRunActive()) {
-            port.appendAssistantChunkForTab(text);
-          }
-        },
-        onThinkingDelta: (text) => {
-          if (port.isCurrentRunActive()) {
-            port.appendTraceMessageForTab(text, "thinking");
-          }
-        },
-        onTrace: (text, _kind, meta) => {
-          if (port.isCurrentRunActive()) {
-            let id: string | undefined;
-            if (meta?.toolCallId) {
-              id = zcodeToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
-              zcodeToolMessageIds.set(meta.toolCallId, id);
+      peerMcp?.setAvailable(false);
+      let result: Awaited<ReturnType<ZcodeInteractiveRunner["prompt"]>>;
+      try {
+        result = await runner.prompt(port.attemptPrompt, {
+          onAssistantDelta: (text) => {
+            if (port.isCurrentRunActive()) {
+              port.appendAssistantChunkForTab(text);
             }
-            port.appendTraceMessageForTab(text, undefined, { id, merge: false });
-          }
-        },
-        onEvent: (event) => {
-          const entry = port.interactiveRunsByTabId.get(port.tabId);
-          if (!port.isCurrentRunActive() && !(flushingZcodeStop && entry?.runId === port.runId)) {
-            return;
-          }
-          const content = normalizeRawStreamContent(event);
-          port.sendPanelMessage({
-            type: "rawStreamDelta",
-            content: content + (content.endsWith("\n") ? "" : "\n"),
-            stream: "event",
-            tabId: port.tabId,
-          });
-          port.appendDebugEvent(event);
-        },
-        onTokenUsageUpdate: (usage) => {
-          if (!canPublishUsage()) return;
-          port.sendPanelMessage({
-            type: "contextTokenUsage",
-            tabId: port.tabId,
-            tokensInContextWindow: usage.tokensInContextWindow,
-            modelContextWindow: usage.modelContextWindow,
-            contextWindowSource: "zcode-projection",
-          });
-        },
-        onActivity: () => {
-          if (port.isCurrentRunActive()) {
-            port.sendPanelMessage({ type: "runActivity", tabId: port.tabId });
-          }
-        },
-      });
+          },
+          onThinkingDelta: (text) => {
+            if (port.isCurrentRunActive()) {
+              port.appendTraceMessageForTab(text, "thinking");
+            }
+          },
+          onTrace: (text, _kind, meta) => {
+            if (port.isCurrentRunActive()) {
+              let id: string | undefined;
+              if (meta?.toolCallId) {
+                id = zcodeToolMessageIds.get(meta.toolCallId) ?? port.createMessageId();
+                zcodeToolMessageIds.set(meta.toolCallId, id);
+              }
+              port.appendTraceMessageForTab(text, undefined, { id, merge: false });
+            }
+          },
+          onEvent: (event) => {
+            const entry = port.interactiveRunsByTabId.get(port.tabId);
+            if (!port.isCurrentRunActive() && !(flushingZcodeStop && entry?.runId === port.runId)) {
+              return;
+            }
+            const content = normalizeRawStreamContent(event);
+            port.sendPanelMessage({
+              type: "rawStreamDelta",
+              content: content + (content.endsWith("\n") ? "" : "\n"),
+              stream: "event",
+              tabId: port.tabId,
+            });
+            port.appendDebugEvent(event);
+          },
+          onTokenUsageUpdate: (usage) => {
+            if (!canPublishUsage()) return;
+            port.sendPanelMessage({
+              type: "contextTokenUsage",
+              tabId: port.tabId,
+              tokensInContextWindow: usage.tokensInContextWindow,
+              modelContextWindow: usage.modelContextWindow,
+              contextWindowSource: "zcode-projection",
+            });
+          },
+          onActivity: () => {
+            if (port.isCurrentRunActive()) {
+              port.sendPanelMessage({ type: "runActivity", tabId: port.tabId });
+            }
+          },
+          onTurnStarted: () => {
+            if (peerMcp && port.isCurrentRunActive()) peerMcp.setAvailable(true);
+          },
+        });
+      } finally {
+        peerMcp?.setAvailable(false);
+      }
       if (result.text.trim()) {
         port.attemptHadNormalReply = true;
       }

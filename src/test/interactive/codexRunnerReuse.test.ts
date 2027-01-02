@@ -272,6 +272,7 @@ for (const status of ["registered", "not-discovered", "unsupported", "stopped"] 
       loopPeerMcp: {
         configure: () => ({ [key]: { http_headers: { Authorization: fakeHeader } } }),
         isDiscovered: () => status !== "not-discovered",
+        markReady: () => undefined,
         setAvailable: value => available.push(value),
       },
     });

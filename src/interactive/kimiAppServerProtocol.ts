@@ -287,19 +287,30 @@ export function buildKimiInitializeParams(): Record<string, unknown> {
   };
 }
 
-export function buildKimiSessionNewParams(cwd: string): Record<string, unknown> {
+export function buildKimiSessionNewParams(
+  cwd: string,
+  mcpServers: readonly Record<string, unknown>[] = [],
+): Record<string, unknown> {
   return {
     cwd,
-    mcpServers: [],
+    mcpServers: [...mcpServers],
   };
 }
 
-export function buildKimiSessionResumeParams(sessionId: string, cwd: string): Record<string, unknown> {
+export function buildKimiSessionResumeParams(
+  sessionId: string,
+  cwd: string,
+  mcpServers: readonly Record<string, unknown>[] = [],
+): Record<string, unknown> {
   return {
     sessionId,
     cwd,
-    mcpServers: [],
+    mcpServers: [...mcpServers],
   };
+}
+
+export function buildKimiSessionSteeringParams(sessionId: string, text: string): Record<string, unknown> {
+  return { sessionId, prompt: [{ type: "text", text }] };
 }
 
 export function buildKimiSessionCloseParams(sessionId: string): Record<string, unknown> {

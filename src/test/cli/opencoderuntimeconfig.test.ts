@@ -127,6 +127,45 @@ test("writes independent OpenCode reasoning effort overlays for both role models
   overlay.cleanup();
 });
 
+test("adds Loop peer MCP only to the private OpenCode runtime overlay", () => {
+  const peer = {
+    configure: () => ({ "mcp_servers.sinitek_loop_peer": {
+      url: "http://127.0.0.1:46000/v1/peer/mcp",
+      http_headers: { Authorization: "Bearer synthetic-secret" },
+      enabled_tools: ["exchange"],
+      tools: { exchange: { approval_mode: "approve" } },
+    } }),
+    isDiscovered: () => true,
+    setAvailable: () => undefined,
+    markReady: () => undefined,
+  };
+  const result = createOpenCodeRuntimeConfigOverlay({
+    configContent: JSON.stringify({
+      provider: { provider: { models: { default: {} } } },
+      mcp: { servers: { existing: { type: "local", command: "fixture" } } },
+    }),
+    primaryModel: "provider/default",
+    smallModel: null,
+    loopPeerMcp: peer,
+  });
+  assert.equal(result.ok, true);
+  const overlay = result.overlay!;
+  const parsed = JSON.parse(fs.readFileSync(overlay.configPath, "utf8")) as {
+    mcp: { servers: Record<string, { type: string; url?: string; headers?: Record<string, string>; protocol?: string }> };
+  };
+  assert.equal(parsed.mcp.servers.existing.type, "local");
+  assert.deepEqual(parsed.mcp.servers.sinitek_loop_peer, {
+    type: "remote",
+    url: "http://127.0.0.1:46000/v1/peer/mcp",
+    headers: { Authorization: "Bearer synthetic-secret" },
+    oauth: false,
+    codemode: false,
+    pool: false,
+    protocol: "legacy",
+  });
+  overlay.cleanup();
+});
+
 test("preserves the target profile's explicit task denial in the temporary config", () => {
   const result = createOpenCodeRuntimeConfigOverlay({
     configContent: JSON.stringify({

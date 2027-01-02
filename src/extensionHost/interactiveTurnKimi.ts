@@ -4,6 +4,7 @@ import {
   resolveKimiHostResumeId,
 } from "../interactive/kimiAppServerProtocol";
 import { KimiInteractiveRunner } from "../interactive/kimiRunner";
+import { appendKimiLoopPeerCapabilityPrompt } from "../interactive/kimiLoopPeer";
 import type { KimiInteractiveLaunch } from "./kimiInteractiveLaunch";
 import { createInteractiveTurnTracePresenter } from "./interactiveTurnTracePresenter";
 import { resolveInteractiveTurnMappedSessionId, type InteractiveTurnAttemptPort, type InteractiveTurnStrategy } from "./interactiveTurnStrategy";
@@ -34,6 +35,7 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
       const child = nativeTurn?.child;
       assertVibeNativeTargetCurrent(nativeTurn, !port.originalSessionId && !previousSessionId && !requireResume);
       const thinkingValue = child ? null : launch.thinkingValue;
+      const loopPeerMcp = child ? undefined : port.loopPeerMcp;
       const runner = uiSessionIdAtStart
         ? port.interactiveRunnerManager.getOrCreateKimiCodeRunner({
           sessionId: uiSessionIdAtStart,
@@ -88,7 +90,7 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
           }
         });
         port.syncInteractiveRunEntry(port.stopFn);
-        const started = await runner.start({ requireResume });
+        const started = await runner.start({ requireResume, loopPeerMcp });
         assertVibeNativeTargetCurrent(nativeTurn, !started.resumed && port.isCurrentRunActive());
         if (model) {
           await runner.setModel(model);
@@ -150,6 +152,8 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
         }
         let kimiStopReason: string | null = null;
         let lastKimiActivityAt = 0;
+        const loopPeerAvailable = loopPeerMcp?.isDiscovered() === true && port.isCurrentRunActive();
+        loopPeerMcp?.setAvailable(loopPeerAvailable);
         const tracePresenter = createInteractiveTurnTracePresenter(port, canEmitKimiPresentation);
         if (nativeTurn) {
           const session = { tabId: port.tabId, sessionId: started.acpSessionId, freshSession: !previousSessionId && !started.resumed };
@@ -166,7 +170,9 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
             publishVibeDelegationNativeOptions(nativeTurn, session, runner, isLive, readOptions);
           }
         }
-        await runner.prompt(port.attemptPrompt, {
+        const promptPromise = runner.prompt(
+          loopPeerAvailable ? appendKimiLoopPeerCapabilityPrompt(port.attemptPrompt) : port.attemptPrompt,
+          {
           onRequest: async () => null,
           onTaskListUpdate: (items) => {
             if (canEmitKimiPresentation()) {
@@ -177,6 +183,7 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
             if (!port.isCurrentRunActive()) {
               return;
             }
+            if (loopPeerAvailable) port.setPromptAppenderReady?.(true);
             const now = Date.now();
             if (now - lastKimiActivityAt >= 1000) {
               lastKimiActivityAt = now;
@@ -242,12 +249,36 @@ export function createKimiCodeInteractiveTurnStrategy(): InteractiveTurnStrategy
             port.sendPanelMessage({ type: "kimiModeUpdate", tabId: port.tabId, modeId });
           },
           onComplete: ({ stopReason }) => {
+            port.setPromptAppenderReady?.(false);
             if (!port.isCurrentRunActive()) {
               return;
             }
             kimiStopReason = stopReason;
           },
-        });
+          },
+        );
+        if (loopPeerAvailable) {
+          port.setPromptAppender?.(async (prompt, imagePaths, onAccepted, verifyBeforeSend) => {
+            if (!port.isCurrentRunActive() || !runner.isReusable()) {
+              throw new Error("Kimi Code 当前回合已结束，成员提醒未送达。");
+            }
+            if (imagePaths.length > 0) {
+              throw new Error("Kimi Code 成员提醒只支持文本，当前消息未送达。");
+            }
+            verifyBeforeSend?.();
+            if (!await runner.steer(prompt)) {
+              throw new Error("Kimi Code 未确认将成员提醒注入当前回合。");
+            }
+            onAccepted();
+          });
+        }
+        try {
+          await promptPromise;
+        } finally {
+          port.setPromptAppender?.(undefined);
+          port.setPromptAppenderReady?.(false);
+          loopPeerMcp?.setAvailable(false);
+        }
         kimiPromptCompleted = port.isCurrentRunActive();
         if (port.attemptHadNormalReply && isKimiCompletedStopReason(kimiStopReason)) {
           port.observedKimiFinalAnswer = true;

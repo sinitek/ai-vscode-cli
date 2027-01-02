@@ -427,6 +427,7 @@ export const dshRunnerLifecycleStrategy: StrategyForCli<"dsh"> = {
       model: prepared.options.model,
       localSessionId: prepared.options.localSessionId ?? null,
       env: prepared.options.env,
+      loopPeerMcp: prepared.options.loopPeerMcp,
     });
   },
   createRegistration(prepared, runner) {

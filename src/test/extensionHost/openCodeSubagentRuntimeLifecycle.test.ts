@@ -78,6 +78,25 @@ test("configured attach stays outside the owned service path", async () => {
   assert.equal(fixture.started.length, 0);
 });
 
+test("managed runtime forwards peer MCP only to its owned server and closes availability on release", async () => {
+  const fixture = dependencies();
+  const states: boolean[] = [];
+  const peer = {
+    configure: () => ({ "mcp_servers.sinitek_loop_peer": { url: "http://127.0.0.1:46000/v1/peer/mcp" } }),
+    isDiscovered: () => true,
+    setAvailable: (available: boolean) => states.push(available),
+    markReady: () => undefined,
+  };
+  const prepared = await createOpenCodeSubagentRuntimePreparer(fixture.deps)({
+    cwd: "/tmp/workspace", runId: "peer", runtime, loopPeerMcp: peer,
+  });
+  assert.equal(prepared.endpointSource, "managed-server");
+  assert.equal((fixture.started[0].options as { loopPeerMcp?: unknown }).loopPeerMcp, peer);
+  assert.deepEqual(states, [true]);
+  assert.equal(await prepared.release?.(), true);
+  assert.deepEqual(states, [true, false]);
+});
+
 test("startup failure kills and awaits the owned process", async () => {
   const fixture = dependencies({ waitForServerReady: async () => { throw new Error("startup-failed"); } });
   const prepared = await createOpenCodeSubagentRuntimePreparer(fixture.deps)({ cwd: "/tmp/workspace", runId: "failure", runtime });
